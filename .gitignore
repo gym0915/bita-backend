@@ -1,0 +1,27 @@
+.env
+.env.*
+!.env.example
+.DS_Store
+node_modules/
+dist/
+coverage/
+
+# 文档保留在本地
+docs/
+*.md
+*.markdown
+*.txt
+*.rst
+*.adoc
+*.pdf
+*.doc
+*.docx
+*.odt
+*.rtf
+*.ppt
+*.pptx
+*.xls
+*.xlsx
+*.pages
+*.numbers
+*.key

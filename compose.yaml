@@ -1,0 +1,38 @@
+name: bita-dev
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg16-trixie
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?填写数据库名}
+      POSTGRES_USER: ${POSTGRES_USER:?填写数据库用户}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?填写数据库密码}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  storage:
+    image: chrislusf/seaweedfs:4.55
+    command: ["mini", "-dir=/data"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?填写本地 S3 Access Key}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?填写本地 S3 Secret Key}
+      S3_BUCKET: ${S3_BUCKET:?填写存储桶名}
+    ports:
+      - "${S3_BIND_IP:-127.0.0.1}:8333:8333"
+    volumes:
+      - storage_data:/data
+
+volumes:
+  postgres_data:
+    external: true
+    name: bita-dev_postgres_data
+  storage_data:
+    external: true
+    name: bita-dev_storage_data
