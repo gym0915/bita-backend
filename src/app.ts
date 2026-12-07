@@ -1,0 +1,51 @@
+/**
+ * [INPUT]: 使用数据库、认证配置和食谱任务入队函数。
+ * [OUTPUT]: 创建含健康检查、认证和任务路由的 Hono 应用。
+ * [POS]: 组装 HTTP 各层。请求日志只记录注册路径、状态码和耗时。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { Hono } from 'hono'
+import { routePath } from 'hono/route'
+import { sql } from 'drizzle-orm'
+import type { createDatabase } from './db/client.js'
+import { errorResponse, handleError } from './middleware/error-handler.js'
+import { createAuthRepository } from './repositories/auth-repository.js'
+import { createJobRepository, type EnqueueRecipeJob } from './repositories/job-repository.js'
+import { createAuthRoutes } from './routes/auth-routes.js'
+import { createJobRoutes } from './routes/job-routes.js'
+import { createAuthService } from './services/auth-service.js'
+import { createJobService } from './services/job-service.js'
+
+export function createApp({ db, settings, enqueueRecipeJob }: {
+  db: ReturnType<typeof createDatabase>['db']
+  settings: Parameters<typeof createAuthService>[1]
+  enqueueRecipeJob: EnqueueRecipeJob
+}) {
+  const auth = createAuthService(createAuthRepository(db), settings)
+  const jobs = createJobService(createJobRepository(db, enqueueRecipeJob))
+  const app = new Hono()
+  app.onError(handleError)
+  app.notFound((c) => errorResponse(c, 'NOT_FOUND'))
+
+  app.use('*', async (c, next) => {
+    const start = performance.now()
+    await next()
+    const path = routePath(c, -1)
+    const target = path.startsWith('/') && path !== '/*' ? `${c.req.method} ${path}` : 'UNKNOWN'
+    console.log(`${target} ${c.res.status} ${Math.round(performance.now() - start)}ms`)
+  })
+
+  app.get('/health/live', (c) => c.json({ status: 'ok' }))
+  app.get('/health/ready', async (c) => {
+    try {
+      await db.execute(sql`SELECT 1`)
+      return c.json({ status: 'ok' })
+    } catch {
+      return c.json({ status: 'unavailable' }, 503)
+    }
+  })
+  app.route('/api/v1', createAuthRoutes(auth, settings.devAuthEnabled))
+  app.route('/api/v1', createJobRoutes(auth, jobs))
+
+  return app
+}

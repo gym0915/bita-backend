@@ -1,18 +1,14 @@
 /**
- * [INPUT]: 使用 Hono、数据库连接、认证路由和服务配置。
- * [OUTPUT]: 提供健康检查和 API v1 认证接口。
- * [POS]: API 入口，组装认证各层和 HTTP 中间件。
+ * [INPUT]: 使用服务配置、数据库、pg-boss 队列和 Hono 应用。
+ * [OUTPUT]: 启动 HTTP 监听，收到信号后依次关闭监听、队列和连接池。
+ * [POS]: API 进程的启动和退出入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { serve } from '@hono/node-server'
-import { Hono } from 'hono'
-import { sql } from 'drizzle-orm'
+import { createApp } from './app.js'
 import { getConfig } from './config.js'
 import { createDatabase } from './db/client.js'
-import { errorResponse, handleError } from './middleware/error-handler.js'
-import { createAuthRepository } from './repositories/auth-repository.js'
-import { createAuthRoutes } from './routes/auth-routes.js'
-import { createAuthService } from './services/auth-service.js'
+import { createQueue, enqueueRecipeGenerateJob, startQueue } from './db/queue.js'
 
 let settings: ReturnType<typeof getConfig>
 try {
@@ -23,42 +19,52 @@ try {
 }
 
 const { db, pool } = createDatabase(settings.databaseUrl)
-const auth = createAuthService(createAuthRepository(db), settings)
-const app = new Hono()
-app.onError(handleError)
-app.notFound((c) => errorResponse(c, 'NOT_FOUND'))
+const boss = createQueue(settings.databaseUrl)
 
-// 只记录已注册的路径，避免日志包含 URL 中的用户输入。
-const requestPaths = new Set<string>()
-app.use('*', async (c, next) => {
-  const start = performance.now()
-  await next()
-  const request = `${c.req.method} ${c.req.path}`
-  const target = requestPaths.has(request) ? request : 'UNKNOWN'
-  console.log(`${target} ${c.res.status} ${Math.round(performance.now() - start)}ms`)
-})
-
-app.get('/health/live', (c) => c.json({ status: 'ok' }))
-app.get('/health/ready', async (c) => {
+async function closeServices() {
   try {
-    await db.execute(sql`SELECT 1`)
-    return c.json({ status: 'ok' })
-  } catch {
-    return c.json({ status: 'unavailable' }, 503)
+    await boss.stop()
+  } finally {
+    await pool.end()
   }
-})
-app.route('/api/v1', createAuthRoutes(auth, settings.devAuthEnabled))
-for (const route of app.routes) {
-  if (route.method !== 'ALL') requestPaths.add(`${route.method} ${route.path}`)
 }
 
-const server = serve({ fetch: app.fetch, hostname: settings.host, port: settings.port }, () => {
-  console.log(`API 已启动：http://${settings.host}:${settings.port}`)
+try {
+  await startQueue(boss)
+} catch {
+  console.error('食谱任务队列启动失败')
+  await closeServices().catch(() => console.error('服务资源关闭失败'))
+  process.exit(1)
+}
+
+const app = createApp({
+  db,
+  settings,
+  enqueueRecipeJob: (tx, payload) => enqueueRecipeGenerateJob(boss, tx, payload),
 })
+const server = serve({ fetch: app.fetch, hostname: settings.host, port: settings.port }, () => {
+  console.log('API 已启动')
+})
+
+let closing = false
+function shutdown(exitCode: number) {
+  if (closing) return
+  closing = true
+  server.close((error) => {
+    void closeServices().then(
+      () => process.exit(error ? 1 : exitCode),
+      () => {
+        console.error('服务资源关闭失败')
+        process.exit(1)
+      },
+    )
+  })
+}
+
 server.on('error', () => {
   console.error('API 监听失败，请检查 HOST 和 PORT')
-  process.exit(1)
+  shutdown(1)
 })
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(signal, () => server.close(() => { void pool.end().finally(() => process.exit(0)) }))
+  process.on(signal, () => shutdown(0))
 }
