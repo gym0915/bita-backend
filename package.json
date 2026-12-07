@@ -1,0 +1,41 @@
+{
+  "name": "bita_backend",
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "test": "tsx --test src/schemas/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "dev:create-user": "tsx src/scripts/dev-create-user.ts"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.26.0",
+      "onFail": "download"
+    }
+  },
+  "packageManager": "pnpm@12.26.0",
+  "type": "module",
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@node-rs/argon2": "^2.2.2",
+    "dotenv": "18.0.10",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.23",
+    "jose": "^6.2.19",
+    "pg": "8.23.1",
+    "pg-boss": "12.41.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  },
+  "private": true
+}

@@ -1,0 +1,158 @@
+/**
+ * [INPUT]: 使用认证仓储、令牌有效期和加密函数。
+ * [OUTPUT]: 提供建号、单设备登录、接管、鉴权、刷新和退出。
+ * [POS]: HTTP 和 CLI 共用的认证业务层。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { randomUUID } from 'node:crypto'
+import type { getConfig } from '../config.js'
+import { createOpaqueToken, digestOpaqueToken, hashPassword, verifyPassword } from '../lib/crypto.js'
+import { AppError } from '../lib/errors.js'
+import { createAccessTokens } from '../lib/jwt.js'
+import type { createAuthRepository, LockedSession } from '../repositories/auth-repository.js'
+
+function activeUser(user: { status: string; deletedAt: Date | null }) {
+  return user.status === 'active' && user.deletedAt === null
+}
+
+export function createAuthService(
+  repository: ReturnType<typeof createAuthRepository>,
+  config: Pick<ReturnType<typeof getConfig>, 'devAuthEnabled' | 'jwtSecret' | 'accessTokenTtl' | 'refreshTokenTtl' | 'takeoverTokenTtl'>,
+) {
+  const jwt = createAccessTokens(config.jwtSecret, config.accessTokenTtl)
+  const refreshExpiry = (now: Date) => new Date(now.getTime() + config.refreshTokenTtl * 1000)
+  async function issueTokens(userId: string, sessionId: string) {
+    return {
+      accessToken: await jwt.sign(userId, sessionId),
+      refreshToken: createOpaqueToken(),
+      expiresIn: config.accessTokenTtl,
+    }
+  }
+
+  async function createSession(
+    locked: LockedSession,
+    installationId: string,
+    account: string | null,
+    now: Date,
+  ) {
+    const sessionId = randomUUID()
+    const refreshToken = createOpaqueToken()
+    await locked.createSession({
+      id: sessionId,
+      installationId,
+      refreshTokenHash: digestOpaqueToken(refreshToken),
+      expiresAt: refreshExpiry(now),
+    })
+    const { id: userId, displayName } = locked.user
+    return { user: { userId, account, displayName }, sessionId, refreshToken }
+  }
+
+  async function loginResponse(session: Awaited<ReturnType<typeof createSession>>) {
+    return {
+      ...session,
+      accessToken: await jwt.sign(session.user.userId, session.sessionId),
+      expiresIn: config.accessTokenTtl,
+    }
+  }
+
+  return {
+    async createDevUser({ account, password, displayName }: { account: string; password: string; displayName: string }) {
+      if (!config.devAuthEnabled) throw new AppError('NOT_FOUND')
+      return repository.createDevUser(account, displayName, await hashPassword(password))
+    },
+    async devLogin({ account, password, installationId }: { account: string; password: string; installationId: string }) {
+      if (!config.devAuthEnabled) throw new AppError('NOT_FOUND')
+      const identity = await repository.findDevIdentity(account)
+      const passwordHash = identity && activeUser(identity.user) ? identity.passwordHash : null
+      if (!(await verifyPassword(password, passwordHash)) || !identity) {
+        throw new AppError('INVALID_CREDENTIALS')
+      }
+
+      const result = await repository.withSessionLock(identity.user.id, async (locked) => {
+        const { user, session } = locked
+        if (!user || !activeUser(user)) throw new AppError('INVALID_CREDENTIALS')
+        const now = new Date()
+        if (session && session.expiresAt > now && session.installationId !== installationId) {
+          const takeoverToken = createOpaqueToken()
+          const expiresIn = config.takeoverTokenTtl
+          await locked.replaceTakeover({
+            installationId,
+            targetSessionId: session.id,
+            expectedSessionVersion: user.sessionVersion,
+            tokenHash: digestOpaqueToken(takeoverToken),
+            expiresAt: new Date(now.getTime() + expiresIn * 1000),
+          }, now)
+          return {
+            code: 'TAKEOVER_REQUIRED' as const,
+            message: '继续登录后，其他设备将退出登录',
+            takeoverToken,
+            expiresIn,
+          }
+        }
+        if (session) await locked.revoke(session.id, session.expiresAt <= now ? 'expired' : 'relogin', now)
+        return createSession(locked, installationId, account, now)
+      })
+      return 'code' in result ? result : loginResponse(result)
+    },
+    async confirmTakeover({ takeoverToken, installationId }: { takeoverToken: string; installationId: string }) {
+      const tokenHash = digestOpaqueToken(takeoverToken)
+      const userId = await repository.findTakeoverUser(tokenHash)
+      if (!userId) throw new AppError('TAKEOVER_TOKEN_INVALID')
+
+      const result = await repository.withSessionLock(userId, async (locked) => {
+        const { user, session } = locked
+        if (!user || !activeUser(user)) throw new AppError('TAKEOVER_TOKEN_INVALID')
+        const takeover = await locked.lockTakeover(tokenHash)
+        const now = new Date()
+        if (!takeover || takeover.consumedAt || takeover.expiresAt <= now || takeover.installationId !== installationId) {
+          throw new AppError('TAKEOVER_TOKEN_INVALID')
+        }
+        if (!session || session.id !== takeover.targetSessionId || session.expiresAt <= now
+          || user.sessionVersion !== takeover.expectedSessionVersion) {
+          await locked.consumeTakeover(takeover.id, now)
+          return 'TAKEOVER_CONFLICT' as const
+        }
+        await locked.revoke(session.id, 'takeover', now)
+        await locked.consumeTakeover(takeover.id, now)
+        return createSession(locked, installationId, await locked.findDevAccount(), now)
+      })
+      if (result === 'TAKEOVER_CONFLICT') throw new AppError(result)
+      return loginResponse(result)
+    },
+    async authenticate(accessToken: string) {
+      const claims = await jwt.verify(accessToken)
+      const record = await repository.findSession(claims.sid)
+      const now = Date.now()
+      if (!record || record.user.id !== claims.sub || !activeUser(record.user)
+        || record.session.revokedAt || record.session.expiresAt.getTime() <= now) {
+        throw new AppError('SESSION_REVOKED')
+      }
+      if (claims.exp <= now / 1000) throw new AppError('TOKEN_EXPIRED')
+      return { userId: record.user.id, account: record.account, displayName: record.user.displayName, sessionId: claims.sid }
+    },
+    async refresh(refreshToken: string) {
+      const result = await repository.withRefreshLock(digestOpaqueToken(refreshToken), async (locked) => {
+        const { record } = locked
+        if (!record) {
+          // 事务提交后再返回 401，确保重放撤销生效。
+          return await locked.revokeReusedToken() ? 'SESSION_REVOKED' : 'INVALID_REFRESH_TOKEN'
+        }
+        const now = new Date()
+        const { session, user } = record
+        if (session.revokedAt || !activeUser(user)) return 'SESSION_REVOKED'
+        if (session.expiresAt <= now) return 'INVALID_REFRESH_TOKEN'
+        const tokens = await issueTokens(user.id, session.id)
+        await locked.rotate(session.id, digestOpaqueToken(tokens.refreshToken), refreshExpiry(now), now)
+        return tokens
+      })
+      if (typeof result === 'string') throw new AppError(result)
+      return result
+    },
+    async logout(userId: string, sessionId: string) {
+      await repository.logout(userId, sessionId)
+      return { ok: true }
+    },
+  }
+}
+
+export type AuthService = ReturnType<typeof createAuthService>
