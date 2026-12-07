@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用 PostgreSQL 连接配置、pg-boss 和调用方的 Drizzle 事务。
+ * [INPUT]: 使用 PostgreSQL 连接配置、pg-boss、Drizzle 事务和可选的队列错误回调。
  * [OUTPUT]: 创建食谱生成队列，提供同事务入队入口。
  * [POS]: API 与 Worker 共用的队列边界，队列数据写入 pgboss。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -20,9 +20,9 @@ const DEFAULT_RECIPE_QUEUE_OPTIONS = {
 type Database = ReturnType<typeof createDatabase>['db']
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 
-export function createQueue(databaseUrl: string) {
+export function createQueue(databaseUrl: string, onError = () => console.error('pg-boss 队列发生错误')) {
   const boss = new PgBoss({ connectionString: databaseUrl, schema: 'pgboss' })
-  boss.on('error', () => console.error('pg-boss 队列发生错误'))
+  boss.on('error', () => onError())
   return boss
 }
 

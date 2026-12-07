@@ -36,6 +36,13 @@
       "when": 1796622896595,
       "tag": "0004_ai_jobs_and_recipes",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796639768917,
+      "tag": "0005_recipe_schema_version_v1",
+      "breakpoints": true
     }
   ]
 }

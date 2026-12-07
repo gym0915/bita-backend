@@ -294,7 +294,7 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
   assert.equal(detail.job.status, 'succeeded')
   assert.equal(detail.job.resultRecipeId, recipe.id)
   assert.deepEqual(detail.recipe, {
-    id: recipe.id, title: sourceText, schemaVersion: 'v26', content, revision: 1,
+    id: recipe.id, title: sourceText, schemaVersion: 'v1', content, revision: 1,
     createdAt: recipe.createdAt.toISOString(), updatedAt: recipe.updatedAt.toISOString(),
   })
   const repeat = await readJobResponse(await submit(accountA, {

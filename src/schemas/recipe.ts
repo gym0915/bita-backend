@@ -1,12 +1,12 @@
 /**
- * [INPUT]: 使用 Zod 表达 iOS RecipeDraft 与 V26 提示词契约。
+ * [INPUT]: 使用 Zod 表达服务端食谱结构契约 v1（对齐 iOS RecipeDraft 与 Prompt v1.2.0）。
  * [OUTPUT]: 提供食谱版本、枚举、内容校验规则和类型。
  * [POS]: 写库与任务响应共用同一食谱内容契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
 
-export const RECIPE_SCHEMA_VERSION = 'v26'
+export const RECIPE_SCHEMA_VERSION = 'v1'
 export const RECIPE_CATEGORIES = [
   'meat', 'seafood', 'vegetables', 'eggs_legumes', 'staples', 'soups',
   'salads_cold_dishes', 'snacks', 'desserts', 'beverages', 'basics', 'other',

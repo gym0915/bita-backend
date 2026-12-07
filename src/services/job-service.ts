@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用任务仓储、任务契约和 V26 食谱版本。
+ * [INPUT]: 使用任务仓储、任务契约和食谱契约版本。
  * [OUTPUT]: 提交任务，校验幂等载荷和重试来源，返回任务及食谱。
  * [POS]: 执行任务业务规则，供 HTTP 路由复用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md

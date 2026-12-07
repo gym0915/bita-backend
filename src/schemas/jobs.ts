@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用 Zod 和 recipe.ts 的 V26 内容契约。
+ * [INPUT]: 使用 Zod 和 recipe.ts 的食谱 v1 内容契约。
  * [OUTPUT]: 提供任务类型、状态、中文请求校验提示及响应契约。
  * [POS]: 定义提交、查询和返回任务的共享数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md

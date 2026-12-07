@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验认证配置。
- * [OUTPUT]: 提供经过验证的服务与数据库配置。
- * [POS]: 服务和迁移工具共用的配置边界。
+ * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置。
+ * [OUTPUT]: 提供 API、Worker 和迁移所需的数据库配置及各进程设置。
+ * [POS]: 进程共用的配置边界。Worker 独立校验，无需认证配置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { config as loadEnv } from 'dotenv'
@@ -24,9 +24,10 @@ export function getDatabaseUrl(): string {
 const positiveSeconds = z.string().regex(/^\d+$/).transform(Number).pipe(
   z.number().int().min(1).max(2147483647),
 )
+const nodeEnvironment = z.enum(['development', 'test', 'production']).default('production')
 
 const authConfig = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('production'),
+  NODE_ENV: nodeEnvironment,
   DEV_AUTH_ENABLED: z.enum(['true', 'false']).default('false'),
   JWT_SECRET: z.string().min(32),
   ACCESS_TOKEN_TTL_SECONDS: positiveSeconds.prefault('900'),
@@ -54,5 +55,29 @@ export function getConfig() {
     accessTokenTtl: auth.data.ACCESS_TOKEN_TTL_SECONDS,
     takeoverTokenTtl: auth.data.TAKEOVER_TOKEN_TTL_SECONDS,
     refreshTokenTtl: auth.data.REFRESH_TOKEN_TTL_SECONDS,
+  }
+}
+
+const workerConfig = z.object({
+  NODE_ENV: nodeEnvironment,
+  WORKER_CONCURRENCY: z.string().regex(/^\d+$/).transform(Number)
+    .pipe(z.number().int().min(1).max(10)).prefault('3'),
+  MOCK_JOB_DELAY_MS: z.string().regex(/^\d+$/).transform(Number)
+    .pipe(z.number().int().min(0).max(60_000)).prefault('4000'),
+  MOCK_FAIL_ENABLED: z.enum(['true', 'false']).default('false'),
+})
+
+export function getWorkerConfig() {
+  const databaseUrl = getDatabaseUrl()
+  const worker = workerConfig.safeParse(process.env)
+  if (!worker.success) {
+    const fields = worker.error.issues.map((issue) => issue.path.join('.'))
+    throw new Error(`Worker 配置无效：${fields.join(', ')}`)
+  }
+  return {
+    databaseUrl,
+    workerConcurrency: worker.data.WORKER_CONCURRENCY,
+    mockDelayMs: worker.data.MOCK_JOB_DELAY_MS,
+    mockFailEnabled: worker.data.NODE_ENV !== 'production' && worker.data.MOCK_FAIL_ENABLED === 'true',
   }
 }

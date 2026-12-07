@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用 node:test 和 V26 食谱内容契约。
+ * [INPUT]: 使用 node:test 和食谱 v1 内容契约。
  * [OUTPUT]: 验证必填键、字段值、步骤唯一性及引用完整性。
  * [POS]: 覆盖 iOS 解码依赖的食谱结构。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -51,7 +51,7 @@ const recipe = {
   flavor: { taste: '鲜', mouthfeel: null },
 } satisfies RecipeContent
 
-test('V26 样本保留全部内容和显式空值', () => {
+test('食谱 v1 样本保留全部内容和显式空值', () => {
   assert.deepEqual(recipeContentSchema.parse(JSON.parse(JSON.stringify(recipe))), recipe)
 })
 
@@ -114,7 +114,7 @@ for (const section of ['ingredients', 'equipment', 'tools'] as const) {
 }
 
 for (const [description, input, path] of invalidInputs) {
-  test(`拒绝 V26 样本：${description}`, () => {
+  test(`拒绝食谱 v1 样本：${description}`, () => {
     const result = recipeContentSchema.safeParse(input)
     assert.equal(result.success, false)
     assert.ok(result.error.issues.some((issue) => JSON.stringify(issue.path) === JSON.stringify(path)))
