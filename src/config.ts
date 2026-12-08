@@ -1,16 +1,18 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置。
  * [OUTPUT]: 提供 API、Worker 和迁移所需的数据库配置及各进程设置。
- * [POS]: 进程共用的配置边界。Worker 独立校验，无需认证配置。
+ * [POS]: API 校验认证和任务限额。Worker 独立校验生成器配置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { config as loadEnv } from 'dotenv'
 import { z } from 'zod'
 
-loadEnv({ path: '.env.local', quiet: true })
+const localEnv: Record<string, string> = {}
+loadEnv({ path: ['.env.local', '.env'], processEnv: localEnv, quiet: true })
+const env = () => ({ ...localEnv, ...process.env })
 
-export function getDatabaseUrl(): string {
-  const value = process.env.DATABASE_URL
+export function getDatabaseUrl(settings = env()): string {
+  const value = settings.DATABASE_URL
   if (!value) throw new Error('缺少 DATABASE_URL')
   try {
     const url = new URL(value)
@@ -25,6 +27,10 @@ const positiveSeconds = z.string().regex(/^\d+$/).transform(Number).pipe(
   z.number().int().min(1).max(2147483647),
 )
 const nodeEnvironment = z.enum(['development', 'test', 'production']).default('production')
+const integer = (min: number, max: number) =>
+  z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(min).max(max))
+const envNumber = (schema: z.ZodNumber) =>
+  z.string().trim().min(1).transform(Number).pipe(schema)
 
 const authConfig = z.object({
   NODE_ENV: nodeEnvironment,
@@ -35,16 +41,26 @@ const authConfig = z.object({
   REFRESH_TOKEN_TTL_SECONDS: positiveSeconds.prefault('2592000'),
 })
 
-export function getConfig() {
-  const databaseUrl = getDatabaseUrl()
-  const host = process.env.HOST ?? '127.0.0.1'
-  const rawPort = process.env.PORT ?? '8000'
+const jobConfig = z.object({
+  USER_MAX_ACTIVE_JOBS: integer(1, 20).prefault('5'),
+  RECIPE_JOB_MAX_ATTEMPTS: integer(1, 5).prefault('2'),
+})
+
+export function getConfig(settings = env()) {
+  const databaseUrl = getDatabaseUrl(settings)
+  const host = settings.HOST ?? '127.0.0.1'
+  const rawPort = settings.PORT ?? '8000'
   if (!host.trim() || /\s/.test(host)) throw new Error('HOST 格式无效')
   if (!/^\d+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) throw new Error('PORT 格式无效')
-  const auth = authConfig.safeParse(process.env)
+  const auth = authConfig.safeParse(settings)
   if (!auth.success) {
     const fields = auth.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`认证配置无效：${fields.join(', ')}`)
+  }
+  const jobs = jobConfig.safeParse(settings)
+  if (!jobs.success) {
+    const fields = jobs.error.issues.map((issue) => issue.path.join('.'))
+    throw new Error(`任务配置无效：${fields.join(', ')}`)
   }
   return {
     databaseUrl,
@@ -55,29 +71,76 @@ export function getConfig() {
     accessTokenTtl: auth.data.ACCESS_TOKEN_TTL_SECONDS,
     takeoverTokenTtl: auth.data.TAKEOVER_TOKEN_TTL_SECONDS,
     refreshTokenTtl: auth.data.REFRESH_TOKEN_TTL_SECONDS,
+    userMaxActiveJobs: jobs.data.USER_MAX_ACTIVE_JOBS,
+    recipeJobMaxAttempts: jobs.data.RECIPE_JOB_MAX_ATTEMPTS,
   }
 }
 
 const workerConfig = z.object({
   NODE_ENV: nodeEnvironment,
-  WORKER_CONCURRENCY: z.string().regex(/^\d+$/).transform(Number)
-    .pipe(z.number().int().min(1).max(10)).prefault('3'),
-  MOCK_JOB_DELAY_MS: z.string().regex(/^\d+$/).transform(Number)
-    .pipe(z.number().int().min(0).max(60_000)).prefault('4000'),
+  WORKER_CONCURRENCY: integer(1, 10).prefault('3'),
+  RECIPE_GENERATOR_MODE: z.enum(['llm', 'mock']).default('llm'),
+})
+
+const mockConfig = z.object({
+  MOCK_JOB_DELAY_MS: integer(0, 60_000).prefault('4000'),
   MOCK_FAIL_ENABLED: z.enum(['true', 'false']).default('false'),
 })
 
-export function getWorkerConfig() {
-  const databaseUrl = getDatabaseUrl()
-  const worker = workerConfig.safeParse(process.env)
-  if (!worker.success) {
-    const fields = worker.error.issues.map((issue) => issue.path.join('.'))
+const llmConfig = z.object({
+  DEEPSEEK_API_KEY: z.string().trim().min(1),
+  DEEPSEEK_BASE_URL: z.url({ protocol: /^https?$/, hostname: /.+/ }).default('https://api.deepseek.com'),
+  DEEPSEEK_MODEL: z.string().trim().min(1).default('deepseek-flash'),
+  DEEPSEEK_REASONING_EFFORT: z.enum(['none', 'low', 'high', 'max']).default('high'),
+  DEEPSEEK_TEMPERATURE: envNumber(z.number().min(0).max(2)).prefault('0.2'),
+  DEEPSEEK_TOP_P: envNumber(z.number().gt(0).max(1)).prefault('1'),
+  DEEPSEEK_MAX_OUTPUT_TOKENS: integer(1024, 65536).prefault('16384'),
+  AI_STREAM_IDLE_TIMEOUT_MS: integer(5000, 180_000).prefault('60000'),
+  AI_TOTAL_TIMEOUT_MS: integer(10_000, 480_000).prefault('240000'),
+}).refine(
+  (data) => data.AI_TOTAL_TIMEOUT_MS >= data.AI_STREAM_IDLE_TIMEOUT_MS,
+  { path: ['AI_TOTAL_TIMEOUT_MS'] },
+)
+
+function parseWorkerEnv<T>(schema: z.ZodType<T>, settings: ReturnType<typeof env>): T {
+  const result = schema.safeParse(settings)
+  if (!result.success) {
+    const fields = result.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`Worker 配置无效：${fields.join(', ')}`)
   }
+  return result.data
+}
+
+export function getWorkerConfig(settings = env()) {
+  const databaseUrl = getDatabaseUrl(settings)
+  const worker = parseWorkerEnv(workerConfig, settings)
+  const common = { databaseUrl, workerConcurrency: worker.WORKER_CONCURRENCY }
+  const mode = worker.RECIPE_GENERATOR_MODE
+
+  if (mode === 'mock') {
+    if (worker.NODE_ENV === 'production') throw new Error('Worker 配置无效：RECIPE_GENERATOR_MODE')
+    const mock = parseWorkerEnv(mockConfig, settings)
+    return {
+      ...common, mode,
+      mockDelayMs: mock.MOCK_JOB_DELAY_MS,
+      mockFailEnabled: mock.MOCK_FAIL_ENABLED === 'true',
+    }
+  }
+
+  const llm = parseWorkerEnv(llmConfig, settings)
   return {
-    databaseUrl,
-    workerConcurrency: worker.data.WORKER_CONCURRENCY,
-    mockDelayMs: worker.data.MOCK_JOB_DELAY_MS,
-    mockFailEnabled: worker.data.NODE_ENV !== 'production' && worker.data.MOCK_FAIL_ENABLED === 'true',
+    ...common, mode,
+    route: {
+      provider: 'deepseek',
+      baseUrl: llm.DEEPSEEK_BASE_URL,
+      apiKey: llm.DEEPSEEK_API_KEY,
+      model: llm.DEEPSEEK_MODEL,
+      reasoningEffort: llm.DEEPSEEK_REASONING_EFFORT,
+      temperature: llm.DEEPSEEK_TEMPERATURE,
+      topP: llm.DEEPSEEK_TOP_P,
+      maxOutputTokens: llm.DEEPSEEK_MAX_OUTPUT_TOKENS,
+    },
+    idleTimeoutMs: llm.AI_STREAM_IDLE_TIMEOUT_MS,
+    totalTimeoutMs: llm.AI_TOTAL_TIMEOUT_MS,
   }
 }

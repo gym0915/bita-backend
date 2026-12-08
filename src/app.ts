@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用数据库、认证配置和食谱任务入队函数。
+ * [INPUT]: 使用数据库、认证和任务配置，以及食谱任务入队函数。
  * [OUTPUT]: 创建含健康检查、认证和任务路由的 Hono 应用。
  * [POS]: 组装 HTTP 各层。请求日志只记录注册路径、状态码和耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -18,11 +18,11 @@ import { createJobService } from './services/job-service.js'
 
 export function createApp({ db, settings, enqueueRecipeJob }: {
   db: ReturnType<typeof createDatabase>['db']
-  settings: Parameters<typeof createAuthService>[1]
+  settings: Parameters<typeof createAuthService>[1] & Parameters<typeof createJobService>[1]
   enqueueRecipeJob: EnqueueRecipeJob
 }) {
   const auth = createAuthService(createAuthRepository(db), settings)
-  const jobs = createJobService(createJobRepository(db, enqueueRecipeJob))
+  const jobs = createJobService(createJobRepository(db, enqueueRecipeJob), settings)
   const app = new Hono()
   app.onError(handleError)
   app.notFound((c) => errorResponse(c, 'NOT_FOUND'))

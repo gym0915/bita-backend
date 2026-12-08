@@ -43,6 +43,13 @@
       "when": 1796639768917,
       "tag": "0005_recipe_schema_version_v1",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796702480564,
+      "tag": "0006_prompt_invocations",
+      "breakpoints": true
     }
   ]
 }

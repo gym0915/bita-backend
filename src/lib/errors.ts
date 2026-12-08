@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 接收业务错误码和可选的预设提示。
- * [OUTPUT]: 提供默认错误提示和对应的 HTTP 状态码。
+ * [OUTPUT]: 提供默认错误提示和 HTTP 状态码，含任务上限错误。
  * [POS]: 业务层与 HTTP 错误处理共用的错误契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,6 +17,7 @@ export const errors = {
   JOB_NOT_FOUND: { status: 404, message: '任务不存在' },
   JOB_RETRY_NOT_ALLOWED: { status: 409, message: '仅失败状态的任务支持重试' },
   IDEMPOTENCY_CONFLICT: { status: 409, message: 'clientRequestId 已被其他内容使用' },
+  TOO_MANY_ACTIVE_JOBS: { status: 429, message: '同时整理中的食谱数量已达上限，请等待完成后再试' },
   NOT_FOUND: { status: 404, message: '接口不存在' },
   INTERNAL_ERROR: { status: 500, message: '服务暂不可用' },
 } as const

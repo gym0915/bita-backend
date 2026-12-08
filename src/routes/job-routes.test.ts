@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test 中的业务表及真实 pg-boss 队列。
- * [OUTPUT]: 验证提交、回滚、并发幂等、查询、鉴权和参数提示。
+ * [OUTPUT]: 验证提交、活跃上限、重试次数、幂等、查询和鉴权。
  * [POS]: 从 HTTP 接口覆盖任务业务与数据库事务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -27,6 +27,8 @@ const settings = {
   accessTokenTtl: 900,
   takeoverTokenTtl: 300,
   refreshTokenTtl: 2592000,
+  userMaxActiveJobs: 5,
+  recipeJobMaxAttempts: 2,
 }
 
 type Account = { id: string; token: string }
@@ -167,12 +169,64 @@ test('首次提交返回 202，任务和队列载荷引用同一任务 ID', asyn
   const job = await readJobResponse(await submit(accountA, input), 202)
   assert.equal(job.status, 'queued')
   assert.equal(job.attemptCount, 0)
-  assert.equal(job.maxAttempts, 3)
+  assert.equal(job.maxAttempts, 2)
   const rows = await findJobs(accountA.id, input.clientRequestId)
   assert.equal(rows.length, 1)
   assert.equal(rows[0].id, job.id)
+  assert.equal(rows[0].maxAttempts, 2)
   assert.deepEqual(rows[0].inputPayload, { sourceText })
   assert.deepEqual(await queueJobs(job.id), [{ data: { jobId: job.id } }])
+  assert.equal(await queueRetryLimit(job.id), 1)
+})
+
+async function queueRetryLimit(jobId: string) {
+  const { rows } = await database!.pool.query<{ retry_limit: number }>(
+    "SELECT retry_limit FROM pgboss.job WHERE name = $1 AND data->>'jobId' = $2",
+    [QUEUE_NAMES.RECIPE_GENERATE, jobId],
+  )
+  assert.equal(rows.length, 1)
+  return rows[0].retry_limit
+}
+
+test('达到活跃上限时拒绝新任务，已有任务仍可幂等重发', async () => {
+  const input = jobInput()
+  const first = await readJobResponse(await submit(accountA, input), 202)
+  await seedJob(accountA, { status: 'processing' })
+  await seedJob(accountA)
+  await seedJob(accountA)
+  await seedJob(accountA, { status: 'succeeded' })
+  await seedJob(accountA, { jobType: 'other_type' })
+  await readJobResponse(await submit(accountA, jobInput()), 202)
+
+  const blocked = jobInput()
+  await expectError(await submit(accountA, blocked), 'TOO_MANY_ACTIVE_JOBS')
+  assert.deepEqual(await findJobs(accountA.id, blocked.clientRequestId), [])
+  assert.deepEqual(await readJobResponse(await submit(accountA, input), 200), first)
+  await expectError(await submit(accountA, { ...input, sourceText: '新原文' }), 'IDEMPOTENCY_CONFLICT')
+  await readJobResponse(await submit(accountB, blocked), 202)
+})
+
+test('账号行锁限制并发提交，队列使用任务配置的重试次数', async () => {
+  const limitedApp = createApp({
+    db,
+    settings: { ...settings, userMaxActiveJobs: 2, recipeJobMaxAttempts: 1 },
+    enqueueRecipeJob: (tx, payload) => enqueueRecipeGenerateJob(boss!, tx, payload),
+  })
+  const inputs = Array.from({ length: 8 }, jobInput)
+  const results = await Promise.all(inputs.map((input) => submit(accountA, input, limitedApp)))
+  assert.equal(results.filter(({ status }) => status === 202).length, 2)
+  for (const response of results) {
+    if (response.status === 202) {
+      const job = await readJobResponse(response, 202)
+      assert.equal(job.maxAttempts, 1)
+      assert.equal(await queueRetryLimit(job.id), 0)
+    } else {
+      await expectError(response, 'TOO_MANY_ACTIVE_JOBS')
+    }
+  }
+  const jobs = await db.select().from(aiJobs).where(eq(aiJobs.userId, accountA.id))
+  assert.equal(jobs.length, 2)
+  assert.ok(jobs.every(({ status, maxAttempts }) => status === 'queued' && maxAttempts === 1))
 })
 
 test('入队后抛错返回 500，业务行和队列行都回滚', async () => {

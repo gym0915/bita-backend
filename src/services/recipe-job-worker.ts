@@ -1,13 +1,19 @@
 /**
- * [INPUT]: 使用任务仓储、注入的食谱生成器和食谱 v1 内容校验。
- * [OUTPUT]: 消费单条食谱任务，写入结果或交由队列重试，并记录脱敏日志。
- * [POS]: Worker 的业务状态机。进程入口负责接收队列投递。
+ * [INPUT]: 使用任务仓储、统一生成器契约和食谱 v1 校验。
+ * [OUTPUT]: 消费单条食谱任务，独立记账，并按错误类型决定是否重试。
+ * [POS]: Worker 的状态机。日志仅记录任务状态、模型和用量摘要。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import type { JobStatus } from '../schemas/jobs.js'
 import { recipeContentSchema } from '../schemas/recipe.js'
-import type { RecipeGenerator } from './mock-recipe-generator.js'
+import {
+  RecipeGenerationError,
+  recipeGenerationErrors,
+  type RecipeGenerationResult,
+  type RecipeGenerator,
+  type RecipeInvocationMetrics,
+} from './recipe-generator.js'
 
 type WorkerJobRepository = ReturnType<typeof createWorkerJobRepository>
 type WorkerLogEntry = {
@@ -17,21 +23,35 @@ type WorkerLogEntry = {
   attemptCount?: number
   maxAttempts?: number
   durationMs?: number
+  model?: string
+  totalTokens?: number | null
   errorCode?: string
 }
-
-const failureCode = 'RECIPE_GENERATION_FAILED'
-const failureMessage = '食谱整理失败，请稍后重试'
-
-export function logWorkerEvent({ event, jobId, status, attemptCount, maxAttempts, durationMs, errorCode }: WorkerLogEntry) {
-  console.log(JSON.stringify({ event, jobId, status, attemptCount, maxAttempts, durationMs, errorCode }))
+type Failure = {
+  code: string
+  userMessage: string
+  retryable: boolean
 }
 
-function queueFailure() {
+export function logWorkerEvent({
+  event, jobId, status, attemptCount, maxAttempts, durationMs, model, totalTokens, errorCode,
+}: WorkerLogEntry, level: 'log' | 'warn' = 'log') {
+  console[level](JSON.stringify({
+    event, jobId, status, attemptCount, maxAttempts, durationMs, model, totalTokens, errorCode,
+  }))
+}
+
+function queueFailure(code: string) {
   // pg-boss 将拒绝原因写入队列记录。只保留固定错误码。
-  const error = new Error(failureCode)
+  const error = new Error(code)
   delete error.stack
   return error
+}
+
+const storageFailure: Failure = {
+  code: 'WORKER_DB_ERROR',
+  userMessage: '食谱整理失败，请稍后重试',
+  retryable: true,
 }
 
 export function createRecipeJobWorker(repository: WorkerJobRepository, generate: RecipeGenerator) {
@@ -41,8 +61,8 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
       const duration = () => Math.round(performance.now() - start)
 
       const reportStorageFailure = () => {
-        logWorkerEvent({ event: 'job_storage_error', jobId, durationMs: duration(), errorCode: 'WORKER_DB_ERROR' })
-        throw queueFailure()
+        logWorkerEvent({ event: 'job_storage_error', jobId, durationMs: duration(), errorCode: storageFailure.code })
+        throw queueFailure(storageFailure.code)
       }
       const claim = await repository.claimJob(jobId).catch(reportStorageFailure)
       if (claim.kind !== 'claimed') {
@@ -54,26 +74,65 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
       const attempt = { jobId, attemptCount, maxAttempts }
       logWorkerEvent({ event: 'job_processing', ...attempt, status: 'processing' })
 
-      try {
-        if (sourceText === null) throw new Error('任务缺少原文')
-        const content = recipeContentSchema.parse(await generate({ jobId, userId, sourceText }))
-        await repository.completeJob({ jobId, userId, sourceText, content })
-      } catch {
-        const terminal = attemptCount >= maxAttempts
+      const invocationLog = (invocation?: RecipeInvocationMetrics) => ({
+        model: invocation?.model, totalTokens: invocation?.totalTokens, durationMs: duration(),
+      })
+      const recordInvocation = async (
+        invocation: RecipeInvocationMetrics, status: 'succeeded' | 'failed', errorCode: string | null,
+      ) => {
+        try {
+          await repository.recordInvocation({ ...invocation, jobId, userId, attemptNumber: attemptCount, status, errorCode })
+        } catch {
+          logWorkerEvent({
+            event: 'job_invocation_write_failed', ...attempt, ...invocationLog(invocation),
+            errorCode: 'WORKER_INVOCATION_WRITE_FAILED',
+          }, 'warn')
+        }
+      }
+      const finishFailure = async (failure: Failure, invocation?: RecipeInvocationMetrics) => {
+        const { code, userMessage, retryable } = failure
+        const terminal = !retryable || attemptCount >= maxAttempts
         if (terminal) {
-          await repository.markJobFailed({ jobId, errorCode: failureCode, errorMessage: failureMessage })
+          await repository.markJobFailed({ jobId, errorCode: code, errorMessage: userMessage })
             .catch(reportStorageFailure)
         }
         logWorkerEvent({
-          event: terminal ? 'job_failed' : 'job_retry',
-          ...attempt,
-          status: terminal ? 'failed' : 'processing',
-          durationMs: duration(),
-          errorCode: failureCode,
+          event: terminal ? 'job_failed' : 'job_retry', ...attempt, ...invocationLog(invocation),
+          status: terminal ? 'failed' : 'processing', errorCode: code,
         })
-        throw queueFailure()
+        if (retryable) throw queueFailure(code)
       }
-      logWorkerEvent({ event: 'job_succeeded', ...attempt, status: 'succeeded', durationMs: duration() })
+
+      if (sourceText === null) {
+        return finishFailure({ code: 'JOB_INPUT_INVALID', ...recipeGenerationErrors.JOB_INPUT_INVALID })
+      }
+
+      let result: RecipeGenerationResult | undefined
+      let content: RecipeGenerationResult['content']
+      try {
+        result = await generate({ jobId, userId, sourceText, now: new Date() })
+        content = recipeContentSchema.parse(result.content)
+      } catch (error) {
+        const generationFailure = error instanceof RecipeGenerationError
+          ? error
+          : result && RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', result.invocation)
+        if (generationFailure) {
+          await recordInvocation(generationFailure.invocation, 'failed', generationFailure.code)
+          return finishFailure(generationFailure, generationFailure.invocation)
+        }
+        return finishFailure({ code: 'AI_UPSTREAM_ERROR', ...recipeGenerationErrors.AI_UPSTREAM_ERROR })
+      }
+
+      await recordInvocation(result.invocation, 'succeeded', null)
+      try {
+        await repository.completeJob({ jobId, userId, sourceText, content })
+      } catch {
+        return finishFailure(storageFailure, result.invocation)
+      }
+
+      logWorkerEvent({
+        event: 'job_succeeded', ...attempt, ...invocationLog(result.invocation), status: 'succeeded',
+      })
     },
   }
 }

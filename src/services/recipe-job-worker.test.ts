@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test、真实队列、Hono API 和 Worker 服务。
- * [OUTPUT]: 验证食谱 v1 结果、幂等落库、失败重试、脱敏日志和恢复消费。
+ * [OUTPUT]: 验证食谱 v1 落库、独立记账、失败分流、脱敏日志和恢复消费。
  * [POS]: 从任务提交到结果读取覆盖 Worker 集成流程。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,17 +10,18 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { after, before, test } from 'node:test'
 import { setTimeout } from 'node:timers/promises'
-import { eq, sql } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createApp } from '../app.js'
 import { createDatabase } from '../db/client.js'
 import { createQueue, enqueueRecipeGenerateJob, QUEUE_NAMES, startQueue } from '../db/queue.js'
-import { aiJobs, recipes, refreshSessions, users } from '../db/schema.js'
+import { aiJobs, promptInvocations, recipes, refreshSessions, users } from '../db/schema.js'
 import { createAccessTokens } from '../lib/jwt.js'
 import { jobDetailResponseSchema } from '../schemas/jobs.js'
 import { RECIPE_SCHEMA_VERSION, recipeContentSchema } from '../schemas/recipe.js'
 import { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import { createMockRecipeGenerator } from './mock-recipe-generator.js'
+import { RecipeGenerationError, type RecipeInvocationMetrics } from './recipe-generator.js'
 import { createRecipeJobWorker } from './recipe-job-worker.js'
 
 const settings = {
@@ -29,11 +30,19 @@ const settings = {
   accessTokenTtl: 900,
   takeoverTokenTtl: 300,
   refreshTokenTtl: 2592000,
+  userMaxActiveJobs: 5,
+  recipeJobMaxAttempts: 2,
 }
 const basePath = '/api/v1/jobs'
 const queueName = QUEUE_NAMES.RECIPE_GENERATE
 const sourceText = '番茄鸡蛋羹'
-const failureCode = 'RECIPE_GENERATION_FAILED'
+const failureCode = 'AI_UPSTREAM_ERROR'
+const fakeKey = 'test-only-provider-key'
+const invocation: RecipeInvocationMetrics = {
+  provider: 'deepseek', model: 'deepseek-flash', promptVersion: 'recipe-structuring-prompt-v1.2.0',
+  providerRequestId: 'provider-id-1', inputTokens: 20, outputTokens: 14, reasoningTokens: 4,
+  totalTokens: 34, latencyMs: 35,
+}
 const generate = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: true })
 
 let databaseUrl: string
@@ -132,6 +141,11 @@ function findRecipes(jobId: string) {
   return db.select().from(recipes).where(eq(recipes.sourceJobId, jobId))
 }
 
+function findInvocations(jobId: string) {
+  return db.select().from(promptInvocations).where(eq(promptInvocations.jobId, jobId))
+    .orderBy(asc(promptInvocations.attemptNumber))
+}
+
 async function queueState(jobId: string) {
   const { rows } = await database!.pool.query<{ state: string }>(
     "SELECT state FROM pgboss.job WHERE name = $1 AND data->>'jobId' = $2",
@@ -152,6 +166,8 @@ test('独立 Worker 恢复消费，pg-boss 重试耗尽后同步失败，并可�
       ...process.env,
       DATABASE_URL: databaseUrl,
       NODE_ENV: 'test',
+      RECIPE_GENERATOR_MODE: 'mock',
+      DEEPSEEK_API_KEY: fakeKey,
       WORKER_CONCURRENCY: '3',
       MOCK_JOB_DELAY_MS: '0',
       MOCK_FAIL_ENABLED: 'true',
@@ -175,7 +191,7 @@ test('独立 Worker 恢复消费，pg-boss 重试耗尽后同步失败，并可�
     assert.equal(await queueState(failure.id), 'failed')
     const failedJob = await readJob(failure.id)
     assert.equal(failedJob.status, 'failed')
-    assert.equal(failedJob.attemptCount, 3)
+    assert.equal(failedJob.attemptCount, 2)
     assert.equal(failedJob.errorCode, failureCode)
   } finally {
     child.kill('SIGTERM')
@@ -187,20 +203,38 @@ test('独立 Worker 恢复消费，pg-boss 重试耗尽后同步失败，并可�
     }
   }
   assert.equal(stderr, '')
+  assert.ok(!stdout.includes(fakeKey))
+  assert.ok(!stdout.includes('原文机密'))
   const entries = stdout.trim().split('\n').map((line) => JSON.parse(line))
   const events = entries.map(({ event }) => event)
   assert.equal(events[0], 'worker_started')
   assert.equal(events.at(-1), 'worker_stopped')
   assert.deepEqual(entries.filter(({ jobId }) => jobId === failure.id).map(({ event }) => event), [
-    'job_processing', 'job_retry', 'job_processing', 'job_retry', 'job_processing', 'job_failed',
+    'job_processing', 'job_retry', 'job_processing', 'job_failed',
   ])
 })
 
 test('消费后 API 返回完整食谱 v1，重放终态和缺失任务直接跳过', async () => {
   const { id } = await submit()
-  await worker.processJob(id)
-  await worker.processJob(id)
-  await worker.processJob(randomUUID())
+  let calls = 0
+  const repository = createWorkerJobRepository(db)
+  const measuredWorker = createRecipeJobWorker(repository, async (input) => {
+    calls += 1
+    return { ...await generate(input), invocation }
+  })
+  await measuredWorker.processJob(id)
+  await measuredWorker.processJob(id)
+  await measuredWorker.processJob(randomUUID())
+  assert.equal(calls, 1)
+  const record = {
+    ...invocation, jobId: id, userId: userId!, attemptNumber: 1,
+    status: 'succeeded' as const, errorCode: null,
+  }
+  await repository.recordInvocation({ ...record, totalTokens: 99 })
+  const [{ id: invocationId, createdAt, ...storedInvocation }, ...duplicates] = await findInvocations(id)
+  assert.ok(invocationId && createdAt)
+  assert.deepEqual(duplicates, [])
+  assert.deepEqual(storedInvocation, { ...record, jobType: 'recipe_generate' })
 
   const { job, recipe } = await detail(id)
   assert.equal(job.status, 'succeeded')
@@ -221,7 +255,7 @@ test('重投 processing 任务时复用来源任务的已有食谱', async () =>
   const repository = createWorkerJobRepository(db)
   const claim = await repository.claimJob(id)
   assert.equal(claim.kind, 'claimed')
-  const content = await generate({ jobId: id, userId: userId!, sourceText })
+  const { content } = await generate({ jobId: id, userId: userId!, sourceText })
   const [existing] = await db.insert(recipes).values({
     userId: userId!, sourceJobId: id, title: content.name, sourceText, contentJson: content,
   }).returning({ id: recipes.id })
@@ -234,30 +268,36 @@ test('重投 processing 任务时复用来源任务的已有食谱', async () =>
   assert.deepEqual((await findRecipes(id)).map(({ id }) => id), [existing.id])
 })
 
-test('前两次失败保持 processing，第三次失败收口并允许提交新任务', async (t) => {
+test('首次失败保持 processing，第二次失败收口并允许提交新任务', async (t) => {
   const secretText = '原文机密 [MOCK_FAIL]'
   const { id } = await submit(secretText)
   const log = t.mock.method(console, 'log', () => {})
-  for (const attempt of [1, 2, 3]) {
+  for (const attempt of [1, 2]) {
     await assert.rejects(worker.processJob(id), { message: failureCode })
     const job = await readJob(id)
     assert.equal(job.attemptCount, attempt)
-    assert.equal(job.status, attempt < 3 ? 'processing' : 'failed')
-    assert.equal(job.errorCode, attempt < 3 ? null : failureCode)
-    assert.equal(job.errorMessage, attempt < 3 ? null : '食谱整理失败，请稍后重试')
-    assert.equal(Boolean(job.completedAt), attempt === 3)
+    assert.equal(job.status, attempt < 2 ? 'processing' : 'failed')
+    assert.equal(job.errorCode, attempt < 2 ? null : failureCode)
+    assert.equal(job.errorMessage, attempt < 2 ? null : '食谱整理服务繁忙，请稍后重试')
+    assert.equal(Boolean(job.completedAt), attempt === 2)
   }
   await worker.processJob(id)
-  assert.equal((await readJob(id)).attemptCount, 3)
+  assert.equal((await readJob(id)).attemptCount, 2)
   assert.equal((await findRecipes(id)).length, 0)
+  assert.deepEqual((await findInvocations(id)).map(({ attemptNumber, status, errorCode }) => ({
+    attemptNumber, status, errorCode,
+  })), [
+    { attemptNumber: 1, status: 'failed', errorCode: failureCode },
+    { attemptNumber: 2, status: 'failed', errorCode: failureCode },
+  ])
 
-  const allowedKeys = new Set(['event', 'jobId', 'status', 'attemptCount', 'maxAttempts', 'durationMs', 'errorCode'])
+  const allowedKeys = new Set(['event', 'jobId', 'status', 'attemptCount', 'maxAttempts', 'durationMs', 'model', 'totalTokens', 'errorCode'])
   assert.deepEqual(log.mock.calls.map(({ arguments: [line] }) => {
     assert.ok(!String(line).includes(secretText))
     const entry = JSON.parse(String(line))
     assert.ok(Object.keys(entry).every((key) => allowedKeys.has(key)))
     return entry.event
-  }), ['job_processing', 'job_retry', 'job_processing', 'job_retry', 'job_processing', 'job_failed', 'job_already_terminal'])
+  }), ['job_processing', 'job_retry', 'job_processing', 'job_failed', 'job_already_terminal'])
   log.mock.restore()
 
   const retry = await submit(sourceText, id)
@@ -268,18 +308,120 @@ test('前两次失败保持 processing，第三次失败收口并允许提交新
 
 test('非法生成结果和缺少原文均进入失败分支', async () => {
   const invalidContentJob = await submit()
-  const workerWithInvalidContent = createRecipeJobWorker(createWorkerJobRepository(db), async (input) => ({
-    ...await generate(input),
-    ingredients: [],
-  }))
-  await assert.rejects(workerWithInvalidContent.processJob(invalidContentJob.id), { message: failureCode })
+  const workerWithInvalidContent = createRecipeJobWorker(createWorkerJobRepository(db), async (input) => {
+    const result = await generate(input)
+    return { ...result, content: { ...result.content, ingredients: [] } }
+  })
+  await assert.rejects(workerWithInvalidContent.processJob(invalidContentJob.id), { message: 'AI_OUTPUT_INVALID' })
   assert.equal((await readJob(invalidContentJob.id)).status, 'processing')
   assert.equal((await findRecipes(invalidContentJob.id)).length, 0)
+  assert.equal((await findInvocations(invalidContentJob.id))[0]?.errorCode, 'AI_OUTPUT_INVALID')
 
   const invalidInputJob = await submit()
   await db.update(aiJobs).set({ inputPayload: { sourceText: 123 }, maxAttempts: 1 })
     .where(eq(aiJobs.id, invalidInputJob.id))
-  await assert.rejects(worker.processJob(invalidInputJob.id), { message: failureCode })
-  assert.equal((await readJob(invalidInputJob.id)).status, 'failed')
+  await worker.processJob(invalidInputJob.id)
+  const invalid = await readJob(invalidInputJob.id)
+  assert.equal(invalid.status, 'failed')
+  assert.equal(invalid.errorCode, 'JOB_INPUT_INVALID')
+  assert.equal(invalid.errorMessage, '食谱原文无效，请重新提交')
+  assert.deepEqual(await findInvocations(invalidInputJob.id), [])
   assert.equal((await findRecipes(invalidInputJob.id)).length, 0)
+})
+
+test('可重试错误独立记账，第二次成功后仅保存一份食谱', async () => {
+  const { id } = await submit()
+  let calls = 0
+  const retryingWorker = createRecipeJobWorker(createWorkerJobRepository(db), async (input) => {
+    calls += 1
+    if (calls === 1) throw RecipeGenerationError.fromCode('AI_TIMEOUT', invocation)
+    return { ...await generate(input), invocation: { ...invocation, providerRequestId: 'provider-id-2' } }
+  })
+
+  await assert.rejects(retryingWorker.processJob(id), { message: 'AI_TIMEOUT' })
+  assert.equal((await readJob(id)).status, 'processing')
+  const [first] = await findInvocations(id)
+  assert.equal(first.attemptNumber, 1)
+  assert.equal(first.status, 'failed')
+  assert.equal(first.errorCode, 'AI_TIMEOUT')
+  assert.equal(first.reasoningTokens, invocation.reasoningTokens)
+  assert.equal(first.totalTokens, invocation.totalTokens)
+  assert.equal(first.providerRequestId, invocation.providerRequestId)
+
+  await retryingWorker.processJob(id)
+  assert.equal((await readJob(id)).status, 'succeeded')
+  assert.equal((await findRecipes(id)).length, 1)
+  const [retained, second] = await findInvocations(id)
+  assert.deepEqual(retained, first)
+  assert.equal(second.attemptNumber, 2)
+  assert.equal(second.status, 'succeeded')
+  assert.equal(second.providerRequestId, 'provider-id-2')
+})
+
+test('不可重试错误记账后直接结束消费，终态重投跳过生成', async () => {
+  const { id } = await submit()
+  let calls = 0
+  const authFailingWorker = createRecipeJobWorker(createWorkerJobRepository(db), async () => {
+    calls += 1
+    throw RecipeGenerationError.fromCode('AI_AUTH_FAILED', invocation)
+  })
+
+  await authFailingWorker.processJob(id)
+  await authFailingWorker.processJob(id)
+  assert.equal(calls, 1)
+  const job = await readJob(id)
+  assert.equal(job.status, 'failed')
+  assert.equal(job.attemptCount, 1)
+  assert.equal(job.errorCode, 'AI_AUTH_FAILED')
+  assert.equal(job.errorMessage, '食谱整理服务暂不可用，请稍后再试')
+  const rows = await findInvocations(id)
+  assert.deepEqual(rows.map(({ attemptNumber, status, errorCode }) => ({ attemptNumber, status, errorCode })), [
+    { attemptNumber: 1, status: 'failed', errorCode: 'AI_AUTH_FAILED' },
+  ])
+})
+
+test('记账失败仅记录脱敏告警，食谱仍然落库', async (t) => {
+  const secretText = '需脱敏的用户原文'
+  const { id } = await submit(secretText)
+  const log = t.mock.method(console, 'log', () => {})
+  const warn = t.mock.method(console, 'warn', () => {})
+  const billingFailingWorker = createRecipeJobWorker({
+    ...createWorkerJobRepository(db),
+    async recordInvocation() {
+      throw new Error(fakeKey + ' ' + secretText)
+    },
+  }, async (input) => ({ ...await generate(input), invocation }))
+
+  await billingFailingWorker.processJob(id)
+  assert.equal((await readJob(id)).status, 'succeeded')
+  assert.equal((await findRecipes(id)).length, 1)
+  assert.deepEqual(await findInvocations(id), [])
+
+  assert.equal(warn.mock.callCount(), 1)
+  const calls = [...log.mock.calls, ...warn.mock.calls]
+  for (const { arguments: [line] } of calls) {
+    assert.ok(!String(line).includes(fakeKey))
+    assert.ok(!String(line).includes(secretText))
+  }
+  const warning = JSON.parse(String(warn.mock.calls[0].arguments[0]))
+  assert.equal(warning.event, 'job_invocation_write_failed')
+  assert.equal(warning.model, invocation.model)
+  assert.equal(warning.totalTokens, invocation.totalTokens)
+  assert.ok(warning.durationMs >= 0)
+})
+
+test('食谱写库失败后保留独立写入的调用记录', async () => {
+  const { id } = await submit()
+  const storageFailingWorker = createRecipeJobWorker({
+    ...createWorkerJobRepository(db),
+    async completeJob() {
+      throw new Error('模拟食谱事务失败')
+    },
+  }, generate)
+
+  await assert.rejects(storageFailingWorker.processJob(id), { message: 'WORKER_DB_ERROR' })
+  assert.equal((await readJob(id)).status, 'processing')
+  assert.equal((await findRecipes(id)).length, 0)
+  const [row] = await findInvocations(id)
+  assert.equal(row.status, 'succeeded')
 })

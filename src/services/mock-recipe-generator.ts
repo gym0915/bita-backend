@@ -1,19 +1,13 @@
 /**
  * [INPUT]: 使用任务编号、账号、食谱原文和 Mock 配置。
- * [OUTPUT]: 定义食谱生成器契约，提供固定食谱 v1 模板的本地实现。
+ * [OUTPUT]: 返回固定食谱 v1 模板及 Mock 调用记录，支持模拟失败。
  * [POS]: Worker 注入的生成器。模板覆盖详情页使用的食谱字段。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { setTimeout } from 'node:timers/promises'
 import type { RecipeContent } from '../schemas/recipe.js'
-
-export type RecipeGeneratorInput = {
-  jobId: string
-  userId: string
-  sourceText: string
-}
-
-export type RecipeGenerator = (input: RecipeGeneratorInput) => Promise<RecipeContent>
+import { RECIPE_PROMPT_VERSION } from '../prompts/recipe-prompt.js'
+import { RecipeGenerationError, type RecipeGenerator, type RecipeInvocationMetrics } from './recipe-generator.js'
 
 const mockFailMarker = '[MOCK_FAIL]'
 
@@ -22,9 +16,21 @@ export function createMockRecipeGenerator({ delayMs, mockFailEnabled }: {
   mockFailEnabled: boolean
 }): RecipeGenerator {
   return async ({ jobId, sourceText }) => {
+    const start = performance.now()
+    const metrics = (): RecipeInvocationMetrics => ({
+      provider: 'mock',
+      model: 'mock',
+      promptVersion: RECIPE_PROMPT_VERSION,
+      providerRequestId: null,
+      inputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      totalTokens: null,
+      latencyMs: Math.round(performance.now() - start),
+    })
     if (delayMs > 0) await setTimeout(delayMs)
     if (mockFailEnabled && sourceText.includes(mockFailMarker)) {
-      throw new Error('MOCK_RECIPE_GENERATION_FAILED')
+      throw RecipeGenerationError.fromCode('AI_UPSTREAM_ERROR', metrics())
     }
 
     const firstLine = sourceText.split(/\r\n|[\r\n]/).map((line) => line.trim()).find(Boolean) ?? ''
@@ -33,7 +39,7 @@ export function createMockRecipeGenerator({ delayMs, mockFailEnabled }: {
     const steam = '蒸番茄鸡蛋羹'
     const tip = '盖上耐热盘，防止水汽滴入蛋液。'
 
-    return {
+    const content: RecipeContent = {
       id: '',
       name: `${snippet || '测试食谱'}（#${jobId.slice(0, 4)}）`,
       servings: { stated: null, estimated_people: 2 },
@@ -102,5 +108,6 @@ export function createMockRecipeGenerator({ delayMs, mockFailEnabled }: {
       difficulty: '简单',
       flavor: { taste: '咸鲜', mouthfeel: '滑嫩' },
     }
+    return { content, invocation: metrics() }
   }
 }

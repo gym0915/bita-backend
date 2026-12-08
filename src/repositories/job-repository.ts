@@ -1,13 +1,14 @@
 /**
- * [INPUT]: 使用 Drizzle、任务与食谱表，以及同事务入队函数。
+ * [INPUT]: 使用账号、任务与食谱表，以及业务层的提交策略和入队函数。
  * [OUTPUT]: 提供账号内查询，以及同事务提交和入队。
- * [POS]: 任务业务的数据库边界。提交规则由业务层传入。
+ * [POS]: 按账号串行检查新任务的活跃数与幂等性。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { and, desc, eq, getTableColumns, inArray, isNull } from 'drizzle-orm'
+import { and, count, desc, eq, getTableColumns, inArray, isNull } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import type { enqueueRecipeGenerateJob } from '../db/queue.js'
-import { aiJobs, recipes } from '../db/schema.js'
+import { aiJobs, recipes, users } from '../db/schema.js'
+import { AppError } from '../lib/errors.js'
 import { JOB_TYPES, type JobStatus } from '../schemas/jobs.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
@@ -25,11 +26,13 @@ type Submission = {
   clientRequestId: string
   sourceText: string
   retryOfJobId?: string
+  maxAttempts: number
 }
 
 type SubmissionChecks = {
   checkExisting(job: JobRow): void
   checkRetry(job: JobRow | undefined): void
+  resolveMaxActiveJobs(userId: string): Promise<number>
 }
 
 async function findOwnedJob(db: Pick<Database, 'select'>, userId: string, id: string) {
@@ -40,7 +43,7 @@ async function findOwnedJob(db: Pick<Database, 'select'>, userId: string, id: st
 export function createJobRepository(db: Database, enqueue: EnqueueRecipeJob) {
   return {
     createRecipeGenerateJob(input: Submission, checks: SubmissionChecks) {
-      const { userId, clientRequestId, sourceText, retryOfJobId } = input
+      const { userId, clientRequestId, sourceText, retryOfJobId, maxAttempts } = input
       return db.transaction(async (tx) => {
         const findExisting = async () => {
           const [job] = await tx.select().from(aiJobs).where(and(
@@ -57,23 +60,25 @@ export function createJobRepository(db: Database, enqueue: EnqueueRecipeJob) {
 
         const existing = await findExisting()
         if (existing) return reuse(existing)
+
+        await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update')
+        const concurrentJob = await findExisting()
+        if (concurrentJob) return reuse(concurrentJob)
         if (retryOfJobId) checks.checkRetry(await findOwnedJob(tx, userId, retryOfJobId))
 
+        const maxActiveJobs = await checks.resolveMaxActiveJobs(userId)
+        const [{ activeCount }] = await tx.select({ activeCount: count() }).from(aiJobs).where(and(
+          eq(aiJobs.userId, userId),
+          eq(aiJobs.jobType, recipeGenerate),
+          inArray(aiJobs.status, ['queued', 'processing']),
+        ))
+        if (activeCount >= maxActiveJobs) throw new AppError('TOO_MANY_ACTIVE_JOBS')
+
         const [job] = await tx.insert(aiJobs).values({
-          userId, jobType: recipeGenerate, clientRequestId, retryOfJobId, inputPayload: { sourceText },
-        }).onConflictDoNothing({
-          target: [aiJobs.userId, aiJobs.jobType, aiJobs.clientRequestId],
+          userId, jobType: recipeGenerate, clientRequestId, retryOfJobId, maxAttempts, inputPayload: { sourceText },
         }).returning()
-
-        if (job) {
-          await enqueue(tx, { jobId: job.id })
-          return { created: true, job }
-        }
-
-        // 唯一索引等待并发提交后，用新查询读取已有任务。
-        const concurrentJob = await findExisting()
-        if (!concurrentJob) throw new Error('幂等任务回查失败')
-        return reuse(concurrentJob)
+        await enqueue(tx, { jobId: job.id, retryLimit: maxAttempts - 1 })
+        return { created: true, job }
       }, { isolationLevel: 'read committed' })
     },
     findOwnedJob: (userId: string, id: string) => findOwnedJob(db, userId, id),

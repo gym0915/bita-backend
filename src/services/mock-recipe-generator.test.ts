@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { getWorkerConfig } from '../config.js'
+import { getConfig, getWorkerConfig } from '../config.js'
 import { recipeContentSchema } from '../schemas/recipe.js'
 import { createMockRecipeGenerator } from './mock-recipe-generator.js'
 
@@ -14,8 +14,14 @@ const generate = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false 
 const input = { jobId: 'a1b2c3d4', userId: 'test-user' }
 
 test('固定食谱 v1 模板通过校验，计时和锚点均引用步骤原文', async () => {
-  const recipe = await generate({ ...input, sourceText: '番茄炒蛋' })
+  const { content: recipe, invocation } = await generate({ ...input, sourceText: '番茄炒蛋' })
   assert.deepEqual(recipeContentSchema.parse(recipe), recipe)
+  assert.deepEqual(invocation, {
+    provider: 'mock', model: 'mock', promptVersion: 'recipe-structuring-prompt-v1.2.0',
+    providerRequestId: null, inputTokens: null, outputTokens: null,
+    reasoningTokens: null, totalTokens: null, latencyMs: invocation.latencyMs,
+  })
+  assert.ok(invocation.latencyMs >= 0)
   assert.equal(recipe.name, '番茄炒蛋（#a1b2）')
   assert.ok(recipe.review?.length)
   assert.ok(recipe.season.length > 0)
@@ -55,54 +61,90 @@ test('标题取首个非空行的前 12 个 Unicode 字符', async () => {
     ['[MOCK_FAIL]\n第二行', '测试食谱'],
   ]) {
     const result = await generate({ ...input, sourceText })
-    assert.equal(recipeContentSchema.parse(result).name, `${title}（#a1b2）`)
+    assert.equal(recipeContentSchema.parse(result.content).name, `${title}（#a1b2）`)
   }
 })
 
 test('仅启用模拟失败时拒绝带标记的原文', async () => {
   const sourceText = '番茄 [MOCK_FAIL]'
   const failEnabled = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: true })
-  await assert.rejects(failEnabled({ ...input, sourceText }), { message: 'MOCK_RECIPE_GENERATION_FAILED' })
+  await assert.rejects(failEnabled({ ...input, sourceText }), {
+    message: 'AI_UPSTREAM_ERROR', retryable: true,
+  })
   await failEnabled({ ...input, sourceText: '番茄' })
-  assert.equal((await generate({ ...input, sourceText })).name, '番茄（#a1b2）')
+  assert.equal((await generate({ ...input, sourceText })).content.name, '番茄（#a1b2）')
 })
 
-test('Worker 配置独立校验，生产环境强制关闭模拟失败', () => {
-  const previous = process.env
-  const databaseUrl = 'postgresql://localhost/bita_test'
-  process.env = { DATABASE_URL: databaseUrl, HOST: '无效 主机', PORT: '-1' }
-  try {
-    assert.deepEqual(getWorkerConfig(), {
-      databaseUrl, workerConcurrency: 3, mockDelayMs: 4000, mockFailEnabled: false,
-    })
-    process.env.MOCK_FAIL_ENABLED = 'true'
-    assert.equal(getWorkerConfig().mockFailEnabled, false)
+const databaseUrl = 'postgresql://localhost/bita_test'
 
-    process.env.NODE_ENV = 'test'
-    process.env.WORKER_CONCURRENCY = '10'
-    process.env.MOCK_JOB_DELAY_MS = '0'
-    assert.deepEqual(getWorkerConfig(), {
-      databaseUrl, workerConcurrency: 10, mockDelayMs: 0, mockFailEnabled: true,
-    })
-    process.env.MOCK_JOB_DELAY_MS = '60000'
-    assert.equal(getWorkerConfig().mockDelayMs, 60_000)
+test('API 无需模型密钥，可配置任务上限与尝试次数', () => {
+  const env = { DATABASE_URL: databaseUrl, JWT_SECRET: 'x'.repeat(32), DEEPSEEK_API_KEY: '' }
+  const defaults = getConfig(env)
+  assert.equal(defaults.userMaxActiveJobs, 5)
+  assert.equal(defaults.recipeJobMaxAttempts, 2)
+  assert.equal(getConfig({ ...env, USER_MAX_ACTIVE_JOBS: '20' }).userMaxActiveJobs, 20)
+  assert.equal(getConfig({ ...env, RECIPE_JOB_MAX_ATTEMPTS: '1' }).recipeJobMaxAttempts, 1)
+  for (const [key, value] of [
+    ['USER_MAX_ACTIVE_JOBS', '0'], ['USER_MAX_ACTIVE_JOBS', '21'], ['USER_MAX_ACTIVE_JOBS', '1.5'],
+    ['RECIPE_JOB_MAX_ATTEMPTS', '0'], ['RECIPE_JOB_MAX_ATTEMPTS', '6'],
+  ]) {
+    assert.throws(() => getConfig({ ...env, [key]: value }), new RegExp(key))
+  }
+})
 
-    for (const [key, value] of [
-      ['DATABASE_URL', 'https://localhost/bita_test'],
-      ['NODE_ENV', 'staging'],
-      ['WORKER_CONCURRENCY', '0'],
-      ['WORKER_CONCURRENCY', '11'],
-      ['WORKER_CONCURRENCY', '1.5'],
-      ['MOCK_JOB_DELAY_MS', '-1'],
-      ['MOCK_JOB_DELAY_MS', '60001'],
-      ['MOCK_FAIL_ENABLED', '1'],
-    ]) {
-      const valid = process.env[key]
-      process.env[key] = value
-      assert.throws(getWorkerConfig, new RegExp(key))
-      process.env[key] = valid
-    }
-  } finally {
-    process.env = previous
+test('Worker 默认使用 DeepSeek，只校验自己的配置', () => {
+  const env = { DATABASE_URL: databaseUrl, HOST: '无效 主机', PORT: '-1' }
+  assert.throws(() => getWorkerConfig(env), /DEEPSEEK_API_KEY/)
+  assert.throws(() => getWorkerConfig({ ...env, DEEPSEEK_API_KEY: '  ' }), /DEEPSEEK_API_KEY/)
+  const llm = { ...env, DEEPSEEK_API_KEY: 'test-key' }
+  assert.deepEqual(getWorkerConfig({ ...llm, MOCK_FAIL_ENABLED: 'irrelevant' }), {
+    databaseUrl, workerConcurrency: 3, mode: 'llm',
+    route: {
+      provider: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKey: 'test-key',
+      model: 'deepseek-flash', reasoningEffort: 'high', temperature: 0.2, topP: 1, maxOutputTokens: 16384,
+    },
+    idleTimeoutMs: 60_000, totalTimeoutMs: 240_000,
+  })
+  for (const [key, value] of [
+    ['DATABASE_URL', 'https://localhost/bita_test'],
+    ['NODE_ENV', 'staging'],
+    ['RECIPE_GENERATOR_MODE', 'unknown'],
+    ['WORKER_CONCURRENCY', '0'], ['WORKER_CONCURRENCY', '11'], ['WORKER_CONCURRENCY', '1.5'],
+    ['DEEPSEEK_BASE_URL', 'ftp://localhost'], ['DEEPSEEK_MODEL', '  '],
+    ['DEEPSEEK_REASONING_EFFORT', 'medium'], ['DEEPSEEK_TEMPERATURE', '2.1'], ['DEEPSEEK_TEMPERATURE', ''],
+    ['DEEPSEEK_TOP_P', '0'], ['DEEPSEEK_TOP_P', '1.1'],
+    ['DEEPSEEK_MAX_OUTPUT_TOKENS', '1023'], ['DEEPSEEK_MAX_OUTPUT_TOKENS', '65537'],
+    ['AI_STREAM_IDLE_TIMEOUT_MS', '4999'], ['AI_STREAM_IDLE_TIMEOUT_MS', '180001'],
+    ['AI_TOTAL_TIMEOUT_MS', '9999'], ['AI_TOTAL_TIMEOUT_MS', '480001'],
+  ]) {
+    assert.throws(() => getWorkerConfig({ ...llm, [key]: value }), new RegExp(key))
+  }
+  assert.throws(() => getWorkerConfig({
+    ...llm, AI_STREAM_IDLE_TIMEOUT_MS: '10001', AI_TOTAL_TIMEOUT_MS: '10000',
+  }), /AI_TOTAL_TIMEOUT_MS/)
+  const equalTimers = getWorkerConfig({
+    ...llm, AI_STREAM_IDLE_TIMEOUT_MS: '10000', AI_TOTAL_TIMEOUT_MS: '10000',
+  })
+  assert.equal(equalTimers.mode, 'llm')
+  assert.equal(equalTimers.totalTimeoutMs, equalTimers.idleTimeoutMs)
+})
+
+test('Mock 仅在非生产环境启用，且无需 DeepSeek 密钥', () => {
+  const mock = { DATABASE_URL: databaseUrl, RECIPE_GENERATOR_MODE: 'mock' }
+  assert.throws(() => getWorkerConfig(mock), /RECIPE_GENERATOR_MODE/)
+
+  const env = { ...mock, NODE_ENV: 'test', DEEPSEEK_API_KEY: '', DEEPSEEK_BASE_URL: '无效' }
+  assert.deepEqual(getWorkerConfig(env), {
+    databaseUrl, workerConcurrency: 3, mode: 'mock', mockDelayMs: 4000, mockFailEnabled: false,
+  })
+  assert.deepEqual(getWorkerConfig({
+    ...env, WORKER_CONCURRENCY: '10', MOCK_JOB_DELAY_MS: '0', MOCK_FAIL_ENABLED: 'true',
+  }), {
+    databaseUrl, workerConcurrency: 10, mode: 'mock', mockDelayMs: 0, mockFailEnabled: true,
+  })
+  for (const [key, value] of [
+    ['MOCK_JOB_DELAY_MS', '-1'], ['MOCK_JOB_DELAY_MS', '60001'], ['MOCK_FAIL_ENABLED', '1'],
+  ]) {
+    assert.throws(() => getWorkerConfig({ ...env, [key]: value }), new RegExp(key))
   }
 })

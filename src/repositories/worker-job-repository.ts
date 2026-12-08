@@ -1,12 +1,12 @@
 /**
- * [INPUT]: 使用 Drizzle、AI 任务表和食谱 v1 契约。
- * [OUTPUT]: 原子领取任务、同事务保存食谱与成功状态，并写入终态失败。
- * [POS]: Worker 的数据访问边界。以来源任务的唯一索引去重食谱。
+ * [INPUT]: 使用任务、食谱和提示词调用表，以及食谱 v1 契约。
+ * [OUTPUT]: 领取任务、独立记录用量、保存结果或写入终态失败。
+ * [POS]: 按任务尝试去重调用记录。按来源任务去重食谱。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
-import { aiJobs, recipes } from '../db/schema.js'
+import { aiJobs, promptInvocations, recipes } from '../db/schema.js'
 import { JOB_TYPES } from '../schemas/jobs.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
 
@@ -53,6 +53,12 @@ export function createWorkerJobRepository(db: Database) {
         ? inputPayload.sourceText
         : null
       return { kind: 'claimed', ...claimed, sourceText }
+    },
+
+    async recordInvocation(input: Omit<typeof promptInvocations.$inferInsert, 'id' | 'jobType' | 'createdAt'>) {
+      await db.insert(promptInvocations).values({ ...input, jobType: recipeGenerate }).onConflictDoNothing({
+        target: [promptInvocations.jobId, promptInvocations.attemptNumber],
+      })
     },
 
     completeJob({ jobId, userId, sourceText, content }: {

@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用任务仓储、任务契约和食谱契约版本。
+ * [INPUT]: 使用任务仓储、任务限额策略、任务契约和食谱版本。
  * [OUTPUT]: 提交任务，校验幂等载荷和重试来源，返回任务及食谱。
- * [POS]: 执行任务业务规则，供 HTTP 路由复用。
+ * [POS]: 执行任务业务规则，将用户限额与尝试次数传入提交事务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { z } from 'zod'
@@ -12,6 +12,7 @@ import { RECIPE_SCHEMA_VERSION } from '../schemas/recipe.js'
 
 type JobRepository = ReturnType<typeof createJobRepository>
 type SummaryRow = Awaited<ReturnType<JobRepository['listJobs']>>[number]
+type MaxActiveJobsResolver = (userId: string) => Promise<number>
 const [recipeGenerate] = JOB_TYPES
 
 function serializeJob(row: SummaryRow) {
@@ -34,10 +35,21 @@ function serializeJob(row: SummaryRow) {
   }
 }
 
-export function createJobService(repository: JobRepository) {
+export function createJobService(repository: JobRepository, {
+  userMaxActiveJobs,
+  recipeJobMaxAttempts,
+  resolveMaxActiveJobs = async () => userMaxActiveJobs,
+}: {
+  userMaxActiveJobs: number
+  recipeJobMaxAttempts: number
+  resolveMaxActiveJobs?: MaxActiveJobsResolver
+}) {
   return {
     async submit(userId: string, input: z.infer<typeof createRecipeGenerateJobSchema>) {
-      const { created, job } = await repository.createRecipeGenerateJob({ ...input, userId }, {
+      const { created, job } = await repository.createRecipeGenerateJob({
+        ...input, userId, maxAttempts: recipeJobMaxAttempts,
+      }, {
+        resolveMaxActiveJobs,
         checkExisting({ inputPayload }) {
           if (typeof inputPayload !== 'object' || inputPayload === null
             || !('sourceText' in inputPayload) || inputPayload.sourceText !== input.sourceText) {

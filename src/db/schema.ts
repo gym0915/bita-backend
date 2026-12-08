@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型、任务状态和食谱版本契约。
- * [OUTPUT]: 定义认证、AI 任务与食谱表。
+ * [OUTPUT]: 定义认证、AI 任务、食谱与提示词调用表。
  * [POS]: 数据访问层与迁移工具共用的结构定义。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -80,7 +80,7 @@ export const aiJobs = pgTable('ai_jobs', {
   errorCode: text('error_code'),
   errorMessage: text('error_message'),
   attemptCount: integer('attempt_count').notNull().default(0),
-  maxAttempts: integer('max_attempts').notNull().default(3),
+  maxAttempts: integer('max_attempts').notNull().default(2),
   startedAt: timestamp('started_at', { withTimezone: true }),
   completedAt: timestamp('completed_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -110,4 +110,35 @@ export const recipes = pgTable('recipes', {
   check('recipes_revision_check', sql`${table.revision} >= 1`),
   uniqueIndex('recipes_source_job_id_idx').on(table.sourceJobId).where(sql`${table.sourceJobId} IS NOT NULL`),
   index('recipes_user_updated_idx').on(table.userId, table.updatedAt.desc()),
+])
+
+export const promptInvocations = pgTable('prompt_invocations', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  jobId: uuid('job_id').notNull().references(() => aiJobs.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull().references(() => users.id),
+  jobType: text('job_type').notNull(),
+  attemptNumber: integer('attempt_number').notNull(),
+  provider: text('provider').notNull(),
+  model: text('model').notNull(),
+  promptVersion: text('prompt_version').notNull(),
+  providerRequestId: text('provider_request_id'),
+  status: text('status').$type<'succeeded' | 'failed'>().notNull(),
+  errorCode: text('error_code'),
+  inputTokens: integer('input_tokens'),
+  outputTokens: integer('output_tokens'),
+  reasoningTokens: integer('reasoning_tokens'),
+  totalTokens: integer('total_tokens'),
+  latencyMs: integer('latency_ms').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check('prompt_invocations_attempt_number_check', sql`${table.attemptNumber} >= 1`),
+  check('prompt_invocations_status_check', sql`${table.status} IN ('succeeded', 'failed')`),
+  check('prompt_invocations_input_tokens_check', sql`${table.inputTokens} >= 0`),
+  check('prompt_invocations_output_tokens_check', sql`${table.outputTokens} >= 0`),
+  check('prompt_invocations_reasoning_tokens_check', sql`${table.reasoningTokens} >= 0`),
+  check('prompt_invocations_total_tokens_check', sql`${table.totalTokens} >= 0`),
+  check('prompt_invocations_latency_ms_check', sql`${table.latencyMs} >= 0`),
+  uniqueIndex('prompt_invocations_job_attempt_idx').on(table.jobId, table.attemptNumber),
+  index('prompt_invocations_user_created_idx').on(table.userId, table.createdAt.desc()),
+  index('prompt_invocations_model_created_idx').on(table.model, table.createdAt.desc()),
 ])

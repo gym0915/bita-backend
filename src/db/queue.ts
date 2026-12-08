@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 PostgreSQL 连接配置、pg-boss、Drizzle 事务和可选的队列错误回调。
- * [OUTPUT]: 创建食谱生成队列，提供同事务入队入口。
+ * [OUTPUT]: 创建食谱生成队列，按任务重试次数同事务入队。
  * [POS]: API 与 Worker 共用的队列边界，队列数据写入 pgboss。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -31,8 +31,10 @@ export async function startQueue(boss: PgBoss) {
   await boss.createQueue(QUEUE_NAMES.RECIPE_GENERATE, DEFAULT_RECIPE_QUEUE_OPTIONS)
 }
 
-export async function enqueueRecipeGenerateJob(boss: PgBoss, tx: Transaction, payload: { jobId: string }) {
-  const queueJobId = await boss.send(QUEUE_NAMES.RECIPE_GENERATE, payload, { db: fromDrizzle(tx, sql) })
+export async function enqueueRecipeGenerateJob(
+  boss: PgBoss, tx: Transaction, { jobId, retryLimit }: { jobId: string; retryLimit: number },
+) {
+  const queueJobId = await boss.send(QUEUE_NAMES.RECIPE_GENERATE, { jobId }, { retryLimit, db: fromDrizzle(tx, sql) })
   if (queueJobId === null) throw new Error('食谱生成任务入队失败')
   return queueJobId
 }
