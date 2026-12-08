@@ -1,13 +1,14 @@
 /**
  * [INPUT]: 使用 Drizzle 事务、账号、食谱和同步幂等表，以及食谱 v1 契约。
  * [OUTPUT]: 锁定账号并分配同步序号。应用单条食谱变更并按游标拉取。
- * [POS]: 与 Worker 共用账号锁。食谱变更与幂等记录在同一事务提交。
+ * [POS]: 与 Worker 共用账号锁。重复删除只记录当前墓碑版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, asc, eq, gt, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import { recipes, syncMutations, users } from '../db/schema.js'
 import type { RecipeContent } from '../schemas/recipe.js'
+import type { SYNC_REJECTION_REASONS } from '../schemas/sync.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
@@ -31,10 +32,11 @@ const recipeSyncColumns = {
   contentJson: recipes.contentJson,
 }
 type RecipeSyncRecord = Pick<typeof recipes.$inferSelect, keyof typeof recipeSyncColumns>
+type AppliedRecipeVersion = Pick<RecipeSyncRecord, 'revision' | 'syncSeq'> & { entityId: string }
 type RecipeMutationResult =
-  | { status: 'applied'; replayed: boolean; entityId: string; revision: number; syncSeq: number }
+  | ({ status: 'applied'; replayed: boolean } & AppliedRecipeVersion)
   | { status: 'conflict'; serverRecord: RecipeSyncRecord }
-  | { status: 'rejected'; reason: 'not_found' | 'entity_ownership_conflict' }
+  | { status: 'rejected'; reason: typeof SYNC_REJECTION_REASONS[number] }
 
 class ConcurrentRecipeIdConflict extends Error {}
 
@@ -71,11 +73,24 @@ export function createSyncRepository(db: Database) {
           ))
           if (replay) return { status: 'applied', replayed: true, ...replay }
 
+          async function recordAppliedMutation(version: AppliedRecipeVersion): Promise<RecipeMutationResult> {
+            await tx.insert(syncMutations).values({
+              userId, clientMutationId, entityType: 'recipe', entityId: version.entityId, operation,
+              resultingRevision: version.revision, resultingSyncSeq: version.syncSeq,
+            })
+            return { status: 'applied', replayed: false, ...version }
+          }
+
           const [existing] = await tx.select({ ...recipeSyncColumns, userId: recipes.userId })
             .from(recipes).where(eq(recipes.id, input.entityId))
           if (existing) {
             const { userId: ownerId, ...serverRecord } = existing
             if (ownerId !== userId) return { status: 'rejected', reason: 'entity_ownership_conflict' }
+            if (operation === 'delete' && existing.deletedAt !== null) {
+              return recordAppliedMutation({
+                entityId: existing.id, revision: existing.revision, syncSeq: existing.syncSeq,
+              })
+            }
             if (existing.deletedAt !== null || existing.revision !== baseRevision) {
               return { status: 'conflict', serverRecord }
             }
@@ -110,11 +125,7 @@ export function createSyncRepository(db: Database) {
               .where(ownedRecipe)
           }
 
-          await tx.insert(syncMutations).values({
-            userId, clientMutationId, entityType: 'recipe', entityId, operation,
-            resultingRevision: revision, resultingSyncSeq: syncSeq,
-          })
-          return { status: 'applied', replayed: false, entityId, ...version }
+          return recordAppliedMutation({ entityId, ...version })
         }, { isolationLevel: 'read committed' })
       } catch (error) {
         if (error instanceof ConcurrentRecipeIdConflict) {

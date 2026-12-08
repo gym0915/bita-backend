@@ -1,0 +1,35 @@
+/**
+ * [INPUT]: 使用会话鉴权、同步请求契约和同步服务。
+ * [OUTPUT]: 注册食谱增量推送和拉取接口。
+ * [POS]: 先鉴权，再校验整批请求。仅使用会话提供的账号 ID。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { Hono } from 'hono'
+import type { ZodType } from 'zod'
+import { AppError } from '../lib/errors.js'
+import { createAuthMiddleware, type AuthEnv } from '../middleware/auth-middleware.js'
+import { syncPullQuerySchema, syncPushRequestSchema } from '../schemas/sync.js'
+import type { AuthService } from '../services/auth-service.js'
+import type { createSyncService } from '../services/sync-service.js'
+
+function validate<T>(schema: ZodType<T>, input: unknown) {
+  const result = schema.safeParse(input, { error: () => '同步请求参数无效' })
+  if (!result.success) throw new AppError('VALIDATION_ERROR', result.error.issues[0]?.message)
+  return result.data
+}
+
+export function createSyncRoutes(auth: AuthService, sync: ReturnType<typeof createSyncService>) {
+  const routes = new Hono<AuthEnv>()
+  const requireAuth = createAuthMiddleware(auth)
+
+  routes.post('/sync/push', requireAuth, async (c) => {
+    const body: unknown = await c.req.json().catch(() => undefined)
+    const input = validate(syncPushRequestSchema, body)
+    return c.json(await sync.push(c.var.auth.userId, input))
+  })
+  routes.get('/sync/pull', requireAuth, async (c) => {
+    const options = validate(syncPullQuerySchema, c.req.query())
+    return c.json(await sync.pull(c.var.auth.userId, options))
+  })
+  return routes
+}

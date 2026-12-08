@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test、食谱 v1 样本和真实的同步及 Worker 仓储。
- * [OUTPUT]: 验证发号、Worker 防重、幂等、版本冲突、账号隔离、游标分页和空盘样式种子的更新语义。
+ * [OUTPUT]: 验证发号、Worker 防重、幂等、重复删除、版本冲突、账号隔离、游标分页和空盘样式。
  * [POS]: 每个用例创建独立账号，并在结束时删除该账号的测试数据。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -166,7 +166,7 @@ test('相同幂等键的并发请求和晚到重发返回首次结果', async (t
   assert.equal(await mutationCount(userId), 2)
 })
 
-test('版本冲突返回最新快照，墓碑拒绝再次编辑和删除', async (t) => {
+test('版本冲突返回最新快照，墓碑拒绝再次编辑并接受重复删除', async (t) => {
   const userId = await createUser(t)
   const { entityId } = await apply(upsert(userId))
   const updatedContent = { ...contentJson, name: '更新菜名' }
@@ -189,14 +189,18 @@ test('版本冲突返回最新快照，墓碑拒绝再次编辑和删除', async
   const { changes: [tombstone] } = await repository.pullRecipeChanges({ userId, cursor: 2, limit: 10 })
   assert.equal(tombstone.revision, 3)
   assert.ok(tombstone.deletedAt instanceof Date)
-  for (const retry of [upsert(userId, { entityId, baseRevision: 3 }), remove(userId, entityId, 3)]) {
-    assert.deepEqual(await repository.applyRecipeMutation(retry), { status: 'conflict', serverRecord: tombstone })
-  }
+  const editDeleted = upsert(userId, { entityId, baseRevision: 3 })
+  assert.deepEqual(await repository.applyRecipeMutation(editDeleted), { status: 'conflict', serverRecord: tombstone })
+
+  const deleteAgain = remove(userId, entityId, 2)
+  const repeated = await apply(deleteAgain)
+  assert.deepEqual(repeated, { status: 'applied', replayed: false, entityId, revision: 3, syncSeq: 3 })
+  assert.deepEqual(await repository.applyRecipeMutation(deleteAgain), { ...repeated, replayed: true })
   for (const missing of [upsert(userId, { baseRevision: 1 }), remove(userId, randomUUID(), 1)]) {
     assert.deepEqual(await repository.applyRecipeMutation(missing), { status: 'rejected', reason: 'not_found' })
   }
   assert.equal(await currentSeq(userId), 3)
-  assert.equal(await mutationCount(userId), 3)
+  assert.equal(await mutationCount(userId), 4)
   const { changes } = await repository.pullRecipeChanges({ userId, cursor: 0, limit: 10 })
   assert.deepEqual(changes, [tombstone])
 })

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用数据库、认证和任务配置，以及食谱任务入队函数。
- * [OUTPUT]: 创建含健康检查、认证和任务路由的 Hono 应用。
+ * [OUTPUT]: 创建含健康检查、认证、任务和食谱同步路由的 Hono 应用。
  * [POS]: 组装 HTTP 各层。请求日志只记录注册路径、状态码和耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -11,10 +11,13 @@ import type { createDatabase } from './db/client.js'
 import { errorResponse, handleError } from './middleware/error-handler.js'
 import { createAuthRepository } from './repositories/auth-repository.js'
 import { createJobRepository, type EnqueueRecipeJob } from './repositories/job-repository.js'
+import { createSyncRepository } from './repositories/sync-repository.js'
 import { createAuthRoutes } from './routes/auth-routes.js'
 import { createJobRoutes } from './routes/job-routes.js'
+import { createSyncRoutes } from './routes/sync-routes.js'
 import { createAuthService } from './services/auth-service.js'
 import { createJobService } from './services/job-service.js'
+import { createSyncService } from './services/sync-service.js'
 
 export function createApp({ db, settings, enqueueRecipeJob }: {
   db: ReturnType<typeof createDatabase>['db']
@@ -23,6 +26,7 @@ export function createApp({ db, settings, enqueueRecipeJob }: {
 }) {
   const auth = createAuthService(createAuthRepository(db), settings)
   const jobs = createJobService(createJobRepository(db, enqueueRecipeJob), settings)
+  const sync = createSyncService(createSyncRepository(db))
   const app = new Hono()
   app.onError(handleError)
   app.notFound((c) => errorResponse(c, 'NOT_FOUND'))
@@ -46,6 +50,7 @@ export function createApp({ db, settings, enqueueRecipeJob }: {
   })
   app.route('/api/v1', createAuthRoutes(auth, settings.devAuthEnabled))
   app.route('/api/v1', createJobRoutes(auth, jobs))
+  app.route('/api/v1', createSyncRoutes(auth, sync))
 
   return app
 }
