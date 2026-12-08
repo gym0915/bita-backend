@@ -1,23 +1,27 @@
 /**
- * [INPUT]: 使用 Drizzle PostgreSQL 类型、任务状态和食谱版本契约。
- * [OUTPUT]: 定义认证、AI 任务、食谱与提示词调用表。
- * [POS]: 数据访问层与迁移工具共用的结构定义。
+ * [INPUT]: 使用 Drizzle PostgreSQL 类型、任务状态、食谱版本与同步操作契约。
+ * [OUTPUT]: 定义认证、AI 任务、食谱、提示词调用与同步幂等表。
+ * [POS]: 数据访问层与迁移工具共用的结构定义。按账号约束同步序号与幂等键。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { sql } from 'drizzle-orm'
-import { type AnyPgColumn, check, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { type AnyPgColumn, bigint, check, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { JOB_STATUSES, type JobStatus } from '../schemas/jobs.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
+import { SYNC_ENTITY_TYPES, SYNC_OPERATIONS, type SyncEntityType, type SyncOperation } from '../schemas/sync.js'
 
 export const users = pgTable('users', {
   id: uuid('id').defaultRandom().primaryKey(),
   displayName: text('display_name').notNull(),
   status: text('status').notNull().default('active'),
   sessionVersion: integer('session_version').notNull().default(1),
+  lastSyncSeq: bigint('last_sync_seq', { mode: 'number' }).notNull().default(0),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
-})
+}, (table) => [
+  check('users_last_sync_seq_check', sql`${table.lastSyncSeq} >= 0`),
+])
 
 export const userIdentities = pgTable('user_identities', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -103,13 +107,36 @@ export const recipes = pgTable('recipes', {
   schemaVersion: text('schema_version').notNull().default(RECIPE_SCHEMA_VERSION),
   contentJson: jsonb('content_json').$type<RecipeContent>().notNull(),
   revision: integer('revision').notNull().default(1),
+  syncSeq: bigint('sync_seq', { mode: 'number' }).notNull(),
+  plateSeedId: uuid('plate_seed_id'),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
   check('recipes_revision_check', sql`${table.revision} >= 1`),
+  check('recipes_sync_seq_check', sql`${table.syncSeq} >= 1`),
+  uniqueIndex('recipes_user_sync_seq_idx').on(table.userId, table.syncSeq),
   uniqueIndex('recipes_source_job_id_idx').on(table.sourceJobId).where(sql`${table.sourceJobId} IS NOT NULL`),
   index('recipes_user_updated_idx').on(table.userId, table.updatedAt.desc()),
+])
+
+export const syncMutations = pgTable('sync_mutations', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  userId: uuid('user_id').notNull().references(() => users.id),
+  clientMutationId: uuid('client_mutation_id').notNull(),
+  entityType: text('entity_type').$type<SyncEntityType>().notNull(),
+  entityId: uuid('entity_id').notNull(),
+  operation: text('operation').$type<SyncOperation>().notNull(),
+  resultingRevision: integer('resulting_revision').notNull(),
+  resultingSyncSeq: bigint('resulting_sync_seq', { mode: 'number' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check('sync_mutations_entity_type_check', sql`${table.entityType} IN (${sql.join(SYNC_ENTITY_TYPES.map((type) => sql.raw(`'${type}'`)), sql`, `)})`),
+  check('sync_mutations_operation_check', sql`${table.operation} IN (${sql.join(SYNC_OPERATIONS.map((operation) => sql.raw(`'${operation}'`)), sql`, `)})`),
+  check('sync_mutations_resulting_revision_check', sql`${table.resultingRevision} >= 1`),
+  check('sync_mutations_resulting_sync_seq_check', sql`${table.resultingSyncSeq} >= 1`),
+  uniqueIndex('sync_mutations_user_client_mutation_idx').on(table.userId, table.clientMutationId),
+  index('sync_mutations_user_entity_created_idx').on(table.userId, table.entityType, table.entityId, table.createdAt.desc().nullsLast()),
 ])
 
 export const promptInvocations = pgTable('prompt_invocations', {

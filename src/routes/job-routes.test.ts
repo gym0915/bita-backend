@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用 Hono 应用、bita_test 中的业务表及真实 pg-boss 队列。
+ * [INPUT]: 使用 Hono 应用、bita_test 业务表、同步发号器和 pg-boss 队列。
  * [OUTPUT]: 验证提交、活跃上限、重试次数、幂等、查询和鉴权。
  * [POS]: 从 HTTP 接口覆盖任务业务与数据库事务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -15,6 +15,7 @@ import { createQueue, enqueueRecipeGenerateJob, QUEUE_NAMES, startQueue } from '
 import { aiJobs, recipes, refreshSessions, users } from '../db/schema.js'
 import { errors } from '../lib/errors.js'
 import { createAccessTokens } from '../lib/jwt.js'
+import { allocateNextSyncSeq } from '../repositories/sync-repository.js'
 import { jobDetailResponseSchema, listJobsResponseSchema } from '../schemas/jobs.js'
 import { recipeContentSchema } from '../schemas/recipe.js'
 
@@ -330,9 +331,12 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
     equipment: [], tools: [], cuisine_tags: [], category: 'seafood', emoji: null,
     season: [], cooking_methods: ['steam'], difficulty: '简单', flavor: { taste: null, mouthfeel: null },
   })
-  const [recipe] = await db.insert(recipes).values({
-    userId: accountA.id, sourceJobId: succeeded, title: sourceText, contentJson: content,
-  }).returning()
+  const [recipe] = await db.transaction(async (tx) => {
+    const syncSeq = await allocateNextSyncSeq(tx, accountA.id)
+    return tx.insert(recipes).values({
+      userId: accountA.id, sourceJobId: succeeded, title: sourceText, contentJson: content, syncSeq,
+    }).returning()
+  })
   await db.update(aiJobs).set({ resultRecipeId: recipe.id }).where(eq(aiJobs.id, succeeded))
 
   const queuedJob = await readJobResponse(await request(`${basePath}/${queued}`, accountA), 200)

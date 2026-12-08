@@ -6,7 +6,7 @@
     "start": "tsx src/server.ts",
     "dev:worker": "tsx watch src/worker.ts",
     "start:worker": "tsx src/worker.ts",
-    "test": "tsx --test --test-concurrency=1 src/schemas/*.test.ts src/routes/*.test.ts src/services/*.test.ts src/prompts/*.test.ts",
+    "test": "tsx --test --test-concurrency=1 src/schemas/*.test.ts src/routes/*.test.ts src/services/*.test.ts src/prompts/*.test.ts src/repositories/*.test.ts",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",

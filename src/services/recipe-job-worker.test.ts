@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用 bita_test、真实队列、Hono API 和 Worker 服务。
+ * [INPUT]: 使用 bita_test、真实队列、Hono API、Worker 服务和同步发号器。
  * [OUTPUT]: 验证食谱 v1 落库、独立记账、失败分流、脱敏日志和恢复消费。
  * [POS]: 从任务提交到结果读取覆盖 Worker 集成流程。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -19,6 +19,7 @@ import { aiJobs, promptInvocations, recipes, refreshSessions, users } from '../d
 import { createAccessTokens } from '../lib/jwt.js'
 import { jobDetailResponseSchema } from '../schemas/jobs.js'
 import { RECIPE_SCHEMA_VERSION, recipeContentSchema } from '../schemas/recipe.js'
+import { allocateNextSyncSeq } from '../repositories/sync-repository.js'
 import { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import { createMockRecipeGenerator } from './mock-recipe-generator.js'
 import { RecipeGenerationError, type RecipeInvocationMetrics } from './recipe-generator.js'
@@ -256,9 +257,12 @@ test('重投 processing 任务时复用来源任务的已有食谱', async () =>
   const claim = await repository.claimJob(id)
   assert.equal(claim.kind, 'claimed')
   const { content } = await generate({ jobId: id, userId: userId!, sourceText })
-  const [existing] = await db.insert(recipes).values({
-    userId: userId!, sourceJobId: id, title: content.name, sourceText, contentJson: content,
-  }).returning({ id: recipes.id })
+  const [existing] = await db.transaction(async (tx) => {
+    const syncSeq = await allocateNextSyncSeq(tx, userId!)
+    return tx.insert(recipes).values({
+      userId: userId!, sourceJobId: id, title: content.name, sourceText, contentJson: content, syncSeq,
+    }).returning({ id: recipes.id })
+  })
 
   await worker.processJob(id)
   const job = await readJob(id)

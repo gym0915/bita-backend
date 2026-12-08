@@ -50,6 +50,13 @@
       "when": 1796702480564,
       "tag": "0006_prompt_invocations",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796711722403,
+      "tag": "0007_recipe_sync_tables",
+      "breakpoints": true
     }
   ]
 }
