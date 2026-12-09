@@ -101,9 +101,9 @@ test('Worker 默认使用 DeepSeek，只校验自己的配置', () => {
     databaseUrl, workerConcurrency: 3, mode: 'llm',
     route: {
       provider: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKey: 'test-key',
-      model: 'deepseek-flash', reasoningEffort: 'high', temperature: 0.2, topP: 1, maxOutputTokens: 16384,
+      model: 'deepseek-flash', reasoningEffort: 'high', temperature: 0.2, topP: 1, maxOutputTokens: 32768,
     },
-    idleTimeoutMs: 60_000, totalTimeoutMs: 240_000,
+    idleTimeoutMs: 60_000, totalTimeoutMs: 360_000,
   })
   for (const [key, value] of [
     ['DATABASE_URL', 'https://localhost/bita_test'],

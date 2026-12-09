@@ -94,9 +94,9 @@ const llmConfig = z.object({
   DEEPSEEK_REASONING_EFFORT: z.enum(['none', 'low', 'high', 'max']).default('high'),
   DEEPSEEK_TEMPERATURE: envNumber(z.number().min(0).max(2)).prefault('0.2'),
   DEEPSEEK_TOP_P: envNumber(z.number().gt(0).max(1)).prefault('1'),
-  DEEPSEEK_MAX_OUTPUT_TOKENS: integer(1024, 65536).prefault('16384'),
+  DEEPSEEK_MAX_OUTPUT_TOKENS: integer(1024, 65536).prefault('32768'),
   AI_STREAM_IDLE_TIMEOUT_MS: integer(5000, 180_000).prefault('60000'),
-  AI_TOTAL_TIMEOUT_MS: integer(10_000, 480_000).prefault('240000'),
+  AI_TOTAL_TIMEOUT_MS: integer(10_000, 480_000).prefault('360000'),
 }).refine(
   (data) => data.AI_TOTAL_TIMEOUT_MS >= data.AI_STREAM_IDLE_TIMEOUT_MS,
   { path: ['AI_TOTAL_TIMEOUT_MS'] },
