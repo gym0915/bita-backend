@@ -1,0 +1,182 @@
+/**
+ * [INPUT]: 使用 Drizzle 媒体表、账号锁和对象键生成函数。
+ * [OUTPUT]: 提供媒体复用、实体引用和对象清理原语。
+ * [POS]: 按账号隔离媒体资产。绑定和软删除通过资产行锁协调。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { randomUUID } from 'node:crypto'
+import { and, asc, count, DrizzleQueryError, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
+import type { createDatabase } from '../db/client.js'
+import { mediaAssets, mediaReferences } from '../db/schema.js'
+import { buildMediaObjectKey } from '../lib/object-storage.js'
+import { lockUserForSync } from './sync-repository.js'
+
+type Database = ReturnType<typeof createDatabase>['db']
+type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
+type MediaAsset = typeof mediaAssets.$inferSelect
+type PendingAsset = Pick<MediaAsset, 'userId' | 'sha256' | 'mimeType' | 'byteSize' | 'width' | 'height' | 'purpose'>
+type Entity = Pick<typeof mediaReferences.$inferSelect, 'userId' | 'entityType' | 'entityId'>
+type AssetReference = Pick<typeof mediaReferences.$inferSelect, 'role' | 'mediaAssetId'>
+type MarkReadyResult =
+  | { asset: MediaAsset; deduplicated: false }
+  | { asset: MediaAsset; deduplicated: true; redundantObjectKey: string }
+type ReplaceReferencesResult =
+  | { ok: false; invalidAssetIds: string[] }
+  | { ok: true; unboundAssetIds: string[] }
+
+const readyAsset = and(eq(mediaAssets.status, 'ready'), isNull(mediaAssets.deletedAt))
+const pendingStorageDelete = and(eq(mediaAssets.status, 'deleted'), isNull(mediaAssets.storageDeletedAt))
+
+function ownedAsset(userId: string, assetId: string) {
+  return and(eq(mediaAssets.userId, userId), eq(mediaAssets.id, assetId))
+}
+
+function entityReferences({ userId, entityType, entityId }: Entity) {
+  return and(eq(mediaReferences.userId, userId), eq(mediaReferences.entityType, entityType), eq(mediaReferences.entityId, entityId))
+}
+
+async function findReadyByHash(db: Database | Transaction, userId: string, sha256: string) {
+  const [asset] = await db.select().from(mediaAssets)
+    .where(and(eq(mediaAssets.userId, userId), eq(mediaAssets.sha256, sha256), readyAsset))
+  return asset ?? null
+}
+
+async function lockOwnedAssets(tx: Transaction, userId: string, assetIds: readonly string[]) {
+  if (assetIds.length === 0) return []
+  return tx.select().from(mediaAssets)
+    .where(and(eq(mediaAssets.userId, userId), inArray(mediaAssets.id, [...new Set(assetIds)])))
+    .orderBy(asc(mediaAssets.id)).for('update')
+}
+
+function isReadyHashConflict(error: unknown) {
+  if (!(error instanceof DrizzleQueryError)) return false
+  const cause = error.cause as { code?: string; constraint?: string } | undefined
+  return cause?.code === '23505' && cause.constraint === 'media_assets_user_ready_sha256_idx'
+}
+
+export function createMediaRepository(db: Database) {
+  return {
+    findReadyAssetBySha256(userId: string, sha256: string) {
+      return findReadyByHash(db, userId, sha256)
+    },
+
+    async createPendingAsset(input: PendingAsset) {
+      const { userId, sha256, mimeType, byteSize, width, height, purpose } = input
+      const id = randomUUID()
+      const objectKey = buildMediaObjectKey(userId, id, mimeType)
+      const [asset] = await db.insert(mediaAssets)
+        .values({ id, userId, objectKey, sha256, mimeType, byteSize, width, height, purpose }).returning()
+      return asset
+    },
+
+    async findAssetByIdForUser(userId: string, assetId: string) {
+      const [asset] = await db.select().from(mediaAssets).where(ownedAsset(userId, assetId))
+      return asset ?? null
+    },
+
+    async findReadyAssetsByIdsForUser(userId: string, assetIds: readonly string[]) {
+      if (assetIds.length === 0) return []
+      return db.select().from(mediaAssets)
+        .where(and(eq(mediaAssets.userId, userId), inArray(mediaAssets.id, assetIds), readyAsset))
+    },
+
+    async markAssetReady(userId: string, assetId: string, verifiedAt: Date): Promise<MarkReadyResult | null> {
+      return db.transaction(async (tx) => {
+        const [pending] = await lockOwnedAssets(tx, userId, [assetId])
+        if (!pending || pending.status === 'deleted' || pending.deletedAt) return null
+        if (pending.status === 'ready') return { asset: pending, deduplicated: false }
+
+        for (;;) {
+          try {
+            // 唯一索引冲突只回滚到保存点。账号和资产检查仍有效。
+            const [asset] = await tx.transaction((savepoint) => savepoint.update(mediaAssets)
+              .set({ status: 'ready', verifiedAt, updatedAt: sql`now()` })
+              .where(ownedAsset(userId, assetId)).returning())
+            return { asset, deduplicated: false }
+          } catch (error) {
+            if (!isReadyHashConflict(error)) throw error
+          }
+
+          const existingReady = await findReadyByHash(tx, userId, pending.sha256)
+          // 若冲突资产已被清理，重新尝试将当前资产置为 ready。
+          if (!existingReady) continue
+          await tx.update(mediaAssets).set({ status: 'deleted', deletedAt: sql`now()`, updatedAt: sql`now()` })
+            .where(ownedAsset(userId, assetId))
+          return { asset: existingReady, deduplicated: true, redundantObjectKey: pending.objectKey }
+        }
+      }, { isolationLevel: 'read committed' })
+    },
+
+    async replaceEntityReferences(tx: Transaction, input: Entity & { references: readonly AssetReference[] }): Promise<ReplaceReferencesResult> {
+      const { userId, entityType, entityId, references } = input
+      const nextByRole = new Map(references.map(({ role, mediaAssetId }) => [role, mediaAssetId.toLowerCase()]))
+      if (nextByRole.size !== references.length) throw new Error('同一实体的媒体角色重复')
+
+      await lockUserForSync(tx, userId)
+      const current = await tx.select().from(mediaReferences).where(entityReferences(input))
+      const targetIds = [...new Set(nextByRole.values())]
+      // 同时锁定旧资产，后续清理本次解绑资产时沿用相同锁顺序。
+      const locked = await lockOwnedAssets(tx, userId, [...targetIds, ...current.map(({ mediaAssetId }) => mediaAssetId)])
+      const readyIds = new Set(locked.filter(({ status, deletedAt }) => status === 'ready' && deletedAt === null).map(({ id }) => id))
+      const invalidAssetIds = targetIds.filter((id) => !readyIds.has(id))
+      if (invalidAssetIds.length > 0) return { ok: false, invalidAssetIds }
+
+      const removed = current.filter(({ role, mediaAssetId }) => nextByRole.get(role) !== mediaAssetId)
+      if (removed.length > 0) {
+        await tx.delete(mediaReferences).where(inArray(mediaReferences.id, removed.map(({ id }) => id)))
+      }
+      const currentByRole = new Map(current.map(({ role, mediaAssetId }) => [role, mediaAssetId]))
+      const added = [...nextByRole].filter(([role, mediaAssetId]) => currentByRole.get(role) !== mediaAssetId)
+      if (added.length > 0) {
+        await tx.insert(mediaReferences).values(added.map(([role, mediaAssetId]) => ({
+          userId, entityType, entityId, role, mediaAssetId,
+        })))
+      }
+      return { ok: true, unboundAssetIds: [...new Set(removed.map(({ mediaAssetId }) => mediaAssetId))] }
+    },
+
+    async removeAllEntityReferences(tx: Transaction, entity: Entity) {
+      await lockUserForSync(tx, entity.userId)
+      const removed = await tx.delete(mediaReferences).where(entityReferences(entity))
+        .returning({ mediaAssetId: mediaReferences.mediaAssetId })
+      return removed.map(({ mediaAssetId }) => mediaAssetId)
+    },
+
+    async markUnreferencedAssetsDeleted(tx: Transaction, userId: string, candidateAssetIds: readonly string[]) {
+      const candidates = (await lockOwnedAssets(tx, userId, candidateAssetIds)).filter(({ status }) => status !== 'deleted')
+      const deletedAssets: { id: string; objectKey: string }[] = []
+      const retainedAssetIds: string[] = []
+      if (candidates.length === 0) return { deletedAssets, retainedAssetIds }
+
+      // 在拿到锁后重新读取引用。绑定事务此时已提交或仍在等待资产锁。
+      const counts = await tx.select({ id: mediaReferences.mediaAssetId, total: count() }).from(mediaReferences)
+        .where(inArray(mediaReferences.mediaAssetId, candidates.map(({ id }) => id))).groupBy(mediaReferences.mediaAssetId)
+      const referencesByAsset = new Map(counts.map(({ id, total }) => [id, total]))
+      for (const { id, objectKey } of candidates) {
+        if (referencesByAsset.get(id)) retainedAssetIds.push(id)
+        else deletedAssets.push({ id, objectKey })
+      }
+      if (deletedAssets.length > 0) {
+        await tx.update(mediaAssets).set({ status: 'deleted', deletedAt: sql`now()`, updatedAt: sql`now()` })
+          .where(and(eq(mediaAssets.userId, userId), inArray(mediaAssets.id, deletedAssets.map(({ id }) => id))))
+      }
+      return { deletedAssets, retainedAssetIds }
+    },
+
+    async markStorageDeleted(assetId: string) {
+      await db.update(mediaAssets).set({ storageDeletedAt: sql`now()`, updatedAt: sql`now()` })
+        .where(and(eq(mediaAssets.id, assetId), pendingStorageDelete))
+    },
+
+    listOrphanPendingAssets(olderThan: Date, limit: number) {
+      return db.select().from(mediaAssets)
+        .where(and(eq(mediaAssets.status, 'pending'), isNull(mediaAssets.deletedAt), lt(mediaAssets.createdAt, olderThan)))
+        .orderBy(asc(mediaAssets.createdAt), asc(mediaAssets.id)).limit(limit)
+    },
+
+    listPendingStorageDeletes(limit: number) {
+      return db.select().from(mediaAssets).where(pendingStorageDelete)
+        .orderBy(asc(mediaAssets.deletedAt), asc(mediaAssets.id)).limit(limit)
+    },
+  }
+}

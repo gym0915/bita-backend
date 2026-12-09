@@ -1,0 +1,132 @@
+/**
+ * [INPUT]: 使用 S3 双端点配置、AWS SDK 和媒体 MIME 白名单。
+ * [OUTPUT]: 生成媒体对象键。提供仅创建对象的 PUT 签名、下载签名、核验和删除。
+ * [POS]: 内部端点执行对象操作。对外端点仅用于签名。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3'
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import { z } from 'zod'
+import type { getStorageConfig } from '../config.js'
+import { MEDIA_MIME_TO_EXTENSION, mediaMimeTypeSchema, type MediaMimeType } from '../schemas/media.js'
+
+export type PresignedUpload = {
+  method: 'PUT'
+  url: string
+  headers: Record<string, string>
+  expiresAt: string
+}
+
+export type PresignedDownload = {
+  url: string
+  expiresAt: string
+}
+
+export type StoredObjectHead = {
+  contentLength: number
+  contentType: string | null
+  etag: string | null
+}
+
+export interface ObjectStorage {
+  createPresignedUpload(input: {
+    objectKey: string
+    contentType: string
+    contentLength: number
+    expiresInSeconds?: number
+  }): Promise<PresignedUpload>
+  createPresignedDownload(input: {
+    objectKey: string
+    expiresInSeconds?: number
+  }): Promise<PresignedDownload>
+  headObject(objectKey: string): Promise<StoredObjectHead | null>
+  deleteObject(objectKey: string): Promise<void>
+}
+
+const objectIdSchema = z.uuid()
+
+export function buildMediaObjectKey(userId: string, assetId: string, mimeType: MediaMimeType): string {
+  if (!objectIdSchema.safeParse(userId).success || !objectIdSchema.safeParse(assetId).success) {
+    throw new Error('媒体对象键的账号或资产 ID 无效')
+  }
+  const validMime = mediaMimeTypeSchema.safeParse(mimeType)
+  if (!validMime.success) throw new Error('媒体对象键的 MIME 类型无效')
+  return `users/${userId}/media/${assetId}.${MEDIA_MIME_TO_EXTENSION[validMime.data]}`
+}
+
+function isMissingObject(error: unknown) {
+  return error instanceof S3ServiceException && (
+    error.$metadata.httpStatusCode === 404 || error.name === 'NotFound' || error.name === 'NoSuchKey'
+  )
+}
+
+export function createS3ObjectStorage(config: ReturnType<typeof getStorageConfig>): ObjectStorage {
+  const clientSettings = {
+    region: config.region,
+    forcePathStyle: config.forcePathStyle,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
+    credentials: { accessKeyId: config.accessKey, secretAccessKey: config.secretKey },
+  } as const
+  const internalClient = new S3Client({ ...clientSettings, endpoint: config.internalEndpoint })
+  const publicClient = new S3Client({ ...clientSettings, endpoint: config.publicEndpoint })
+
+  async function presign(command: PutObjectCommand | GetObjectCommand, expiresIn: number, signableHeaders?: Set<string>) {
+    if (!Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > 604800) {
+      throw new Error('对象存储签名有效期无效')
+    }
+    try {
+      // SigV4 按整秒记录签名时间。响应使用相同的到期时刻。
+      const signingDate = new Date(Math.floor(Date.now() / 1000) * 1000)
+      const url = await getSignedUrl(publicClient, command, { expiresIn, signingDate, signableHeaders })
+      const expiresAt = new Date(signingDate.getTime() + expiresIn * 1000).toISOString()
+      return { url, expiresAt }
+    } catch {
+      throw new Error('对象存储签名失败')
+    }
+  }
+
+  return {
+    async createPresignedUpload({ objectKey, contentType, contentLength, expiresInSeconds }) {
+      if (!mediaMimeTypeSchema.safeParse(contentType).success) {
+        throw new Error('对象上传 MIME 类型无效')
+      }
+      if (!Number.isInteger(contentLength) || contentLength <= 0 || contentLength > config.maxBytes) {
+        throw new Error('对象上传字节数无效')
+      }
+      const command = new PutObjectCommand({
+        Bucket: config.bucket, Key: objectKey, ContentType: contentType, ContentLength: contentLength, IfNoneMatch: '*',
+      })
+      const signed = await presign(command, expiresInSeconds ?? config.uploadUrlTtlSeconds,
+        new Set(['content-type', 'content-length', 'if-none-match']))
+      return {
+        method: 'PUT', ...signed,
+        headers: { 'Content-Type': contentType, 'Content-Length': String(contentLength), 'If-None-Match': '*' },
+      }
+    },
+
+    createPresignedDownload({ objectKey, expiresInSeconds }) {
+      const command = new GetObjectCommand({ Bucket: config.bucket, Key: objectKey })
+      return presign(command, expiresInSeconds ?? config.downloadUrlTtlSeconds)
+    },
+
+    async headObject(objectKey) {
+      try {
+        const result = await internalClient.send(new HeadObjectCommand({ Bucket: config.bucket, Key: objectKey }))
+        if (result.ContentLength === undefined) throw new Error()
+        return { contentLength: result.ContentLength, contentType: result.ContentType ?? null, etag: result.ETag ?? null }
+      } catch (error) {
+        if (isMissingObject(error)) return null
+        throw new Error('对象存储核验失败')
+      }
+    },
+
+    async deleteObject(objectKey) {
+      try {
+        await internalClient.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: objectKey }))
+      } catch (error) {
+        if (!isMissingObject(error)) throw new Error('对象存储删除失败')
+      }
+    },
+  }
+}

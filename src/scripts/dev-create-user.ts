@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 读取开发认证配置、命令参数和标准输入。
+ * [INPUT]: 读取数据库与开发认证配置、命令参数和标准输入。
  * [OUTPUT]: 创建开发账号，输出用户 ID 和账号名。
  * [POS]: 调用认证业务的本地建号入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -7,7 +7,7 @@
 import { createInterface } from 'node:readline'
 import { Writable } from 'node:stream'
 import { parseArgs } from 'node:util'
-import { getConfig } from '../config.js'
+import { getDevUserConfig } from '../config.js'
 import { createDatabase } from '../db/client.js'
 import { createAuthRepository } from '../repositories/auth-repository.js'
 import { createUserSchema } from '../schemas/auth.js'
@@ -37,9 +37,9 @@ async function readPassword() {
 }
 
 async function main() {
-  let config: ReturnType<typeof getConfig>
+  let config: ReturnType<typeof getDevUserConfig>
   try {
-    config = getConfig()
+    config = getDevUserConfig()
   } catch (error) {
     console.error(error instanceof Error ? error.message : '配置无效')
     process.exitCode = 1

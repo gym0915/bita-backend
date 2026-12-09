@@ -1,14 +1,20 @@
 /**
- * [INPUT]: 使用 Drizzle PostgreSQL 类型、任务状态、食谱版本与同步操作契约。
- * [OUTPUT]: 定义认证、AI 任务、食谱、提示词调用与同步幂等表。
- * [POS]: 数据访问层与迁移工具共用的结构定义。按账号约束同步序号与幂等键。
+ * [INPUT]: 使用 Drizzle PostgreSQL 类型和业务枚举与内容契约。
+ * [OUTPUT]: 定义认证、任务、食谱、食记、媒体、调用与同步幂等表。
+ * [POS]: 迁移和仓储共用。按账号约束同步序号、幂等键和媒体复用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { sql } from 'drizzle-orm'
 import { type AnyPgColumn, bigint, check, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { JOB_STATUSES, type JobStatus } from '../schemas/jobs.js'
+import { MEAL_RECOGNITION_INPUT_ROLES, MEAL_SOURCE_KINDS, type MealPlatingState, type MealRecognitionInputRole, type MealSourceKind, type NormalizedRect } from '../schemas/meal.js'
+import { MEDIA_ASSET_STATUSES, MEDIA_ENTITY_TYPES, MEDIA_MIME_TYPES, MEDIA_PURPOSES, type MediaAssetStatus, type MediaEntityType, type MediaMimeType, type MediaPurpose } from '../schemas/media.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
-import { SYNC_ENTITY_TYPES, SYNC_OPERATIONS, type SyncEntityType, type SyncOperation } from '../schemas/sync.js'
+import { SYNC_OPERATIONS, type SyncOperation } from '../schemas/sync.js'
+
+function enumValues(values: readonly string[]) {
+  return sql.join(values.map((value) => sql.raw(`'${value}'`)), sql`, `)
+}
 
 export const users = pgTable('users', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -120,18 +126,90 @@ export const recipes = pgTable('recipes', {
   index('recipes_user_updated_idx').on(table.userId, table.updatedAt.desc()),
 ])
 
+export const mediaAssets = pgTable('media_assets', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  userId: uuid('user_id').notNull().references(() => users.id),
+  objectKey: text('object_key').notNull(),
+  sha256: text('sha256').notNull(),
+  mimeType: text('mime_type').$type<MediaMimeType>().notNull(),
+  byteSize: integer('byte_size').notNull(),
+  width: integer('width').notNull(),
+  height: integer('height').notNull(),
+  purpose: text('purpose').$type<MediaPurpose>().notNull(),
+  status: text('status').$type<MediaAssetStatus>().notNull().default('pending'),
+  verifiedAt: timestamp('verified_at', { withTimezone: true }),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  storageDeletedAt: timestamp('storage_deleted_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check('media_assets_sha256_check', sql`${table.sha256} ~ '^[0-9a-f]{64}$'`),
+  check('media_assets_mime_type_check', sql`${table.mimeType} IN (${enumValues(MEDIA_MIME_TYPES)})`),
+  check('media_assets_byte_size_check', sql`${table.byteSize} > 0`),
+  check('media_assets_width_check', sql`${table.width} > 0`),
+  check('media_assets_height_check', sql`${table.height} > 0`),
+  check('media_assets_purpose_check', sql`${table.purpose} IN (${enumValues(MEDIA_PURPOSES)})`),
+  check('media_assets_status_check', sql`${table.status} IN (${enumValues(MEDIA_ASSET_STATUSES)})`),
+  uniqueIndex('media_assets_object_key_idx').on(table.objectKey),
+  uniqueIndex('media_assets_user_ready_sha256_idx').on(table.userId, table.sha256)
+    .where(sql`${table.status} = 'ready' AND ${table.deletedAt} IS NULL`),
+  index('media_assets_user_status_created_idx').on(table.userId, table.status, table.createdAt),
+  index('media_assets_pending_storage_delete_idx').on(table.deletedAt)
+    .where(sql`${table.status} = 'deleted' AND ${table.storageDeletedAt} IS NULL`),
+])
+
+export const mediaReferences = pgTable('media_references', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  userId: uuid('user_id').notNull().references(() => users.id),
+  mediaAssetId: uuid('media_asset_id').notNull().references(() => mediaAssets.id),
+  entityType: text('entity_type').$type<MediaEntityType>().notNull(),
+  entityId: uuid('entity_id').notNull(),
+  role: text('role').$type<MediaPurpose>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check('media_references_entity_type_check', sql`${table.entityType} IN (${enumValues(MEDIA_ENTITY_TYPES)})`),
+  check('media_references_role_check', sql`${table.role} IN (${enumValues(MEDIA_PURPOSES)})`),
+  uniqueIndex('media_references_user_entity_role_idx').on(table.userId, table.entityType, table.entityId, table.role),
+  index('media_references_media_asset_id_idx').on(table.mediaAssetId),
+])
+
+export const meals = pgTable('meals', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  userId: uuid('user_id').notNull().references(() => users.id),
+  mealDate: timestamp('meal_date', { withTimezone: true }).notNull(),
+  sourceKind: text('source_kind').$type<MealSourceKind>().notNull(),
+  title: text('title'),
+  recognitionInputRole: text('recognition_input_role').$type<MealRecognitionInputRole>(),
+  platingJson: jsonb('plating_json').$type<MealPlatingState>(),
+  pendingStickerBoundsJson: jsonb('pending_sticker_bounds_json').$type<NormalizedRect>(),
+  revision: integer('revision').notNull().default(1),
+  syncSeq: bigint('sync_seq', { mode: 'number' }).notNull(),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check('meals_source_kind_check', sql`${table.sourceKind} IN (${enumValues(MEAL_SOURCE_KINDS)})`),
+  check('meals_recognition_input_role_check', sql`${table.recognitionInputRole} IS NULL OR ${table.recognitionInputRole} IN (${enumValues(MEAL_RECOGNITION_INPUT_ROLES)})`),
+  check('meals_revision_check', sql`${table.revision} >= 1`),
+  check('meals_sync_seq_check', sql`${table.syncSeq} >= 1`),
+  uniqueIndex('meals_user_sync_seq_idx').on(table.userId, table.syncSeq),
+  index('meals_user_meal_date_idx').on(table.userId, table.mealDate.desc()),
+])
+
+const syncMutationEntityTypes = ['recipe', 'meal'] as const
+
 export const syncMutations = pgTable('sync_mutations', {
   id: uuid('id').defaultRandom().primaryKey(),
   userId: uuid('user_id').notNull().references(() => users.id),
   clientMutationId: uuid('client_mutation_id').notNull(),
-  entityType: text('entity_type').$type<SyncEntityType>().notNull(),
+  entityType: text('entity_type').$type<typeof syncMutationEntityTypes[number]>().notNull(),
   entityId: uuid('entity_id').notNull(),
   operation: text('operation').$type<SyncOperation>().notNull(),
   resultingRevision: integer('resulting_revision').notNull(),
   resultingSyncSeq: bigint('resulting_sync_seq', { mode: 'number' }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-  check('sync_mutations_entity_type_check', sql`${table.entityType} IN (${sql.join(SYNC_ENTITY_TYPES.map((type) => sql.raw(`'${type}'`)), sql`, `)})`),
+  check('sync_mutations_entity_type_check', sql`${table.entityType} IN (${enumValues(syncMutationEntityTypes)})`),
   check('sync_mutations_operation_check', sql`${table.operation} IN (${sql.join(SYNC_OPERATIONS.map((operation) => sql.raw(`'${operation}'`)), sql`, `)})`),
   check('sync_mutations_resulting_revision_check', sql`${table.resultingRevision} >= 1`),
   check('sync_mutations_resulting_sync_seq_check', sql`${table.resultingSyncSeq} >= 1`),

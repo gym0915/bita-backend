@@ -57,6 +57,13 @@
       "when": 1796711722403,
       "tag": "0007_recipe_sync_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796823033917,
+      "tag": "0008_media_and_meals_tables",
+      "breakpoints": true
     }
   ]
 }

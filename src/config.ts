@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置。
- * [OUTPUT]: 提供 API、Worker 和迁移所需的数据库配置及各进程设置。
- * [POS]: API 校验认证和任务限额。Worker 独立校验生成器配置。
+ * [OUTPUT]: 提供数据库、认证、对象存储和 Worker 配置。
+ * [POS]: API 组合认证、任务和存储配置。建号只加载数据库与认证配置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { config as loadEnv } from 'dotenv'
@@ -46,33 +46,80 @@ const jobConfig = z.object({
   RECIPE_JOB_MAX_ATTEMPTS: integer(1, 5).prefault('2'),
 })
 
-export function getConfig(settings = env()) {
+const storageEndpoint = z.url({ protocol: /^https?$/, hostname: /.+/ }).refine((value) => {
+  const url = URL.parse(value)
+  return url !== null && !url.username && !url.password && !url.search && !url.hash
+})
+
+const storageConfig = z.object({
+  S3_INTERNAL_ENDPOINT: storageEndpoint.default('http://127.0.0.1:8333'),
+  S3_PUBLIC_ENDPOINT: storageEndpoint.optional(),
+  S3_REGION: z.string().trim().min(1).default('us-east-1'),
+  S3_BUCKET: z.string().trim().min(1),
+  S3_ACCESS_KEY: z.string().trim().min(1),
+  S3_SECRET_KEY: z.string().trim().min(1),
+  S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('true'),
+  MEDIA_UPLOAD_URL_TTL_SECONDS: integer(60, 3600).prefault('600'),
+  MEDIA_DOWNLOAD_URL_TTL_SECONDS: integer(60, 3600).prefault('900'),
+  MEDIA_MAX_BYTES: integer(1024, 52428800).prefault('10485760'),
+})
+
+export function getStorageConfig(settings = env()) {
+  const result = storageConfig.safeParse(settings)
+  if (!result.success) {
+    const fields = result.error.issues.map((issue) => issue.path.join('.'))
+    throw new Error(`对象存储配置无效：${fields.join(', ')}`)
+  }
+  const data = result.data
+  return {
+    internalEndpoint: data.S3_INTERNAL_ENDPOINT,
+    publicEndpoint: data.S3_PUBLIC_ENDPOINT ?? data.S3_INTERNAL_ENDPOINT,
+    region: data.S3_REGION,
+    bucket: data.S3_BUCKET,
+    accessKey: data.S3_ACCESS_KEY,
+    secretKey: data.S3_SECRET_KEY,
+    forcePathStyle: data.S3_FORCE_PATH_STYLE === 'true',
+    uploadUrlTtlSeconds: data.MEDIA_UPLOAD_URL_TTL_SECONDS,
+    downloadUrlTtlSeconds: data.MEDIA_DOWNLOAD_URL_TTL_SECONDS,
+    maxBytes: data.MEDIA_MAX_BYTES,
+  }
+}
+
+export function getDevUserConfig(settings = env()) {
   const databaseUrl = getDatabaseUrl(settings)
-  const host = settings.HOST ?? '127.0.0.1'
-  const rawPort = settings.PORT ?? '8000'
-  if (!host.trim() || /\s/.test(host)) throw new Error('HOST 格式无效')
-  if (!/^\d+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) throw new Error('PORT 格式无效')
   const auth = authConfig.safeParse(settings)
   if (!auth.success) {
     const fields = auth.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`认证配置无效：${fields.join(', ')}`)
   }
+  return {
+    databaseUrl,
+    devAuthEnabled: auth.data.NODE_ENV === 'development' && auth.data.DEV_AUTH_ENABLED === 'true',
+    jwtSecret: auth.data.JWT_SECRET,
+    accessTokenTtl: auth.data.ACCESS_TOKEN_TTL_SECONDS,
+    takeoverTokenTtl: auth.data.TAKEOVER_TOKEN_TTL_SECONDS,
+    refreshTokenTtl: auth.data.REFRESH_TOKEN_TTL_SECONDS,
+  }
+}
+
+export function getConfig(settings = env()) {
+  const host = settings.HOST ?? '127.0.0.1'
+  const rawPort = settings.PORT ?? '8000'
+  if (!host.trim() || /\s/.test(host)) throw new Error('HOST 格式无效')
+  if (!/^\d+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) throw new Error('PORT 格式无效')
+  const devUser = getDevUserConfig(settings)
   const jobs = jobConfig.safeParse(settings)
   if (!jobs.success) {
     const fields = jobs.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`任务配置无效：${fields.join(', ')}`)
   }
   return {
-    databaseUrl,
+    ...devUser,
     host,
     port: Number(rawPort),
-    devAuthEnabled: auth.data.NODE_ENV === 'development' && auth.data.DEV_AUTH_ENABLED === 'true',
-    jwtSecret: auth.data.JWT_SECRET,
-    accessTokenTtl: auth.data.ACCESS_TOKEN_TTL_SECONDS,
-    takeoverTokenTtl: auth.data.TAKEOVER_TOKEN_TTL_SECONDS,
-    refreshTokenTtl: auth.data.REFRESH_TOKEN_TTL_SECONDS,
     userMaxActiveJobs: jobs.data.USER_MAX_ACTIVE_JOBS,
     recipeJobMaxAttempts: jobs.data.RECIPE_JOB_MAX_ATTEMPTS,
+    storage: getStorageConfig(settings),
   }
 }
 

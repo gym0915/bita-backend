@@ -78,7 +78,10 @@ test('仅启用模拟失败时拒绝带标记的原文', async () => {
 const databaseUrl = 'postgresql://localhost/bita_test'
 
 test('API 无需模型密钥，可配置任务上限与尝试次数', () => {
-  const env = { DATABASE_URL: databaseUrl, JWT_SECRET: 'x'.repeat(32), DEEPSEEK_API_KEY: '' }
+  const env = {
+    DATABASE_URL: databaseUrl, JWT_SECRET: 'x'.repeat(32), DEEPSEEK_API_KEY: '',
+    S3_BUCKET: 'test-bucket', S3_ACCESS_KEY: 'test-access', S3_SECRET_KEY: 'test-secret',
+  }
   const defaults = getConfig(env)
   assert.equal(defaults.userMaxActiveJobs, 5)
   assert.equal(defaults.recipeJobMaxAttempts, 2)
