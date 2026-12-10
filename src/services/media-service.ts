@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用媒体仓储、对象存储和媒体签名配置。
- * [OUTPUT]: 提供上传申请、上传核验、下载签名和安全删除。
+ * [OUTPUT]: 提供上传核验、下载签名、安全删除及共用的对象清理回调。
  * [POS]: 驱动媒体资产状态。数据库提交后清理对象。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -23,8 +23,8 @@ function toDto(asset: MediaAsset): MediaAssetDto {
   }
 }
 
-export function createMediaService(repo: MediaRepository, storage: ObjectStorage, config: MediaConfig) {
-  async function cleanUpObject(assetId: string, objectKey: string) {
+export function createMediaObjectCleanup(repo: Pick<MediaRepository, 'markStorageDeleted'>, storage: ObjectStorage) {
+  return async function cleanUpObject(assetId: string, objectKey: string) {
     try {
       await storage.deleteObject(objectKey)
       await repo.markStorageDeleted(assetId)
@@ -32,7 +32,10 @@ export function createMediaService(repo: MediaRepository, storage: ObjectStorage
       console.warn('媒体对象存储清理延迟，待补偿重试')
     }
   }
+}
 
+export function createMediaService(repo: MediaRepository, storage: ObjectStorage, config: MediaConfig) {
+  const cleanUpObject = createMediaObjectCleanup(repo, storage)
   return {
     async requestUpload(userId: string, input: MediaUploadRequest) {
       const existing = await repo.findReadyAssetBySha256(userId, input.sha256)

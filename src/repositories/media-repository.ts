@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用 Drizzle 媒体表、账号锁和对象键生成函数。
+ * [INPUT]: 使用媒体表、sync-account-lock 的账号锁及对象键生成函数。
  * [OUTPUT]: 提供媒体复用、实体引用、无引用软删除和清理标记。
  * [POS]: 按账号隔离媒体资产。绑定和软删除通过资产行锁协调。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -9,7 +9,7 @@ import { and, asc, count, DrizzleQueryError, eq, inArray, isNull, lt, sql } from
 import type { createDatabase } from '../db/client.js'
 import { mediaAssets, mediaReferences } from '../db/schema.js'
 import { buildMediaObjectKey } from '../lib/object-storage.js'
-import { lockUserForSync } from './sync-repository.js'
+import { lockUserForSync } from './sync-account-lock.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]

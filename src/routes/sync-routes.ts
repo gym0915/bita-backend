@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用会话鉴权、同步请求契约和同步服务。
- * [OUTPUT]: 注册食谱增量推送和拉取接口。
+ * [OUTPUT]: 注册食谱与食记共用的增量推送和拉取接口。
  * [POS]: 先鉴权，再校验整批请求。仅使用会话提供的账号 ID。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

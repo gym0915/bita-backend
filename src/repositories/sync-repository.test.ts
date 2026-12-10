@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test、食谱 v1 样本和真实的同步及 Worker 仓储。
- * [OUTPUT]: 验证发号、Worker 防重、幂等、重复删除、版本冲突、账号隔离、游标分页和空盘样式。
+ * [OUTPUT]: 验证同步发号、幂等、冲突、分页及食记引用的事务回滚。
  * [POS]: 每个用例创建独立账号，并在结束时删除该账号的测试数据。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,9 +10,10 @@ import { after, before, test, type TestContext } from 'node:test'
 import { count, eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createDatabase } from '../db/client.js'
-import { aiJobs, recipes, syncMutations, users } from '../db/schema.js'
+import { aiJobs, meals, mediaAssets, mediaReferences, recipes, syncMutations, users } from '../db/schema.js'
 import { JOB_TYPES } from '../schemas/jobs.js'
 import { createMockRecipeGenerator } from '../services/mock-recipe-generator.js'
+import { createMediaRepository } from './media-repository.js'
 import { createSyncRepository } from './sync-repository.js'
 import { createWorkerJobRepository } from './worker-job-repository.js'
 
@@ -60,6 +61,9 @@ async function createUser(t: TestContext) {
   t.after(async () => {
     await db.transaction(async (tx) => {
       await tx.delete(syncMutations).where(eq(syncMutations.userId, id))
+      await tx.delete(mediaReferences).where(eq(mediaReferences.userId, id))
+      await tx.delete(mediaAssets).where(eq(mediaAssets.userId, id))
+      await tx.delete(meals).where(eq(meals.userId, id))
       await tx.delete(recipes).where(eq(recipes.userId, id))
       await tx.delete(aiJobs).where(eq(aiJobs.userId, id))
       await tx.delete(users).where(eq(users.id, id))
@@ -282,4 +286,66 @@ test('按同步序号分页并返回墓碑与空盘样式种子', async (t) => {
   assert.deepEqual(await repository.pullRecipeChanges({ userId, cursor: page2.nextCursor, limit: 2 }), {
     changes: [], nextCursor: 4, hasMore: false,
   })
+})
+
+function mealUpsert(userId: string, assetId: string, entityId = randomUUID()) {
+  return {
+    userId, entityId, clientMutationId: randomUUID(), operation: 'upsert' as const, baseRevision: 0,
+    payload: { mealDate: new Date().toISOString(), sourceKind: 'image' as const, images: [{ role: 'display' as const, assetId }] },
+  }
+}
+
+async function pendingImage(userId: string) {
+  return createMediaRepository(db).createPendingAsset({
+    userId, sha256: randomUUID().replaceAll('-', '').repeat(2), purpose: 'display', mimeType: 'image/png',
+    width: 16, height: 16, byteSize: 20,
+  })
+}
+
+test('错误资产不修改食记、引用、幂等记录或游标，完成上传可原键重试', async (t) => {
+  const userId = await createUser(t)
+  const other = await createUser(t)
+  const media = createMediaRepository(db)
+  const pending = await pendingImage(userId)
+  const deleted = await pendingImage(userId)
+  await media.deleteAssetIfUnreferenced(userId, deleted.id)
+  const foreign = await pendingImage(other)
+  await media.markAssetReady(other, foreign.id, new Date())
+  const input = mealUpsert(userId, pending.id)
+  const rejection = { status: 'rejected', reason: 'invalid_media_reference' }
+  for (const id of [pending.id, deleted.id, foreign.id, randomUUID()]) {
+    const images = [{ role: 'display' as const, assetId: id }]
+    assert.deepEqual(await repository.applyMealMutation({ ...input, payload: { ...input.payload, images } }), rejection)
+  }
+  assert.deepEqual(await db.select().from(meals).where(eq(meals.userId, userId)), [])
+  assert.deepEqual(await db.select().from(mediaReferences).where(eq(mediaReferences.userId, userId)), [])
+  assert.equal(await mutationCount(userId), 0)
+  assert.equal(await currentSeq(userId), 0)
+
+  await media.markAssetReady(userId, pending.id, new Date())
+  assert.equal((await repository.applyMealMutation(input)).status, 'applied')
+  const before = await repository.pullChanges({ userId, cursor: 0, limit: 5 })
+  const invalidEdit = mealUpsert(userId, foreign.id, input.entityId)
+  assert.deepEqual(await repository.applyMealMutation({ ...invalidEdit, baseRevision: 1 }), rejection)
+  assert.deepEqual(await repository.pullChanges({ userId, cursor: 0, limit: 5 }), before)
+  assert.equal(await mutationCount(userId), 1)
+  assert.equal(await currentSeq(userId), 1)
+})
+
+test('两账号争用同一食记 ID，失败方不保留引用、游标和幂等记录', async (t) => {
+  const owners = await Promise.all([createUser(t), createUser(t)])
+  const entityId = randomUUID()
+  const media = createMediaRepository(db)
+  const attempts = await Promise.all(owners.map(async userId => {
+    const image = await pendingImage(userId)
+    await media.markAssetReady(userId, image.id, new Date())
+    return mealUpsert(userId, image.id, entityId)
+  }))
+  const results = await Promise.all(attempts.map(input => repository.applyMealMutation(input)))
+  assert.equal(results.filter(result => result.status === 'applied').length, 1)
+  const loser = results.findIndex(result => result.status === 'rejected')
+  assert.deepEqual(results[loser], { status: 'rejected', reason: 'entity_ownership_conflict' })
+  assert.equal(await currentSeq(owners[loser]), 0)
+  assert.equal(await mutationCount(owners[loser]), 0)
+  assert.deepEqual(await db.select().from(mediaReferences).where(eq(mediaReferences.userId, owners[loser])), [])
 })

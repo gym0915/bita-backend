@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用数据库、任务入队、认证配置和可选对象存储。
  * [OUTPUT]: 创建含健康检查、认证、任务、同步和媒体路由的 Hono 应用。
- * [POS]: 组装 HTTP 各层。请求日志只记录注册路径、状态码和耗时。
+ * [POS]: 为同步及媒体服务装配对象清理。请求日志只记录注册路径、状态码和耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Hono } from 'hono'
@@ -21,7 +21,7 @@ import { createMediaRoutes } from './routes/media-routes.js'
 import { createSyncRoutes } from './routes/sync-routes.js'
 import { createAuthService } from './services/auth-service.js'
 import { createJobService } from './services/job-service.js'
-import { createMediaService } from './services/media-service.js'
+import { createMediaObjectCleanup, createMediaService } from './services/media-service.js'
 import { createSyncService } from './services/sync-service.js'
 
 export function createApp({ db, settings, enqueueRecipeJob, objectStorage }: {
@@ -33,7 +33,9 @@ export function createApp({ db, settings, enqueueRecipeJob, objectStorage }: {
 }) {
   const auth = createAuthService(createAuthRepository(db), settings)
   const jobs = createJobService(createJobRepository(db, enqueueRecipeJob), settings)
-  const sync = createSyncService(createSyncRepository(db))
+  const storage = objectStorage ?? (settings.storage && createS3ObjectStorage(settings.storage))
+  const mediaRepo = createMediaRepository(db)
+  const sync = createSyncService(createSyncRepository(db, mediaRepo), storage && createMediaObjectCleanup(mediaRepo, storage))
   const app = new Hono()
   app.onError(handleError)
   app.notFound((c) => errorResponse(c, 'NOT_FOUND'))
@@ -58,10 +60,9 @@ export function createApp({ db, settings, enqueueRecipeJob, objectStorage }: {
   app.route('/api/v1', createAuthRoutes(auth, settings.devAuthEnabled))
   app.route('/api/v1', createJobRoutes(auth, jobs))
   app.route('/api/v1', createSyncRoutes(auth, sync))
-  const storage = objectStorage ?? (settings.storage && createS3ObjectStorage(settings.storage))
   if (storage) {
     const mediaConfig = settings.storage ?? MEDIA_STORAGE_DEFAULTS
-    const media = createMediaService(createMediaRepository(db), storage, mediaConfig)
+    const media = createMediaService(mediaRepo, storage, mediaConfig)
     app.route('/api/v1', createMediaRoutes(auth, media, mediaConfig.maxBytes))
   }
 

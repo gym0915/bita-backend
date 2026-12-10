@@ -1,25 +1,26 @@
 /**
- * [INPUT]: 使用 Zod 和食谱 v1 内容契约。
+ * [INPUT]: 使用 Zod、食谱 v1 和食记同步契约。
  * [OUTPUT]: 定义同步枚举、批次与分页上限、请求校验和响应契约。
  * [POS]: 数据库共用同步枚举。同步接口共用冲突快照和拉取记录字段。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
+import { mealSyncPayloadSchema, mealSyncServerDataSchema } from './meal.js'
 import { recipeContentSchema } from './recipe.js'
 
-export const SYNC_ENTITY_TYPES = ['recipe'] as const
+export const SYNC_ENTITY_TYPES = ['recipe', 'meal'] as const
 export const SYNC_OPERATIONS = ['upsert', 'delete'] as const
 export const SYNC_PUSH_MAX_BATCH_SIZE = 50
 export const SYNC_PULL_DEFAULT_LIMIT = 100
 export const SYNC_PULL_MAX_LIMIT = 200
-export const SYNC_REJECTION_REASONS = ['not_found', 'entity_ownership_conflict'] as const
+export const SYNC_REJECTION_REASONS = ['not_found', 'entity_ownership_conflict', 'invalid_media_reference'] as const
 
 export type SyncEntityType = typeof SYNC_ENTITY_TYPES[number]
 export type SyncOperation = typeof SYNC_OPERATIONS[number]
 
 const mutationIdentity = {
   clientMutationId: z.uuid('clientMutationId 必须是有效的 UUID'),
-  entityType: z.enum(SYNC_ENTITY_TYPES, 'entityType 仅支持 recipe'),
+  entityType: z.enum(SYNC_ENTITY_TYPES, 'entityType 仅支持 recipe、meal'),
   entityId: z.uuid('entityId 必须是有效的 UUID'),
 }
 const invalidRevision = 'baseRevision 必须是非负安全整数'
@@ -37,8 +38,17 @@ const deleteMutationSchema = mutationBase.extend({
   payload: z.null('delete 的 payload 必须省略或为 null').optional(),
 })
 
-export const syncMutationSchema = z.discriminatedUnion('operation', [upsertMutationSchema, deleteMutationSchema],
-  'operation 仅支持 upsert、delete')
+const recipeMutation = z.discriminatedUnion('operation', [
+  upsertMutationSchema.extend({ entityType: z.literal('recipe') }),
+  deleteMutationSchema.extend({ entityType: z.literal('recipe') }),
+], 'operation 仅支持 upsert、delete')
+const mealMutation = z.discriminatedUnion('operation', [
+  mutationBase.extend({ entityType: z.literal('meal'), operation: z.literal('upsert'), payload: mealSyncPayloadSchema }).strict(),
+  deleteMutationSchema.extend({ entityType: z.literal('meal') }).strict(),
+], 'operation 仅支持 upsert、delete')
+
+export const syncMutationSchema = z.discriminatedUnion('entityType', [recipeMutation, mealMutation],
+  'entityType 仅支持 recipe、meal')
 
 export const syncPushRequestSchema = z.object({
   mutations: z.array(syncMutationSchema, 'mutations 必须是数组')
@@ -72,18 +82,25 @@ export const syncRecipeServerRecordSchema = z.strictObject({
   deletedAt === null ? data !== null : plateSeedId === null && data === null
 ))
 
+export const syncMealServerRecordSchema = z.strictObject({
+  ...version, updatedAt: dateTime, deletedAt: dateTime.nullable(), data: mealSyncServerDataSchema.nullable(),
+}).refine(({ deletedAt, data }) => deletedAt === null ? data !== null : data === null)
+
 export const syncPushResultItemSchema = z.discriminatedUnion('status', [
   z.strictObject({ ...mutationIdentity, status: z.literal('applied'), ...version }),
-  z.strictObject({ ...mutationIdentity, status: z.literal('conflict'), serverRecord: syncRecipeServerRecordSchema }),
+  z.discriminatedUnion('entityType', [
+    z.strictObject({ ...mutationIdentity, entityType: z.literal('recipe'), status: z.literal('conflict'), serverRecord: syncRecipeServerRecordSchema }),
+    z.strictObject({ ...mutationIdentity, entityType: z.literal('meal'), status: z.literal('conflict'), serverRecord: syncMealServerRecordSchema }),
+  ]),
   z.strictObject({ ...mutationIdentity, status: z.literal('rejected'), reason: z.enum(SYNC_REJECTION_REASONS) }),
 ])
 
 export const syncPushResponseSchema = z.strictObject({ results: z.array(syncPushResultItemSchema) })
 
-export const syncPullChangeSchema = syncRecipeServerRecordSchema.safeExtend({
-  entityType: mutationIdentity.entityType,
-  entityId: mutationIdentity.entityId,
-})
+export const syncPullChangeSchema = z.discriminatedUnion('entityType', [
+  syncRecipeServerRecordSchema.safeExtend({ entityType: z.literal('recipe'), entityId: mutationIdentity.entityId }),
+  syncMealServerRecordSchema.safeExtend({ entityType: z.literal('meal'), entityId: mutationIdentity.entityId }),
+])
 
 export const syncPullResponseSchema = z.strictObject({
   changes: z.array(syncPullChangeSchema),

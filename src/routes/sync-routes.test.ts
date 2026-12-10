@@ -1,18 +1,21 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test、会话令牌和 Worker 仓储。
- * [OUTPUT]: 验证推送、幂等、冲突、墓碑、分页和账号隔离。
+ * [OUTPUT]: 验证跨实体同步、图片生命周期、共享引用和对象清理降级。
  * [POS]: 对照响应契约与数据库状态验证同步 HTTP 接口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { after, before, test, type TestContext } from 'node:test'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import type { z, ZodType } from 'zod'
 import { createApp } from '../app.js'
+import { getStorageConfig } from '../config.js'
+import { createS3ObjectStorage, type ObjectStorage, type PresignedUpload } from '../lib/object-storage.js'
+import type { MealSyncPayload } from '../schemas/meal.js'
 import { createDatabase } from '../db/client.js'
-import { aiJobs, recipes, refreshSessions, syncMutations, users } from '../db/schema.js'
+import { aiJobs, meals, mediaAssets, mediaReferences, recipes, refreshSessions, syncMutations, users } from '../db/schema.js'
 import { errors } from '../lib/errors.js'
 import { createAccessTokens } from '../lib/jwt.js'
 import { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
@@ -35,7 +38,7 @@ const generate = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false 
 const { content: payload } = await generate({ jobId: randomUUID(), userId: randomUUID(), sourceText: '番茄鸡蛋羹' })
 
 type Mutation = z.infer<typeof syncMutationSchema>
-type Upsert = Extract<Mutation, { operation: 'upsert' }>
+type Upsert = Extract<Mutation, { operation: 'upsert'; entityType: 'recipe' }>
 type Account = { id: string; sessionId: string; token: string }
 
 let database: ReturnType<typeof createDatabase> | undefined
@@ -72,6 +75,9 @@ async function createAccount(t: TestContext): Promise<Account> {
   t.after(async () => {
     await db.transaction(async (tx) => {
       await tx.delete(syncMutations).where(eq(syncMutations.userId, id))
+      await tx.delete(mediaReferences).where(eq(mediaReferences.userId, id))
+      await tx.delete(mediaAssets).where(eq(mediaAssets.userId, id))
+      await tx.delete(meals).where(eq(meals.userId, id))
       await tx.delete(recipes).where(eq(recipes.userId, id))
       await tx.delete(aiJobs).where(eq(aiJobs.userId, id))
       await tx.delete(refreshSessions).where(eq(refreshSessions.userId, id))
@@ -127,6 +133,11 @@ async function pull(account: Account, query?: string) {
   return readResponse(await get(account, query), syncPullResponseSchema)
 }
 
+function recipeChange(row: Awaited<ReturnType<typeof pull>>['changes'][number]) {
+  assert.equal(row.entityType, 'recipe')
+  return row
+}
+
 async function expectError(response: Response, code: keyof typeof errors, message: string = errors[code].message) {
   assert.equal(response.status, errors[code].status)
   assert.deepEqual(await response.json(), { code, message })
@@ -153,7 +164,7 @@ test('推送新建和编辑食谱，拉取正文与当前空盘样式', async (t
   const account = await createAccount(t)
   const create = upsert()
   assert.deepEqual(await push(account, create), [applied(create, 1, 1)])
-  assert.equal((await pull(account)).changes[0].plateSeedId, null)
+  assert.equal(recipeChange((await pull(account)).changes[0]).plateSeedId, null)
 
   const editedPayload = { ...payload, name: '更新菜名' }
   const plateSeedId = randomUUID()
@@ -171,9 +182,9 @@ test('推送新建和编辑食谱，拉取正文与当前空盘样式', async (t
   })
 
   await push(account, upsert({ entityId: create.entityId, baseRevision: 2, payload: editedPayload }))
-  assert.equal((await pull(account, '?cursor=2')).changes[0].plateSeedId, plateSeedId)
+  assert.equal(recipeChange((await pull(account, '?cursor=2')).changes[0]).plateSeedId, plateSeedId)
   await push(account, upsert({ entityId: create.entityId, baseRevision: 3, plateSeedId: null }))
-  assert.equal((await pull(account, '?cursor=3')).changes[0].plateSeedId, null)
+  assert.equal(recipeChange((await pull(account, '?cursor=3')).changes[0]).plateSeedId, null)
 })
 
 test('结构校验覆盖整批，合法批次按顺序独立提交并返回结果', async (t) => {
@@ -290,7 +301,7 @@ test('Worker 食谱可增量拉取，新设备可按游标读完所有分页', a
   const { changes: incremental } = await pull(account, `?cursor=${beforeWorker}`)
   assert.equal(incremental.length, 1)
   assert.equal(incremental[0].entityId, entityId)
-  assert.equal(incremental[0].plateSeedId, null)
+  assert.equal(recipeChange(incremental[0]).plateSeedId, null)
   assert.deepEqual(incremental[0].data, payload)
 
   const last = upsert()
@@ -336,4 +347,194 @@ test('同步按会话账号隔离，缺少令牌或会话撤销时拒绝请求',
   await expectError(await post(accountA, JSON.stringify({ mutations: [edit, upsert(), deletion] })), 'SESSION_REVOKED')
   await expectError(await get(accountA), 'SESSION_REVOKED')
   assert.deepEqual(await syncState(accountA.id), stateA)
+})
+
+function meal(payload: MealSyncPayload, entityId: string = randomUUID(), baseRevision = 0): Mutation {
+  return { entityType: 'meal', entityId, operation: 'upsert', baseRevision, clientMutationId: randomUUID(), payload }
+}
+
+function mealDelete(entityId: string, baseRevision: number): Mutation {
+  return { entityType: 'meal', entityId, operation: 'delete', baseRevision, clientMutationId: randomUUID() }
+}
+
+function useSyncStorage(t: TestContext) {
+  const original = app
+  const storage = createS3ObjectStorage(getStorageConfig())
+  const injected: ObjectStorage = { ...storage }
+  app = createApp({ db, settings, objectStorage: injected, async enqueueRecipeJob() { throw new Error('食记无需入队') } })
+  t.after(() => { app = original })
+  return { storage, injected }
+}
+
+async function uploadImage(t: TestContext, account: Account, storage: ObjectStorage, contents: string = randomUUID()) {
+  const headers = { Authorization: 'Bearer ' + account.token, 'Content-Type': 'application/json' }
+  const metadata = {
+    sha256: createHash('sha256').update(contents).digest('hex'), byteSize: Buffer.byteLength(contents),
+    width: 45, height: 36, mimeType: 'image/png',
+  }
+  const prepared = await app.request('/api/v1/media/uploads', {
+    method: 'POST', headers, body: JSON.stringify({ ...metadata, purpose: 'display' }),
+  })
+  assert.ok(prepared.status === 201 || prepared.status === 200)
+  const { asset, upload } = await prepared.json() as { asset: { id: string }; upload: PresignedUpload | null }
+  const [row] = await db.select().from(mediaAssets).where(eq(mediaAssets.id, asset.id))
+  if (upload) {
+    t.after(async () => { await storage.deleteObject(row.objectKey) })
+    const put = await fetch(upload.url, { method: upload.method, headers: upload.headers, body: contents })
+    assert.equal(put.status, 200)
+    await put.body?.cancel()
+    const complete = await app.request('/api/v1/media/' + asset.id + '/complete', { method: 'POST', headers })
+    assert.equal(complete.status, 200)
+  }
+  return { assetId: asset.id, objectKey: row.objectKey, metadata }
+}
+
+async function mediaState(assetId: string) {
+  const [row] = await db.select().from(mediaAssets).where(eq(mediaAssets.id, assetId))
+  return row
+}
+
+test('食记创建、换图、冲突和墓碑保护共享图与其他账号的同内容图', async (t) => {
+  const a = await createAccount(t)
+  const b = await createAccount(t)
+  const { storage, injected } = useSyncStorage(t)
+  const deletion = t.mock.method(injected, 'deleteObject')
+  const sharedBytes = randomUUID()
+  const shared = await uploadImage(t, a, storage, sharedBytes)
+  const reused = await uploadImage(t, a, storage, sharedBytes)
+  const foreign = await uploadImage(t, b, storage, sharedBytes)
+  assert.equal(reused.assetId, shared.assetId)
+  assert.notEqual(foreign.assetId, shared.assetId)
+  const display = await uploadImage(t, a, storage)
+  const edible = await uploadImage(t, a, storage)
+  const replacement = await uploadImage(t, a, storage)
+  const body: MealSyncPayload = {
+    mealDate: new Date().toISOString(), sourceKind: 'image', recognitionInputRole: 'foreground',
+    images: [{ role: 'foreground', assetId: shared.assetId }, { role: 'edible', assetId: edible.assetId },
+      { role: 'display', assetId: display.assetId }],
+    plating: { disabled: false, vesselId: 'round', foregroundRole: 'foreground', foregroundAssetId: shared.assetId,
+      recognition: { name: '番茄', edible: true, language: 'zh', isPlatable: true, negativePoints: [],
+        subjectPoints: [{ x: 0.5, y: 0.5 }], foregroundCoordinates: { imageWidth: 45, imageHeight: 36, subjectPoints: [{ x: 22, y: 18 }] } },
+      placement: { foodScale: 1, offsetX: 0, offsetY: 0, plateAngle: 5 } },
+    pendingStickerBounds: { x: 0.2, y: 0.2, width: 0.4, height: 0.3 },
+  }
+  const first = meal(body)
+  const second = meal({ ...body, images: [body.images[0]] })
+  assert.deepEqual(await push(a, first, second), [applied(first, 1, 1), applied(second, 1, 2)])
+  const invalid = meal({ ...body, images: [] })
+  const invalidBatch = await post(a, JSON.stringify({ mutations: [upsert(), invalid] }))
+  await expectError(invalidBatch, 'VALIDATION_ERROR', '前景资产必须绑定到食记图片')
+
+  const editBody: MealSyncPayload = {
+    ...body, images: body.images.map(image => image.role === 'foreground' ? image : { ...image, assetId: replacement.assetId }),
+    plating: { ...body.plating!, placement: { foodScale: 1.2, offsetX: 0.1, offsetY: -0.3, plateAngle: 8 } },
+  }
+  const edit = meal(editBody, first.entityId, 1)
+  assert.deepEqual(await push(a, edit), [applied(edit, 2, 3)])
+  for (const old of [display, edible]) {
+    assert.equal((await mediaState(old.assetId)).status, 'deleted')
+    assert.ok((await mediaState(old.assetId)).storageDeletedAt)
+    assert.equal(await storage.headObject(old.objectKey), null)
+  }
+  const { changes: [latest] } = await pull(a, '?cursor=2')
+  assert.equal(latest.entityType, 'meal')
+  const { entityType, entityId, ...record } = latest
+  assert.deepEqual(record.data, {
+    ...editBody, title: null, images: [
+      { role: 'display', assetId: replacement.assetId, ...replacement.metadata },
+      { role: 'edible', assetId: replacement.assetId, ...replacement.metadata },
+      { role: 'foreground', assetId: shared.assetId, ...shared.metadata },
+    ],
+  })
+  const stale = meal(body, entityId, 1)
+  assert.deepEqual(await push(a, stale), [{ ...identity(stale), status: 'conflict', serverRecord: record }])
+
+  const removeFirst = mealDelete(entityId, 2)
+  const repeat = mealDelete(entityId, 0)
+  assert.deepEqual(await push(a, removeFirst, removeFirst, repeat), [
+    applied(removeFirst, 3, 4), applied(removeFirst, 3, 4), applied(repeat, 3, 4),
+  ])
+  assert.equal(deletion.mock.callCount(), 3)
+  assert.equal(await storage.headObject(replacement.objectKey), null)
+  assert.ok((await mediaState(replacement.assetId)).storageDeletedAt)
+  assert.ok(await storage.headObject(shared.objectKey))
+  assert.ok(await storage.headObject(foreign.objectKey))
+  const refs = await db.select().from(mediaReferences).where(eq(mediaReferences.userId, a.id))
+  assert.deepEqual(refs.map(ref => [ref.entityId, ref.mediaAssetId]), [[second.entityId, shared.assetId]])
+  const { changes: [tombstone] } = await pull(a, '?cursor=3')
+  const { entityType: tombType, entityId: tombId, ...deleted } = tombstone
+  assert.deepEqual([tombType, tombId], [entityType, entityId])
+  assert.equal(deleted.data, null)
+  assert.ok(deleted.deletedAt)
+  const revive = meal(body, entityId, 3)
+  assert.deepEqual(await push(a, revive), [{ ...identity(revive), status: 'conflict', serverRecord: deleted }])
+
+  await db.update(refreshSessions).set({ revokedAt: new Date(), revokedReason: 'takeover' }).where(eq(refreshSessions.id, a.sessionId))
+  const snapshot = await syncState(a.id)
+  await expectError(await post(a, JSON.stringify({ mutations: [mealDelete(second.entityId, 1)] })), 'SESSION_REVOKED')
+  await expectError(await get(a), 'SESSION_REVOKED')
+  assert.deepEqual(await syncState(a.id), snapshot)
+  assert.deepEqual(await db.select().from(mediaReferences).where(eq(mediaReferences.userId, a.id)), refs)
+  assert.equal(deletion.mock.callCount(), 3)
+})
+
+test('跨实体游标分页返回最新版本与墓碑，空页保留游标', async (t) => {
+  const account = await createAccount(t)
+  const body: MealSyncPayload = { mealDate: new Date().toISOString(), sourceKind: 'recipe', images: [] }
+  const first = upsert(), second = meal(body), third = upsert(), fourth = meal(body)
+  await push(account, first, second, third, fourth, upsert({ entityId: first.entityId, baseRevision: 1 }),
+    meal({ ...body, title: '晚餐' }, second.entityId, 1), remove(third.entityId, 1), mealDelete(fourth.entityId, 1))
+  for (const limit of [1, 2, 4]) {
+    let cursor = 0
+    const seen = []
+    for (let i = 0; i < 4; i += limit) {
+      const page = await pull(account, '?cursor=' + cursor + '&limit=' + limit)
+      assert.equal(page.hasMore, i + limit < 4)
+      cursor = page.nextCursor
+      seen.push(...page.changes)
+    }
+    assert.deepEqual(seen.map(row => [row.entityType, row.entityId, row.syncSeq, row.data === null]), [
+      ['recipe', first.entityId, 5, false], ['meal', second.entityId, 6, false],
+      ['recipe', third.entityId, 7, true], ['meal', fourth.entityId, 8, true],
+    ])
+    assert.deepEqual(await pull(account, '?cursor=' + cursor), { changes: [], hasMore: false, nextCursor: 8 })
+  }
+})
+
+test('S3 删除失败保留待清理标记，批次继续应用后续变更', async (t) => {
+  const account = await createAccount(t)
+  const { storage, injected } = useSyncStorage(t)
+  const image = await uploadImage(t, account, storage)
+  const body: MealSyncPayload = { mealDate: new Date().toISOString(), sourceKind: 'image', images: [{ role: 'display', assetId: image.assetId }] }
+  const first = meal(body)
+  await push(account, first)
+  t.mock.method(injected, 'deleteObject', async () => { throw new Error(image.objectKey) })
+  const warning = t.mock.method(console, 'warn', () => {})
+  const deletion = mealDelete(first.entityId, 1), next = upsert()
+  assert.deepEqual(await push(account, deletion, next), [applied(deletion, 2, 2), applied(next, 1, 3)])
+  const asset = await mediaState(image.assetId)
+  assert.equal(asset.status, 'deleted')
+  assert.equal(asset.storageDeletedAt, null)
+  assert.ok(await storage.headObject(image.objectKey))
+  assert.deepEqual(warning.mock.calls.map(call => call.arguments), [['媒体对象存储清理延迟，待补偿重试']])
+})
+
+test('未配置对象存储时仍可同步食记，解绑资产保留待清理状态', async (t) => {
+  const account = await createAccount(t)
+  const assetId = randomUUID()
+  const body: MealSyncPayload = {
+    mealDate: new Date().toISOString(), sourceKind: 'image', images: [{ role: 'display', assetId }],
+  }
+  const first = meal(body)
+  assert.deepEqual(await push(account, first), [{ ...identity(first), status: 'rejected', reason: 'invalid_media_reference' }])
+  await db.insert(mediaAssets).values({
+    id: assetId, userId: account.id, objectKey: 'test/' + assetId, sha256: createHash('sha256').update(assetId).digest('hex'),
+    status: 'ready', mimeType: 'image/png', purpose: 'display', width: 45, height: 36, byteSize: 20, verifiedAt: new Date(),
+  })
+  assert.deepEqual(await push(account, first), [applied(first, 1, 1)])
+  const clear = meal({ ...body, images: [] }, first.entityId, 1)
+  assert.deepEqual(await push(account, clear), [applied(clear, 2, 2)])
+  const row = await mediaState(assetId)
+  assert.equal(row.status, 'deleted')
+  assert.equal(row.storageDeletedAt, null)
 })

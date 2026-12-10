@@ -1,14 +1,19 @@
 /**
- * [INPUT]: 使用 Drizzle 事务、账号、食谱和同步幂等表，以及食谱 v1 契约。
- * [OUTPUT]: 锁定账号并分配同步序号。应用单条食谱变更并按游标拉取。
+ * [INPUT]: 使用账号锁、同步表、食记表和媒体仓储。
+ * [OUTPUT]: 提交食谱与食记变更，在只读快照内按账号游标拉取。
  * [POS]: 与 Worker 共用账号锁。重复删除只记录当前墓碑版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { and, asc, eq, gt, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
-import { recipes, syncMutations, users } from '../db/schema.js'
+import { meals, mediaAssets, mediaReferences, recipes, syncMutations, users } from '../db/schema.js'
+import { createMediaRepository } from './media-repository.js'
+import { lockUserForSync } from './sync-account-lock.js'
+import type { MealSyncedImage, MealSyncPayload } from '../schemas/meal.js'
 import type { RecipeContent } from '../schemas/recipe.js'
 import type { SYNC_REJECTION_REASONS } from '../schemas/sync.js'
+
+export { lockUserForSync } from './sync-account-lock.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
@@ -40,13 +45,6 @@ type RecipeMutationResult =
 
 class ConcurrentRecipeIdConflict extends Error {}
 
-export async function lockUserForSync(tx: Transaction, userId: string) {
-  const [user] = await tx.select({ id: users.id }).from(users)
-    .where(eq(users.id, userId)).for('update')
-  if (!user) throw new Error('同步账号不存在')
-  return user.id
-}
-
 export async function allocateNextSyncSeq(tx: Transaction, userId: string) {
   const [user] = await tx.update(users).set({
     lastSyncSeq: sql`${users.lastSyncSeq} + 1`,
@@ -57,20 +55,55 @@ export async function allocateNextSyncSeq(tx: Transaction, userId: string) {
   return user.syncSeq
 }
 
-export function createSyncRepository(db: Database) {
+type MealMutation = Pick<RecipeMutation, 'userId' | 'clientMutationId' | 'entityId' | 'baseRevision'> & (
+  | { operation: 'upsert'; payload: MealSyncPayload }
+  | { operation: 'delete' }
+)
+type MealRecord = typeof meals.$inferSelect & { images: MealSyncedImage[] }
+type DeletedAsset = { id: string; objectKey: string }
+type MealMutationResult =
+  | ({ status: 'applied'; replayed: boolean; deletedAssets: DeletedAsset[] } & AppliedRecipeVersion)
+  | { status: 'conflict'; serverRecord: MealRecord }
+  | Extract<RecipeMutationResult, { status: 'rejected' }>
+
+class ConcurrentMealIdConflict extends Error {}
+
+async function findReplay(tx: Transaction, userId: string, clientMutationId: string) {
+  const [replay] = await tx.select({
+    entityId: syncMutations.entityId, revision: syncMutations.resultingRevision, syncSeq: syncMutations.resultingSyncSeq,
+  }).from(syncMutations).where(and(eq(syncMutations.userId, userId), eq(syncMutations.clientMutationId, clientMutationId)))
+  return replay
+}
+
+async function loadMealImages(tx: Transaction, userId: string, mealIds: string[]) {
+  const grouped = new Map<string, MealSyncedImage[]>()
+  if (!mealIds.length) return grouped
+  const rows = await tx.select({
+    entityId: mediaReferences.entityId, role: mediaReferences.role, assetId: mediaAssets.id,
+    sha256: mediaAssets.sha256, mimeType: mediaAssets.mimeType, byteSize: mediaAssets.byteSize,
+    width: mediaAssets.width, height: mediaAssets.height,
+  }).from(mediaReferences).innerJoin(mediaAssets, eq(mediaReferences.mediaAssetId, mediaAssets.id))
+    .where(and(eq(mediaReferences.userId, userId), eq(mediaAssets.userId, userId), eq(mediaReferences.entityType, 'meal'),
+      inArray(mediaReferences.entityId, mealIds),
+      eq(mediaAssets.status, 'ready'), isNull(mediaAssets.deletedAt)))
+    .orderBy(asc(mediaReferences.entityId), asc(mediaReferences.role))
+  for (const { entityId, role, ...metadata } of rows) {
+    if (role === 'vision_sticker') continue
+    const images = grouped.get(entityId) ?? []
+    images.push({ role, ...metadata })
+    grouped.set(entityId, images)
+  }
+  return grouped
+}
+
+export function createSyncRepository(db: Database, media = createMediaRepository(db)) {
   return {
     async applyRecipeMutation(input: RecipeMutation): Promise<RecipeMutationResult> {
       try {
         return await db.transaction<RecipeMutationResult>(async (tx) => {
           const userId = await lockUserForSync(tx, input.userId)
           const { clientMutationId, operation, baseRevision } = input
-          const [replay] = await tx.select({
-            entityId: syncMutations.entityId,
-            revision: syncMutations.resultingRevision,
-            syncSeq: syncMutations.resultingSyncSeq,
-          }).from(syncMutations).where(and(
-            eq(syncMutations.userId, userId), eq(syncMutations.clientMutationId, clientMutationId),
-          ))
+          const replay = await findReplay(tx, userId, clientMutationId)
           if (replay) return { status: 'applied', replayed: true, ...replay }
 
           async function recordAppliedMutation(version: AppliedRecipeVersion): Promise<RecipeMutationResult> {
@@ -133,6 +166,101 @@ export function createSyncRepository(db: Database) {
         }
         throw error
       }
+    },
+
+    async applyMealMutation(input: MealMutation): Promise<MealMutationResult> {
+      try {
+        return await db.transaction<MealMutationResult>(async (tx) => {
+          const userId = await lockUserForSync(tx, input.userId)
+          const { clientMutationId, entityId, operation, baseRevision } = input
+          const entity = { userId, entityId, entityType: 'meal' as const }
+          const replay = await findReplay(tx, userId, clientMutationId)
+          if (replay) return { ...replay, status: 'applied', replayed: true, deletedAssets: [] }
+
+          async function applied(id: string, revision: number, syncSeq: number, deletedAssets: DeletedAsset[]) {
+            await tx.insert(syncMutations).values({
+              ...entity, entityId: id, clientMutationId, operation, resultingRevision: revision, resultingSyncSeq: syncSeq,
+            })
+            return { status: 'applied' as const, replayed: false, entityId: id, revision, syncSeq, deletedAssets }
+          }
+
+          const [existing] = await tx.select().from(meals).where(eq(meals.id, entityId))
+          if (existing) {
+            if (existing.userId !== userId) return { status: 'rejected', reason: 'entity_ownership_conflict' }
+            if (existing.deletedAt && operation === 'delete') return applied(existing.id, existing.revision, existing.syncSeq, [])
+            if (existing.deletedAt || existing.revision !== baseRevision) {
+              const images = existing.deletedAt ? [] : (await loadMealImages(tx, userId, [existing.id])).get(existing.id) ?? []
+              return { status: 'conflict', serverRecord: { ...existing, images } }
+            }
+          } else if (operation === 'delete' || baseRevision !== 0) {
+            return { status: 'rejected', reason: 'not_found' }
+          }
+
+          let unboundAssetIds: string[] = []
+          if (operation === 'upsert') {
+            const replaced = await media.replaceEntityReferences(tx, {
+              ...entity, references: input.payload.images.map(({ role, assetId }) => ({ role, mediaAssetId: assetId })),
+            })
+            if (!replaced.ok) return { status: 'rejected', reason: 'invalid_media_reference' }
+            unboundAssetIds = replaced.unboundAssetIds
+          }
+
+          const syncSeq = await allocateNextSyncSeq(tx, userId)
+          const revision = (existing?.revision ?? 0) + 1
+          const owned = and(eq(meals.id, entityId), eq(meals.userId, userId))
+          let id = existing?.id ?? entityId
+          if (operation === 'upsert') {
+            const payload = input.payload
+            const values = {
+              revision, syncSeq, mealDate: new Date(payload.mealDate), sourceKind: payload.sourceKind,
+              title: payload.title ?? null, recognitionInputRole: payload.recognitionInputRole ?? null,
+              platingJson: payload.plating ?? null, pendingStickerBoundsJson: payload.pendingStickerBounds ?? null,
+            }
+            if (existing) {
+              await tx.update(meals).set({ ...values, updatedAt: sql`now()` }).where(owned)
+            } else {
+              const [inserted] = await tx.insert(meals).values({ ...values, id, userId })
+                .onConflictDoNothing({ target: meals.id }).returning({ id: meals.id })
+              if (!inserted) throw new ConcurrentMealIdConflict()
+              id = inserted.id
+            }
+          } else {
+            await tx.update(meals).set({ revision, syncSeq, deletedAt: sql`now()`, updatedAt: sql`now()` }).where(owned)
+            unboundAssetIds = await media.removeAllEntityReferences(tx, entity)
+          }
+          const deletedAssets = unboundAssetIds.length
+            ? (await media.markUnreferencedAssetsDeleted(tx, userId, unboundAssetIds)).deletedAssets : []
+          return applied(id, revision, syncSeq, deletedAssets)
+        }, { isolationLevel: 'read committed' })
+      } catch (error) {
+        if (error instanceof ConcurrentMealIdConflict) return { status: 'rejected', reason: 'entity_ownership_conflict' }
+        throw error
+      }
+    },
+
+    async pullChanges({ userId, cursor, limit }: { userId: string; cursor: number; limit: number }) {
+      return db.transaction(async (tx) => {
+        const result = await tx.execute<{ entity_type: 'recipe' | 'meal'; id: string }>(sql`
+          SELECT 'recipe' AS entity_type, id, sync_seq FROM recipes WHERE user_id = ${userId} AND sync_seq > ${cursor}
+          UNION ALL
+          SELECT 'meal' AS entity_type, id, sync_seq FROM meals WHERE user_id = ${userId} AND sync_seq > ${cursor}
+          ORDER BY sync_seq ASC LIMIT ${limit + 1}
+        `)
+        const page = result.rows.slice(0, limit)
+        const recipeIds = page.filter(key => key.entity_type === 'recipe').map(key => key.id)
+        const mealIds = page.filter(key => key.entity_type === 'meal').map(key => key.id)
+        const recipeRows = recipeIds.length ? await tx.select(recipeSyncColumns).from(recipes)
+          .where(and(eq(recipes.userId, userId), inArray(recipes.id, recipeIds))) : []
+        const mealRows = mealIds.length ? await tx.select().from(meals)
+          .where(and(eq(meals.userId, userId), inArray(meals.id, mealIds))) : []
+        const images = await loadMealImages(tx, userId, mealRows.filter(row => !row.deletedAt).map(row => row.id))
+        const recipeById = new Map(recipeRows.map(row => [row.id, row]))
+        const mealById = new Map(mealRows.map(row => [row.id, row]))
+        const changes = page.map(({ entity_type: entityType, id }) => entityType === 'recipe'
+          ? { entityType, ...recipeById.get(id)! }
+          : { entityType, ...mealById.get(id)!, images: images.get(id) ?? [] })
+        return { changes, hasMore: result.rows.length > limit, nextCursor: changes.at(-1)?.syncSeq ?? cursor }
+      }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
     },
 
     async pullRecipeChanges({ userId, cursor, limit }: { userId: string; cursor: number; limit: number }) {

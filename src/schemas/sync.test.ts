@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用同步请求契约和 Mock 食谱 v1 样本。
- * [OUTPUT]: 验证批次边界、变更字段、食谱步骤引用和分页参数。
+ * [OUTPUT]: 验证多实体契约、摆盘绑定、食谱步骤引用和分页参数。
  * [POS]: 在 HTTP 接入前验证同步输入规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { createMockRecipeGenerator } from '../services/mock-recipe-generator.js'
-import { syncPullQuerySchema, syncPushRequestSchema } from './sync.js'
+import { MEAL_IMAGE_ROLES } from './meal.js'
+import { syncPullResponseSchema, syncPushResponseSchema, syncPullQuerySchema, syncPushRequestSchema } from './sync.js'
 
 const generate = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false })
 const { content: payload } = await generate({ jobId: randomUUID(), userId: randomUUID(), sourceText: '番茄鸡蛋羹' })
@@ -70,4 +71,54 @@ test('拉取拒绝负数、小数、非数字和越界参数', () => {
   for (const limit of ['0', '201', '-1', '1.5', 'invalid', '']) {
     assert.equal(syncPullQuerySchema.safeParse({ limit }).success, false)
   }
+})
+
+test('食记校验完整摆盘、图片角色、前景资产和空图删除', () => {
+  const images = MEAL_IMAGE_ROLES.map(role => ({ role, assetId: randomUUID() }))
+  const foreground = images.find(image => image.role === 'plating_foreground')!
+  const plating = {
+    disabled: false, vesselId: 'ceramic', placement: { foodScale: 1, offsetX: 0, offsetY: 0, plateAngle: 12 },
+    foregroundRole: foreground.role, foregroundAssetId: foreground.assetId.toUpperCase(),
+    recognition: {
+      name: '番茄鸡蛋羹', edible: true, language: 'zh', isPlatable: true,
+      subjectPoints: [{ x: 0.5, y: 0.5 }], negativePoints: [],
+      foregroundCoordinates: { imageWidth: 100, imageHeight: 60, subjectPoints: [{ x: 50, y: 30 }] },
+    },
+  }
+  const data = {
+    sourceKind: 'image', mealDate: new Date().toISOString(), images, plating,
+    pendingStickerBounds: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 },
+  }
+  const meal = { ...upsert, entityType: 'meal', payload: data }
+  function valid(value: unknown) {
+    return syncPushRequestSchema.safeParse({ mutations: [value] }).success
+  }
+  for (const payload of [data, { ...data, images: [], plating: null },
+    { ...data, plating: { ...plating, foregroundAssetId: null } },
+    { ...data, plating: { ...plating, foregroundRole: null } }]) assert.ok(valid({ ...meal, payload }))
+  assert.ok(valid({ ...remove, entityType: 'meal', payload: null }))
+  for (const payload of [
+    { ...data, images: undefined }, { ...data, images: [foreground, foreground] },
+    { ...data, images: [...images, foreground] }, { ...data, images: [], plating },
+    { ...data, plating: { ...plating, foregroundAssetId: images[0].assetId } },
+    { ...data, images: [], plating: { ...plating, foregroundAssetId: null } },
+    { ...data, images: [{ role: 'platingForeground', assetId: foreground.assetId }] },
+  ]) assert.equal(valid({ ...meal, payload }), false)
+  assert.equal(valid({ ...meal, plateSeedId: null }), false)
+})
+
+test('混合拉取与冲突按实体校验正文和空盘样式', () => {
+  const version = { revision: 1, syncSeq: 1, updatedAt: new Date().toISOString(), deletedAt: null }
+  const recipe = { ...version, plateSeedId: null, data: payload }
+  const meal = { ...version, data: {
+    mealDate: version.updatedAt, sourceKind: 'recipe', title: null, recognitionInputRole: null,
+    images: [], plating: null, pendingStickerBounds: null,
+  } }
+  const changes = [{ entityType: 'recipe', entityId: randomUUID(), ...recipe }, { entityType: 'meal', entityId: randomUUID(), ...meal }]
+  assert.ok(syncPullResponseSchema.safeParse({ changes, hasMore: false, nextCursor: 1 }).success)
+  const results = changes.map(({ entityType, entityId, ...serverRecord }) => ({
+    entityType, entityId, clientMutationId: randomUUID(), status: 'conflict', serverRecord,
+  }))
+  assert.ok(syncPushResponseSchema.safeParse({ results }).success)
+  assert.equal(syncPushResponseSchema.safeParse({ results: [{ ...results[1], serverRecord: recipe }] }).success, false)
 })
