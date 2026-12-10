@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用服务配置、数据库、pg-boss 队列和 Hono 应用。
+ * [INPUT]: 使用服务配置、数据库、pg-boss 队列和 S3 对象存储。
  * [OUTPUT]: 启动 HTTP 监听，收到信号后依次关闭监听、队列和连接池。
  * [POS]: API 进程的启动和退出入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -9,6 +9,7 @@ import { createApp } from './app.js'
 import { getConfig } from './config.js'
 import { createDatabase } from './db/client.js'
 import { createQueue, enqueueRecipeGenerateJob, startQueue } from './db/queue.js'
+import { createS3ObjectStorage } from './lib/object-storage.js'
 
 let settings: ReturnType<typeof getConfig>
 try {
@@ -40,6 +41,7 @@ try {
 const app = createApp({
   db,
   settings,
+  objectStorage: createS3ObjectStorage(settings.storage),
   enqueueRecipeJob: (tx, payload) => enqueueRecipeGenerateJob(boss, tx, payload),
 })
 const server = serve({ fetch: app.fetch, hostname: settings.host, port: settings.port }, () => {

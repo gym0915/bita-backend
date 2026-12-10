@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置。
- * [OUTPUT]: 提供数据库、认证、对象存储和 Worker 配置。
+ * [OUTPUT]: 提供数据库、认证、对象存储和 Worker 配置，以及媒体默认限制。
  * [POS]: API 组合认证、任务和存储配置。建号只加载数据库与认证配置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -51,6 +51,12 @@ const storageEndpoint = z.url({ protocol: /^https?$/, hostname: /.+/ }).refine((
   return url !== null && !url.username && !url.password && !url.search && !url.hash
 })
 
+export const MEDIA_STORAGE_DEFAULTS = {
+  uploadUrlTtlSeconds: 600,
+  downloadUrlTtlSeconds: 900,
+  maxBytes: 10485760,
+} as const
+
 const storageConfig = z.object({
   S3_INTERNAL_ENDPOINT: storageEndpoint.default('http://127.0.0.1:8333'),
   S3_PUBLIC_ENDPOINT: storageEndpoint.optional(),
@@ -59,9 +65,9 @@ const storageConfig = z.object({
   S3_ACCESS_KEY: z.string().trim().min(1),
   S3_SECRET_KEY: z.string().trim().min(1),
   S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('true'),
-  MEDIA_UPLOAD_URL_TTL_SECONDS: integer(60, 3600).prefault('600'),
-  MEDIA_DOWNLOAD_URL_TTL_SECONDS: integer(60, 3600).prefault('900'),
-  MEDIA_MAX_BYTES: integer(1024, 52428800).prefault('10485760'),
+  MEDIA_UPLOAD_URL_TTL_SECONDS: integer(60, 3600).prefault(String(MEDIA_STORAGE_DEFAULTS.uploadUrlTtlSeconds)),
+  MEDIA_DOWNLOAD_URL_TTL_SECONDS: integer(60, 3600).prefault(String(MEDIA_STORAGE_DEFAULTS.downloadUrlTtlSeconds)),
+  MEDIA_MAX_BYTES: integer(1024, 52428800).prefault(String(MEDIA_STORAGE_DEFAULTS.maxBytes)),
 })
 
 export function getStorageConfig(settings = env()) {

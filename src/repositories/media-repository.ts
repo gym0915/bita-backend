@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle 媒体表、账号锁和对象键生成函数。
- * [OUTPUT]: 提供媒体复用、实体引用和对象清理原语。
+ * [OUTPUT]: 提供媒体复用、实体引用、无引用软删除和清理标记。
  * [POS]: 按账号隔离媒体资产。绑定和软删除通过资产行锁协调。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -23,6 +23,11 @@ type MarkReadyResult =
 type ReplaceReferencesResult =
   | { ok: false; invalidAssetIds: string[] }
   | { ok: true; unboundAssetIds: string[] }
+type DeleteAssetResult =
+  | { status: 'not_found' }
+  | { status: 'already_deleted'; asset: Pick<MediaAsset, 'id' | 'objectKey' | 'storageDeletedAt'> }
+  | { status: 'in_use'; referenceCount: number }
+  | { status: 'deleted'; asset: Pick<MediaAsset, 'id' | 'objectKey'> }
 
 const readyAsset = and(eq(mediaAssets.status, 'ready'), isNull(mediaAssets.deletedAt))
 const pendingStorageDelete = and(eq(mediaAssets.status, 'deleted'), isNull(mediaAssets.storageDeletedAt))
@@ -161,6 +166,25 @@ export function createMediaRepository(db: Database) {
           .where(and(eq(mediaAssets.userId, userId), inArray(mediaAssets.id, deletedAssets.map(({ id }) => id))))
       }
       return { deletedAssets, retainedAssetIds }
+    },
+
+    async deleteAssetIfUnreferenced(userId: string, assetId: string): Promise<DeleteAssetResult> {
+      return db.transaction(async (tx) => {
+        const [asset] = await lockOwnedAssets(tx, userId, [assetId])
+        if (!asset) return { status: 'not_found' }
+        const { id, objectKey, storageDeletedAt } = asset
+        if (asset.status === 'deleted' || asset.deletedAt !== null) {
+          return { status: 'already_deleted', asset: { id, objectKey, storageDeletedAt } }
+        }
+
+        const [{ referenceCount }] = await tx.select({ referenceCount: count() }).from(mediaReferences)
+          .where(eq(mediaReferences.mediaAssetId, id))
+        if (referenceCount > 0) return { status: 'in_use', referenceCount }
+
+        await tx.update(mediaAssets).set({ status: 'deleted', deletedAt: sql`now()`, updatedAt: sql`now()` })
+          .where(ownedAsset(userId, id))
+        return { status: 'deleted', asset: { id, objectKey } }
+      }, { isolationLevel: 'read committed' })
     },
 
     async markStorageDeleted(assetId: string) {
