@@ -1,15 +1,15 @@
 /**
- * [INPUT]: 使用账号锁、同步表、食记表和媒体仓储。
- * [OUTPUT]: 提交食谱与食记变更，在只读快照内按账号游标拉取。
- * [POS]: 与 Worker 共用账号锁。重复删除只记录当前墓碑版本。
+ * [INPUT]: 使用账号锁、同步表、食记与营养表、媒体仓储和时区格式化函数。
+ * [OUTPUT]: 提交食谱与食记变更，批量读取活跃图片、营养快照和已完成编辑。
+ * [POS]: 与 Worker 共用账号锁。拉取在只读快照内组装完整食记。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
-import { meals, mediaAssets, mediaReferences, recipes, syncMutations, users } from '../db/schema.js'
+import { mealEdits, mealNutritionAnalyses, meals, mediaAssets, mediaReferences, recipes, syncMutations, users } from '../db/schema.js'
 import { createMediaRepository } from './media-repository.js'
 import { lockUserForSync } from './sync-account-lock.js'
-import type { MealSyncedImage, MealSyncPayload } from '../schemas/meal.js'
+import { DEFAULT_MEAL_TIMEZONE, formatLocalDateInTimezone, type MealSyncedImage, type MealSyncPayload } from '../schemas/meal.js'
 import type { RecipeContent } from '../schemas/recipe.js'
 import type { SYNC_REJECTION_REASONS } from '../schemas/sync.js'
 
@@ -59,7 +59,12 @@ type MealMutation = Pick<RecipeMutation, 'userId' | 'clientMutationId' | 'entity
   | { operation: 'upsert'; payload: MealSyncPayload }
   | { operation: 'delete' }
 )
-type MealRecord = typeof meals.$inferSelect & { images: MealSyncedImage[] }
+type VisibleMealEdit = typeof mealEdits.$inferSelect & { status: 'succeeded' | 'unchanged' }
+type MealRecord = typeof meals.$inferSelect & {
+  images: MealSyncedImage[]
+  nutritionAnalyses: (typeof mealNutritionAnalyses.$inferSelect)[]
+  edits: VisibleMealEdit[]
+}
 type DeletedAsset = { id: string; objectKey: string }
 type MealMutationResult =
   | ({ status: 'applied'; replayed: boolean; deletedAssets: DeletedAsset[] } & AppliedRecipeVersion)
@@ -75,7 +80,7 @@ async function findReplay(tx: Transaction, userId: string, clientMutationId: str
   return replay
 }
 
-async function loadMealImages(tx: Transaction, userId: string, mealIds: string[]) {
+export async function loadMealImages(tx: Transaction, userId: string, mealIds: string[]) {
   const grouped = new Map<string, MealSyncedImage[]>()
   if (!mealIds.length) return grouped
   const rows = await tx.select({
@@ -94,6 +99,46 @@ async function loadMealImages(tx: Transaction, userId: string, mealIds: string[]
     grouped.set(entityId, images)
   }
   return grouped
+}
+
+function groupByMealId<Row extends { mealId: string }>(rows: Row[]) {
+  const grouped = new Map<string, Row[]>()
+  for (const row of rows) {
+    const list = grouped.get(row.mealId) ?? []
+    list.push(row)
+    grouped.set(row.mealId, list)
+  }
+  return grouped
+}
+
+export async function loadMealNutritionAnalyses(tx: Transaction, userId: string, mealIds: string[]) {
+  const rows = mealIds.length ? await tx.select().from(mealNutritionAnalyses)
+    .where(and(eq(mealNutritionAnalyses.userId, userId), inArray(mealNutritionAnalyses.mealId, mealIds),
+      isNull(mealNutritionAnalyses.deletedAt)))
+    .orderBy(asc(mealNutritionAnalyses.mealId), asc(mealNutritionAnalyses.version)) : []
+  return groupByMealId(rows)
+}
+
+async function loadMealEdits(tx: Transaction, userId: string, mealIds: string[]) {
+  const rows = mealIds.length ? await tx.select().from(mealEdits)
+    .where(and(eq(mealEdits.userId, userId), inArray(mealEdits.mealId, mealIds),
+      isNull(mealEdits.deletedAt), inArray(mealEdits.status, ['succeeded', 'unchanged'])))
+    .orderBy(asc(mealEdits.mealId), asc(mealEdits.createdAt), asc(mealEdits.id)) : []
+  return groupByMealId(rows.filter((row): row is VisibleMealEdit =>
+    row.status === 'succeeded' || row.status === 'unchanged'))
+}
+
+async function loadMealRecords(tx: Transaction, userId: string, rows: (typeof meals.$inferSelect)[]) {
+  const activeMealIds = rows.filter(row => row.deletedAt === null).map(row => row.id)
+  const images = await loadMealImages(tx, userId, activeMealIds)
+  const nutritionAnalyses = await loadMealNutritionAnalyses(tx, userId, activeMealIds)
+  const edits = await loadMealEdits(tx, userId, activeMealIds)
+  return rows.map((row): MealRecord => ({
+    ...row,
+    images: images.get(row.id) ?? [],
+    nutritionAnalyses: nutritionAnalyses.get(row.id) ?? [],
+    edits: edits.get(row.id) ?? [],
+  }))
 }
 
 export function createSyncRepository(db: Database, media = createMediaRepository(db)) {
@@ -189,8 +234,8 @@ export function createSyncRepository(db: Database, media = createMediaRepository
             if (existing.userId !== userId) return { status: 'rejected', reason: 'entity_ownership_conflict' }
             if (existing.deletedAt && operation === 'delete') return applied(existing.id, existing.revision, existing.syncSeq, [])
             if (existing.deletedAt || existing.revision !== baseRevision) {
-              const images = existing.deletedAt ? [] : (await loadMealImages(tx, userId, [existing.id])).get(existing.id) ?? []
-              return { status: 'conflict', serverRecord: { ...existing, images } }
+              const [serverRecord] = await loadMealRecords(tx, userId, [existing])
+              return { status: 'conflict', serverRecord }
             }
           } else if (operation === 'delete' || baseRevision !== 0) {
             return { status: 'rejected', reason: 'not_found' }
@@ -211,15 +256,26 @@ export function createSyncRepository(db: Database, media = createMediaRepository
           let id = existing?.id ?? entityId
           if (operation === 'upsert') {
             const payload = input.payload
+            const mealDate = new Date(payload.mealDate)
+            const photoTakenAt = typeof payload.photoTakenAt === 'string' ? new Date(payload.photoTakenAt) : payload.photoTakenAt
+            // 同步推送只写客户端字段。营养列和版本由服务端任务维护。
             const values = {
-              revision, syncSeq, mealDate: new Date(payload.mealDate), sourceKind: payload.sourceKind,
-              title: payload.title ?? null, recognitionInputRole: payload.recognitionInputRole ?? null,
+              revision, syncSeq, mealDate, sourceKind: payload.sourceKind,
+              title: payload.title, recognitionInputRole: payload.recognitionInputRole ?? null,
+              mealLocalDate: payload.mealLocalDate, mealTimezone: payload.mealTimezone, photoTakenAt,
+              initialInputJson: payload.initialInput,
               platingJson: payload.plating ?? null, pendingStickerBoundsJson: payload.pendingStickerBounds ?? null,
             }
             if (existing) {
               await tx.update(meals).set({ ...values, updatedAt: sql`now()` }).where(owned)
             } else {
-              const [inserted] = await tx.insert(meals).values({ ...values, id, userId })
+              const mealTimezone = payload.mealTimezone ?? DEFAULT_MEAL_TIMEZONE
+              const [inserted] = await tx.insert(meals).values({
+                ...values, id, userId, mealTimezone,
+                mealLocalDate: payload.mealLocalDate ?? formatLocalDateInTimezone(mealDate, mealTimezone),
+                photoTakenAt: photoTakenAt ?? null,
+                initialInputJson: payload.initialInput ?? null,
+              })
                 .onConflictDoNothing({ target: meals.id }).returning({ id: meals.id })
               if (!inserted) throw new ConcurrentMealIdConflict()
               id = inserted.id
@@ -253,12 +309,11 @@ export function createSyncRepository(db: Database, media = createMediaRepository
           .where(and(eq(recipes.userId, userId), inArray(recipes.id, recipeIds))) : []
         const mealRows = mealIds.length ? await tx.select().from(meals)
           .where(and(eq(meals.userId, userId), inArray(meals.id, mealIds))) : []
-        const images = await loadMealImages(tx, userId, mealRows.filter(row => !row.deletedAt).map(row => row.id))
         const recipeById = new Map(recipeRows.map(row => [row.id, row]))
-        const mealById = new Map(mealRows.map(row => [row.id, row]))
+        const mealById = new Map((await loadMealRecords(tx, userId, mealRows)).map(row => [row.id, row]))
         const changes = page.map(({ entity_type: entityType, id }) => entityType === 'recipe'
           ? { entityType, ...recipeById.get(id)! }
-          : { entityType, ...mealById.get(id)!, images: images.get(id) ?? [] })
+          : { entityType, ...mealById.get(id)! })
         return { changes, hasMore: result.rows.length > limit, nextCursor: changes.at(-1)?.syncSeq ?? cursor }
       }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
     },

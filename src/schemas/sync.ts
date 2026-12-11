@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Zod、食谱 v1 和食记同步契约。
  * [OUTPUT]: 定义同步枚举、批次与分页上限、请求校验和响应契约。
- * [POS]: 数据库共用同步枚举。同步接口共用冲突快照和拉取记录字段。
+ * [POS]: 食记推送和响应使用独立正文。食记拉取与冲突共用营养、编辑和墓碑契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'

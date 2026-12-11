@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用同步请求契约和 Mock 食谱 v1 样本。
- * [OUTPUT]: 验证多实体契约、摆盘绑定、食谱步骤引用和分页参数。
+ * [OUTPUT]: 验证多实体契约、食记时区和只读营养边界。
  * [POS]: 在 HTTP 接入前验证同步输入规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { createMockRecipeGenerator } from '../services/mock-recipe-generator.js'
-import { MEAL_IMAGE_ROLES } from './meal.js'
+import { DEFAULT_MEAL_TIMEZONE, formatLocalDateInTimezone, MEAL_IMAGE_ROLES } from './meal.js'
 import { syncPullResponseSchema, syncPushResponseSchema, syncPullQuerySchema, syncPushRequestSchema } from './sync.js'
 
 const generate = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false })
@@ -111,8 +111,10 @@ test('混合拉取与冲突按实体校验正文和空盘样式', () => {
   const version = { revision: 1, syncSeq: 1, updatedAt: new Date().toISOString(), deletedAt: null }
   const recipe = { ...version, plateSeedId: null, data: payload }
   const meal = { ...version, data: {
-    mealDate: version.updatedAt, sourceKind: 'recipe', title: null, recognitionInputRole: null,
-    images: [], plating: null, pendingStickerBounds: null,
+    mealDate: version.updatedAt, mealLocalDate: '2026-12-11', mealTimezone: DEFAULT_MEAL_TIMEZONE,
+    photoTakenAt: null, sourceKind: 'recipe', title: null, recognitionInputRole: null,
+    images: [], plating: null, pendingStickerBounds: null, edible: null, initialSummary: null,
+    imageRecognitionStatus: null, currentSnapshotId: null, nutritionAnalyses: [], edits: [],
   } }
   const changes = [{ entityType: 'recipe', entityId: randomUUID(), ...recipe }, { entityType: 'meal', entityId: randomUUID(), ...meal }]
   assert.ok(syncPullResponseSchema.safeParse({ changes, hasMore: false, nextCursor: 1 }).success)
@@ -121,4 +123,65 @@ test('混合拉取与冲突按实体校验正文和空盘样式', () => {
   }))
   assert.ok(syncPushResponseSchema.safeParse({ results }).success)
   assert.equal(syncPushResponseSchema.safeParse({ results: [{ ...results[1], serverRecord: recipe }] }).success, false)
+  const tombstone = { ...changes[1], deletedAt: version.updatedAt }
+  assert.equal(syncPullResponseSchema.safeParse({ changes: [tombstone], hasMore: false, nextCursor: 1 }).success, false)
+  assert.ok(syncPullResponseSchema.safeParse({ changes: [{ ...tombstone, data: null }], hasMore: false, nextCursor: 1 }).success)
+})
+
+test('食记推送支持跨时区日期与旧客户端，拒绝无效日期、时区和拍摄时间', () => {
+  const data = { sourceKind: 'image', mealDate: '2026-02-28T16:30:00Z', images: [] }
+  const mutation = { ...upsert, entityType: 'meal', payload: data }
+  const valid = (fields: object) =>
+    syncPushRequestSchema.safeParse({ mutations: [{ ...mutation, payload: { ...data, ...fields } }] }).success
+
+  assert.ok(valid({}))
+  assert.ok(valid({ mealLocalDate: '2024-02-29', mealTimezone: 'America/Los_Angeles', photoTakenAt: null }))
+  assert.ok(valid({ mealLocalDate: '0004-02-29' }))
+  assert.ok(valid({ mealLocalDate: '0099-02-28', mealTimezone: 'Asia/Shanghai', photoTakenAt: '2024-02-29T00:15:00+08:00' }))
+  for (const fields of [
+    { mealLocalDate: '2026-02-30' }, { mealLocalDate: '2026-13-01' }, { mealLocalDate: '1900-02-29' },
+    { mealLocalDate: '0001-02-29' }, { mealLocalDate: '0000-01-01' },
+    { mealTimezone: 'Mars/Olympus' }, { mealTimezone: '' }, { mealTimezone: '+08:00' },
+    { photoTakenAt: '2026-02-28T16:30:00' },
+  ]) assert.equal(valid(fields), false)
+
+  assert.equal(formatLocalDateInTimezone(new Date(data.mealDate), DEFAULT_MEAL_TIMEZONE), '2026-03-01')
+  assert.equal(formatLocalDateInTimezone(new Date(data.mealDate), 'America/Los_Angeles'), '2026-02-28')
+  const yearEnd = new Date('0099-12-31T20:00:00Z')
+  assert.equal(formatLocalDateInTimezone(yearEnd, 'UTC'), '0099-12-31')
+  assert.equal(formatLocalDateInTimezone(yearEnd, DEFAULT_MEAL_TIMEZONE), '0100-01-01')
+})
+
+test('食记推送拒绝服务端营养字段，包括空值', () => {
+  for (const field of [
+    'nutritionAnalyses', 'currentSnapshotId', 'edits', 'edible', 'initialSummary', 'imageRecognitionStatus',
+    'energyKcal', 'proteinG', 'fatG', 'carbsG', 'fiberG',
+  ]) {
+    const payload = { sourceKind: 'image', mealDate: '2026-02-28T16:30:00Z', images: [], [field]: null }
+    const parsed = syncPushRequestSchema.safeParse({ mutations: [{ ...upsert, entityType: 'meal', payload }] })
+    assert.equal(parsed.success, false)
+    assert.ok(parsed.error.issues.some(issue => issue.code === 'unrecognized_keys' && issue.keys.includes(field)))
+  }
+})
+
+test('食谱冻结输入校验来源、单项食物、唯一食材和用量标识及字节上限', () => {
+  const amount = { id: randomUUID(), value: 100, unit: 'g' }
+  const ingredient = { id: randomUUID(), name: '番茄', amounts: [amount] }
+  const food = { name: '番茄蛋羹', sourceKind: 'recipe', ingredients: [ingredient], steps: [] }
+  const data = { sourceKind: 'recipe', mealDate: '2026-02-28T16:30:00Z', images: [] }
+  const valid = (fields: object) => syncPushRequestSchema.safeParse({
+    mutations: [{ ...upsert, entityType: 'meal', payload: { ...data, ...fields } }],
+  }).success
+
+  assert.ok(valid({ initialInput: { foods: [food] } }))
+  assert.ok(valid({ initialInput: null }))
+  assert.equal(valid({ sourceKind: 'image', initialInput: { foods: [food] } }), false)
+  for (const foods of [
+    [],
+    [food, food],
+    [{ ...food, sourceKind: 'image' }],
+    [{ ...food, ingredients: [ingredient, { ...ingredient, amounts: [] }] }],
+    [{ ...food, ingredients: [{ ...ingredient, amounts: [amount, amount] }] }],
+    [{ ...food, name: '番'.repeat(23_000) }],
+  ]) assert.equal(valid({ initialInput: { foods } }), false)
 })

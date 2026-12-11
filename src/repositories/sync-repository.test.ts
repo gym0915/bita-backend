@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 使用 bita_test、食谱 v1 样本和真实的同步及 Worker 仓储。
- * [OUTPUT]: 验证同步发号、幂等、冲突、分页及食记引用的事务回滚。
+ * [INPUT]: 使用 bita_test、Drizzle 查询日志和真实的同步及 Worker 仓储。
+ * [OUTPUT]: 验证同步发号、冲突、分页、食记时间兼容和营养历史批量加载。
  * [POS]: 每个用例创建独立账号，并在结束时删除该账号的测试数据。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,10 +8,12 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, test, type TestContext } from 'node:test'
 import { count, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createDatabase } from '../db/client.js'
-import { aiJobs, meals, mediaAssets, mediaReferences, recipes, syncMutations, users } from '../db/schema.js'
+import { aiJobs, mealEdits, mealNutritionAnalyses, meals, mediaAssets, mediaReferences, recipes, syncMutations, users } from '../db/schema.js'
 import { JOB_TYPES } from '../schemas/jobs.js'
+import type { MealSyncPayload } from '../schemas/meal.js'
 import { createMockRecipeGenerator } from '../services/mock-recipe-generator.js'
 import { createMediaRepository } from './media-repository.js'
 import { createSyncRepository } from './sync-repository.js'
@@ -63,6 +65,8 @@ async function createUser(t: TestContext) {
       await tx.delete(syncMutations).where(eq(syncMutations.userId, id))
       await tx.delete(mediaReferences).where(eq(mediaReferences.userId, id))
       await tx.delete(mediaAssets).where(eq(mediaAssets.userId, id))
+      await tx.delete(mealEdits).where(eq(mealEdits.userId, id))
+      await tx.delete(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.userId, id))
       await tx.delete(meals).where(eq(meals.userId, id))
       await tx.delete(recipes).where(eq(recipes.userId, id))
       await tx.delete(aiJobs).where(eq(aiJobs.userId, id))
@@ -348,4 +352,129 @@ test('两账号争用同一食记 ID，失败方不保留引用、游标和幂�
   assert.equal(await currentSeq(owners[loser]), 0)
   assert.equal(await mutationCount(owners[loser]), 0)
   assert.deepEqual(await db.select().from(mediaReferences).where(eq(mediaReferences.userId, owners[loser])), [])
+})
+
+test('旧版食记新建派生本地日期，更新保留省略字段，显式 null 清空拍摄时间', async (t) => {
+  const userId = await createUser(t)
+  const entityId = randomUUID()
+  const payload = { mealDate: '2026-12-09T17:00:00Z', sourceKind: 'image' as const, images: [] }
+  const upsertMeal = (baseRevision: number, fields: Partial<MealSyncPayload> = {}) =>
+    repository.applyMealMutation({
+      userId, entityId, operation: 'upsert', baseRevision, clientMutationId: randomUUID(),
+      payload: { ...payload, ...fields },
+    })
+  const timing = async () => {
+    const { changes: [meal] } = await repository.pullChanges({ userId, cursor: 0, limit: 1 })
+    assert.equal(meal.entityType, 'meal')
+    return [meal.mealLocalDate, meal.mealTimezone, meal.photoTakenAt?.toISOString() ?? null]
+  }
+
+  assert.equal((await upsertMeal(0)).status, 'applied')
+  assert.deepEqual(await timing(), ['2026-12-10', 'Asia/Shanghai', null])
+  const photoTakenAt = '2026-12-09T00:55:00.000Z'
+  assert.equal((await upsertMeal(1, { mealLocalDate: '2026-12-08', mealTimezone: 'America/Los_Angeles', photoTakenAt })).status, 'applied')
+  assert.deepEqual(await timing(), ['2026-12-08', 'America/Los_Angeles', photoTakenAt])
+  assert.equal((await upsertMeal(2, { mealDate: '2026-12-11T17:00:00Z' })).status, 'applied')
+  assert.deepEqual(await timing(), ['2026-12-08', 'America/Los_Angeles', photoTakenAt])
+  assert.equal((await upsertMeal(3, { photoTakenAt: null })).status, 'applied')
+  assert.deepEqual(await timing(), ['2026-12-08', 'America/Los_Angeles', null])
+})
+
+test('新建食谱食记按指定时区派生日期，冻结输入仅在显式提交时更新', async (t) => {
+  const userId = await createUser(t)
+  const entityId = randomUUID()
+  const payload = { mealDate: '2026-12-09T01:00:00Z', sourceKind: 'recipe' as const, images: [] }
+  const initialInput: NonNullable<MealSyncPayload['initialInput']> = {
+    foods: [{ sourceKind: 'recipe', name: '番茄炒蛋', ingredients: [], steps: [] }],
+  }
+  const first = { ...payload, mealTimezone: 'America/Los_Angeles', initialInput }
+  const clear = { ...payload, initialInput: null }
+  for (const [baseRevision, body] of [first, payload, clear].entries()) {
+    const result = await repository.applyMealMutation({
+      userId, entityId, baseRevision, payload: body, operation: 'upsert', clientMutationId: randomUUID(),
+    })
+    assert.equal(result.status, 'applied')
+    const [stored] = await db.select().from(meals).where(eq(meals.id, entityId))
+    assert.equal(stored.mealLocalDate, '2026-12-08')
+    assert.equal(stored.mealTimezone, 'America/Los_Angeles')
+    assert.deepEqual(stored.initialInputJson, baseRevision === 2 ? null : initialInput)
+  }
+})
+
+test('拉取按食记批量查询活跃快照和可同步对话，冲突返回相同记录', async (t) => {
+  const userId = await createUser(t)
+  const otherUserId = await createUser(t)
+  const payload = { mealDate: '2026-12-10T00:00:00Z', sourceKind: 'recipe' as const, images: [] }
+  async function createMeal(owner: string) {
+    const input = {
+      userId: owner, entityId: randomUUID(), operation: 'upsert' as const,
+      baseRevision: 0, clientMutationId: randomUUID(), payload,
+    }
+    assert.equal((await repository.applyMealMutation(input)).status, 'applied')
+    return input
+  }
+  const first = await createMeal(userId)
+  const second = await createMeal(userId)
+  const deleted = await createMeal(userId)
+  const other = await createMeal(otherUserId)
+  const snapshotJson = { name: '晚餐', summary: '', foods: [] }
+  const createdAt = new Date('2026-12-10T01:00:00Z')
+  const archivedAt = new Date('2026-12-11T01:00:00Z')
+  const seed = (meal: Awaited<ReturnType<typeof createMeal>>) => ({
+    userId: meal.userId, mealId: meal.entityId, snapshotJson,
+  })
+  const [version2, archived, version1, secondSnapshot, deletedSnapshot, otherSnapshot] = await db.insert(mealNutritionAnalyses).values([
+    { ...seed(first), version: 2, createdAt },
+    { ...seed(first), version: 2, createdAt, deletedAt: archivedAt },
+    { ...seed(first), version: 1, createdAt: archivedAt },
+    { ...seed(second), version: 1 },
+    { ...seed(deleted), version: 1 },
+    { ...seed(other), version: 1 },
+  ]).returning()
+  const editBase = { userId, mealId: first.entityId, baseSnapshotId: version1.id, instructionText: '减少份量' }
+  const [firstId, secondId] = [randomUUID(), randomUUID()].sort()
+  const [latestEdit, unchanged, succeeded] = await db.insert(mealEdits).values([
+    { ...editBase, status: 'unchanged', createdAt: archivedAt },
+    { ...editBase, id: secondId, status: 'unchanged', createdAt },
+    { ...editBase, id: firstId, status: 'succeeded', createdAt, resultSnapshotId: version2.id },
+    { ...editBase, status: 'running', createdAt },
+    { ...editBase, status: 'failed', createdAt },
+    { ...editBase, status: 'succeeded', createdAt, deletedAt: archivedAt, resultSnapshotId: archived.id },
+    { ...editBase, mealId: deleted.entityId, baseSnapshotId: deletedSnapshot.id, status: 'unchanged', createdAt },
+  ]).returning()
+  assert.equal((await repository.applyMealMutation({
+    userId, entityId: deleted.entityId, baseRevision: 1, operation: 'delete', clientMutationId: randomUUID(),
+  })).status, 'applied')
+
+  assert.ok(database)
+  const queries: string[] = []
+  const observedRepository = createSyncRepository(drizzle(database.pool, {
+    logger: { logQuery(query) { queries.push(query) } },
+  }))
+  const { changes: [firstRow, secondRow, tombstone] } = await observedRepository.pullChanges({ userId, cursor: 0, limit: 10 })
+  assert.ok(queries.some((query) => /isolation level repeatable read read only/.test(query)))
+  for (const table of ['meal_nutrition_analyses', 'meal_edits', 'media_references']) {
+    const reads = queries.filter((query) => query.includes('from "' + table + '"'))
+    assert.equal(reads.length, 1, table)
+    assert.match(reads[0], / in \(\$\d+, \$\d+\)/)
+  }
+  assert.equal(firstRow.entityType, 'meal')
+  assert.equal(secondRow.entityType, 'meal')
+  assert.equal(tombstone.entityType, 'meal')
+  assert.deepEqual([firstRow.id, secondRow.id, tombstone.id], [first.entityId, second.entityId, deleted.entityId])
+  assert.deepEqual(firstRow.nutritionAnalyses, [version1, version2])
+  assert.deepEqual(firstRow.edits, [succeeded, unchanged, latestEdit])
+  assert.deepEqual(secondRow.nutritionAnalyses, [secondSnapshot])
+  assert.deepEqual(secondRow.edits, [])
+  assert.deepEqual(tombstone.nutritionAnalyses, [])
+  assert.deepEqual(tombstone.edits, [])
+
+  const { entityType: _, ...serverRecord } = firstRow
+  assert.deepEqual(await repository.applyMealMutation({ ...first, clientMutationId: randomUUID() }), {
+    status: 'conflict', serverRecord,
+  })
+  const { changes: [otherRow] } = await repository.pullChanges({ userId: otherUserId, cursor: 0, limit: 10 })
+  assert.equal(otherRow.entityType, 'meal')
+  assert.deepEqual(otherRow.nutritionAnalyses, [otherSnapshot])
+  assert.deepEqual(otherRow.edits, [])
 })

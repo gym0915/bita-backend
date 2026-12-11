@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用账号、任务与食谱表，以及业务层的提交策略和入队函数。
- * [OUTPUT]: 提供账号内查询，以及同事务提交和入队。
+ * [OUTPUT]: 提供账号内食谱生成任务查询，以及同事务提交和入队。
  * [POS]: 按账号串行检查新任务的活跃数与幂等性。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -81,7 +81,10 @@ export function createJobRepository(db: Database, enqueue: EnqueueRecipeJob) {
         return { created: true, job }
       }, { isolationLevel: 'read committed' })
     },
-    findOwnedJob: (userId: string, id: string) => findOwnedJob(db, userId, id),
+    async findOwnedJob(userId: string, id: string) {
+      const job = await findOwnedJob(db, userId, id)
+      return job?.jobType === recipeGenerate ? job : undefined
+    },
     async findActiveRecipe(userId: string, id: string) {
       const [recipe] = await db.select({
         id: recipes.id,
@@ -95,7 +98,7 @@ export function createJobRepository(db: Database, enqueue: EnqueueRecipeJob) {
     },
     listJobs(userId: string, { status, limit }: { status?: JobStatus[]; limit: number }) {
       return db.select(summaryColumns).from(aiJobs)
-        .where(and(eq(aiJobs.userId, userId), status && inArray(aiJobs.status, status)))
+        .where(and(eq(aiJobs.userId, userId), eq(aiJobs.jobType, recipeGenerate), status && inArray(aiJobs.status, status)))
         .orderBy(desc(aiJobs.createdAt), desc(aiJobs.id))
         .limit(limit)
     },

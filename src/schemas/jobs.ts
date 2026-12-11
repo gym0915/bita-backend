@@ -1,13 +1,14 @@
 /**
  * [INPUT]: 使用 Zod 和 recipe.ts 的食谱 v1 内容契约。
- * [OUTPUT]: 提供任务类型、状态、中文请求校验提示及响应契约。
- * [POS]: 定义提交、查询和返回任务的共享数据契约。
+ * [OUTPUT]: 提供 AI 任务类型、状态、食谱生成请求及任务响应契约。
+ * [POS]: 数据库与任务响应共用类型枚举。食谱生成入口复用任务请求契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
 import { RECIPE_SCHEMA_VERSION, recipeContentSchema } from './recipe.js'
 
-export const JOB_TYPES = ['recipe_generate'] as const
+export const AI_JOB_TYPES = ['recipe_generate', 'meal_image_analysis', 'plating_recognition', 'recipe_nutrition', 'meal_edit'] as const
+export const JOB_TYPES = AI_JOB_TYPES
 export const JOB_STATUSES = ['queued', 'processing', 'succeeded', 'failed'] as const
 export const MAX_RECIPE_SOURCE_TEXT_LENGTH = 20_000
 

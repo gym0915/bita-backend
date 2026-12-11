@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用 bita_test、食记仓储、媒体仓储和食谱同步仓储。
- * [OUTPUT]: 验证摆盘快照、软删除、账号归属和共用发号器。
- * [POS]: 经真实事务验证食记与食谱交错写入。
+ * [INPUT]: 使用 bita_test、食记仓储、营养契约、媒体仓储和同步仓储。
+ * [OUTPUT]: 验证摆盘、软删除、发号、初始识别和营养上下文。
+ * [POS]: 经真实事务验证食记、营养和食谱写入的账号隔离。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict'
@@ -10,8 +10,9 @@ import { after, before, test, type TestContext } from 'node:test'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createDatabase } from '../db/client.js'
-import { meals, mediaAssets, mediaReferences, recipes, syncMutations, users } from '../db/schema.js'
+import { mealEdits, mealNutritionAnalyses, meals, mediaAssets, mediaReferences, recipes, syncMutations, users } from '../db/schema.js'
 import { mealPlatingStateSchema, normalizedRectSchema } from '../schemas/meal.js'
+import { mealNutritionSnapshotSchema } from '../schemas/meal-nutrition.js'
 import { createMockRecipeGenerator } from '../services/mock-recipe-generator.js'
 import { createMealRepository } from './meal-repository.js'
 import { createMediaRepository } from './media-repository.js'
@@ -47,6 +48,8 @@ async function createUser(t: TestContext) {
     await tx.delete(mediaAssets).where(eq(mediaAssets.userId, id))
     await tx.delete(syncMutations).where(eq(syncMutations.userId, id))
     await tx.delete(recipes).where(eq(recipes.userId, id))
+    await tx.delete(mealEdits).where(eq(mealEdits.userId, id))
+    await tx.delete(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.userId, id))
     await tx.delete(meals).where(eq(meals.userId, id))
     await tx.delete(users).where(eq(users.id, id))
   }))
@@ -105,6 +108,10 @@ test('食记保存并读回完整摆盘、前景坐标、裁切框和活跃引�
   assert.deepEqual(stored.references.map(({ role, mediaAssetId }) => ({ role, mediaAssetId })), [
     { role: 'plating_foreground', mediaAssetId: foreground.id },
   ])
+  const context = await repository.findMealNutritionContextForUser(userId, created.id)
+  assert.deepEqual(context?.images.map(({ role, assetId }) => ({ role, assetId })), [
+    { role: 'plating_foreground', assetId: foreground.id },
+  ])
   const updated = await upsert({ ...input, platingJson: { ...platingJson, disabled: true }, pendingStickerBoundsJson: null })
   assert.equal(updated.revision, 2)
   assert.equal(updated.platingJson?.disabled, true)
@@ -160,5 +167,100 @@ test('食记软删除产生墓碑，重试、越权写入和删除缺失记录�
   assert.deepEqual(await repository.findMealByIdForUser(userId, meal.id), { meal: deleted, references: [] })
   await assert.rejects(upsert(input), /食记不可写入/)
   assert.equal((await upsert(mealInput(userId))).syncSeq, 3)
+  assert.equal((await upsert(mealInput(otherUser))).syncSeq, 1)
+})
+
+test('初始营养写入统计列并推进食记版本，普通更新保留权威字段', async (t) => {
+  const userId = await createUser(t)
+  const otherUser = await createUser(t)
+  const input = {
+    ...mealInput(userId), mealTimezone: 'America/Los_Angeles', mealLocalDate: '2026-12-08',
+    photoTakenAt: new Date('2026-12-09T07:30:00Z'),
+  }
+  const created = await upsert(input)
+  const totals = { energyKcal: 110.25, proteinG: 5, fatG: 2, carbsG: 17, fiberG: 3 }
+  const snapshot = mealNutritionSnapshotSchema.parse({
+    name: '早餐', summary: '食物和营养摘要',
+    foods: [{
+      id: randomUUID(), name: '燕麦', category: null, emoji: null, quantityText: null, estimatedGrams: 35,
+      estimatedEatenGrams: 35, eaten: true, isDeleted: false, nutrition: totals, assumption: null, ingredients: [],
+    }],
+  })
+  const save = (userId: string, mealId: string) => db.transaction(async (tx) => {
+    await lockUserForSync(tx, userId)
+    return repository.saveInitialNutritionSnapshotInTransaction(tx, {
+      userId, mealId, snapshot, provider: 'mock', modelName: 'meal', promptVersion: 'v1',
+    })
+  })
+  await assert.rejects(save(otherUser, created.id), /食记无法保存初始识别结果/)
+  const { meal, snapshot: saved } = await save(userId, created.id)
+  assert.deepEqual({ energyKcal: saved.energyKcal, proteinG: saved.proteinG, fatG: saved.fatG,
+    carbsG: saved.carbsG, fiberG: saved.fiberG }, totals)
+  assert.deepEqual(saved.snapshotJson, snapshot)
+  assert.equal(saved.version, 1)
+  assert.equal(saved.previousSnapshotId, null)
+  assert.equal(saved.formatVersion, 1)
+  assert.equal(meal.title, snapshot.name)
+  assert.equal(meal.initialSummary, snapshot.summary)
+  assert.equal(meal.currentSnapshotId, saved.id)
+  assert.equal(meal.edible, true)
+  assert.equal(meal.imageRecognitionStatus, 'succeeded')
+  assert.equal(meal.revision, 2)
+  assert.equal(meal.syncSeq, 2)
+  await assert.rejects(save(userId, created.id), /食记无法保存初始识别结果/)
+  await assert.rejects(db.insert(mealNutritionAnalyses).values({ userId, mealId: meal.id, version: 1, snapshotJson: snapshot }))
+
+  const [version3, archived, version2] = await db.insert(mealNutritionAnalyses).values([
+    { userId, mealId: meal.id, version: 3, snapshotJson: snapshot },
+    { userId, mealId: meal.id, version: 1, snapshotJson: snapshot, deletedAt: new Date() },
+    { userId, mealId: meal.id, version: 2, snapshotJson: snapshot, previousSnapshotId: saved.id },
+  ]).returning()
+  const edit = { userId, mealId: meal.id, baseSnapshotId: saved.id, instructionText: '调整分量' }
+  const [laterEdit, , earlierEdit] = await db.insert(mealEdits).values([
+    { ...edit, status: 'running', createdAt: new Date('2026-12-09T08:00:00Z') },
+    { ...edit, status: 'succeeded', deletedAt: archived.deletedAt },
+    { ...edit, status: 'unchanged', createdAt: new Date('2026-12-09T07:00:00Z') },
+  ]).returning()
+
+  const update = { ...mealInput(userId), id: meal.id, mealDate: new Date('2026-12-11T10:00:00Z'), title: undefined }
+  const updated = await upsert({ ...update, pendingStickerBoundsJson: { x: 0, y: 0, width: 1, height: 1 } })
+  assert.equal(updated.mealLocalDate, input.mealLocalDate)
+  assert.equal(updated.mealTimezone, input.mealTimezone)
+  assert.deepEqual(updated.photoTakenAt, input.photoTakenAt)
+  assert.equal(updated.title, meal.title)
+  assert.equal(updated.currentSnapshotId, saved.id)
+  assert.equal(updated.edible, meal.edible)
+  assert.equal(updated.initialSummary, meal.initialSummary)
+  assert.equal(updated.imageRecognitionStatus, meal.imageRecognitionStatus)
+  assert.equal(updated.revision, 3)
+  assert.equal(updated.syncSeq, 3)
+  assert.equal(await repository.findMealNutritionContextForUser(otherUser, meal.id), null)
+  const context = await repository.findMealNutritionContextForUser(userId, meal.id)
+  assert.deepEqual(context, { meal: updated, images: [], nutritionAnalyses: [saved, version2, version3], edits: [earlierEdit, laterEdit] })
+  await db.transaction((tx) => repository.softDeleteMealInTransaction(tx, { userId, mealId: meal.id }))
+  assert.equal(await repository.findMealNutritionContextForUser(userId, meal.id), null)
+  await assert.rejects(save(userId, meal.id), /食记无法保存初始识别结果/)
+})
+
+test('不可食用识别仅更新食记，越权写入不消耗序号', async (t) => {
+  const userId = await createUser(t)
+  const otherUser = await createUser(t)
+  const original = await upsert(mealInput(userId))
+  const save = (userId: string, mealId: string) => db.transaction(async (tx) => {
+    await lockUserForSync(tx, userId)
+    return repository.saveInedibleRecognitionInTransaction(tx, { userId, mealId, title: '餐具', summary: '没有食物' })
+  })
+  await assert.rejects(save(otherUser, original.id), /食记无法保存初始识别结果/)
+  const meal = await save(userId, original.id)
+  assert.equal(meal.title, '餐具')
+  assert.equal(meal.initialSummary, '没有食物')
+  assert.equal(meal.edible, false)
+  assert.equal(meal.imageRecognitionStatus, 'succeeded')
+  assert.equal(meal.currentSnapshotId, null)
+  assert.equal(meal.revision, 2)
+  assert.equal(meal.syncSeq, 2)
+  assert.deepEqual(await repository.findMealNutritionContextForUser(userId, original.id), {
+    meal, images: [], nutritionAnalyses: [], edits: [],
+  })
   assert.equal((await upsert(mealInput(otherUser))).syncSeq, 1)
 })

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test 业务表、同步发号器和 pg-boss 队列。
- * [OUTPUT]: 验证提交、活跃上限、重试次数、幂等、查询和鉴权。
+ * [OUTPUT]: 验证食谱任务提交、活跃上限、重试、幂等和查询范围。
  * [POS]: 从 HTTP 接口覆盖任务业务与数据库事务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -196,7 +196,7 @@ test('达到活跃上限时拒绝新任务，已有任务仍可幂等重发', as
   await seedJob(accountA)
   await seedJob(accountA)
   await seedJob(accountA, { status: 'succeeded' })
-  await seedJob(accountA, { jobType: 'other_type' })
+  await seedJob(accountA, { jobType: 'meal_edit' })
   await readJobResponse(await submit(accountA, jobInput()), 202)
 
   const blocked = jobInput()
@@ -294,7 +294,7 @@ test('只允许关联本账号的失败食谱生成任务', async () => {
   for (const fields of [
     { status: 'queued' },
     { status: 'succeeded' },
-    { status: 'failed', jobType: 'other_type' },
+    { status: 'failed', jobType: 'meal_edit' },
   ] satisfies JobFixture[]) {
     const retryOfJobId = await seedJob(accountA, fields)
     await expectError(await submit(accountA, { ...jobInput(), retryOfJobId }), 'JOB_RETRY_NOT_ALLOWED')
@@ -367,7 +367,7 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
   const sameTime = new Date('2026-01-04T00:00:00Z')
   const fixtures = Array.from({ length: 21 }, (_, i) => ({
     userId: accountA.id,
-    jobType: 'recipe_generate',
+    jobType: 'recipe_generate' as const,
     clientRequestId: randomUUID(),
     inputPayload: { sourceText },
     status: i % 2 ? 'processing' as const : 'queued' as const,
@@ -389,6 +389,15 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
     const { jobs } = listJobsResponseSchema.parse(JSON.parse(raw))
     assert.deepEqual(jobs.map(({ id }) => id), ids)
   }
+})
+
+test('查询只返回本账号的食谱任务', async () => {
+  const mealJob = await seedJob(accountA, { jobType: 'meal_image_analysis' })
+  const recipeJob = await seedJob(accountA)
+  const list = await request(basePath, accountA)
+  assert.equal(list.status, 200)
+  assert.deepEqual(listJobsResponseSchema.parse(await list.json()).jobs.map(({ id }) => id), [recipeJob])
+  await expectError(await request(`${basePath}/${mealJob}`, accountA), 'JOB_NOT_FOUND')
 })
 
 test('跨账号只返回各自任务，退出后的令牌无法调用三个接口', async () => {

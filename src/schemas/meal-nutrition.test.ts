@@ -1,0 +1,90 @@
+/**
+ * [INPUT]: 使用营养快照校验、编辑契约和营养合计函数。
+ * [OUTPUT]: 验证营养边界、标识唯一性、摄入克重和合计规则。
+ * [POS]: 在仓储测试前验证服务端营养契约。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { test } from 'node:test'
+import { computeMealNutritionTotals, mealEditResponsePayloadSchema, mealNutritionSnapshotSchema } from './meal-nutrition.js'
+
+const unknown = { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null }
+const zero = { energyKcal: 0, proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 }
+const ingredient = {
+  id: randomUUID(), name: '鸡蛋', category: null, emoji: null, estimatedRetainedGrams: 50,
+  estimatedEatenGrams: 25, eaten: true, isDeleted: false, nutrition: unknown, assumption: null,
+}
+const food = {
+  id: randomUUID(), name: '蒸鸡蛋', category: null, emoji: null, quantityText: '半份', estimatedGrams: 50,
+  estimatedEatenGrams: 25, eaten: true, isDeleted: false,
+  nutrition: { ...unknown, energyKcal: 35.111, proteinG: 3.12, carbsG: 0.24, fiberG: 0 }, assumption: null,
+  ingredients: [ingredient],
+}
+const snapshot = { name: '早餐', summary: '', foods: [food] }
+
+test('营养快照接受未知营养与零克重，食材角色默认为 main', () => {
+  const parsed = mealNutritionSnapshotSchema.parse({
+    ...snapshot, foods: [{ ...food, eaten: false, estimatedEatenGrams: 0,
+      ingredients: [{ ...ingredient, eaten: false, estimatedEatenGrams: 0 }] }],
+  })
+  assert.equal(parsed.foods[0].ingredients[0].role, 'main')
+  assert.deepEqual(parsed.foods[0].ingredients[0].nutrition, unknown)
+})
+
+test('营养快照拒绝空名称、无效克重、无效营养和未食用的非零克重', () => {
+  assert.equal(mealNutritionSnapshotSchema.safeParse({ ...snapshot, name: ' ' }).success, false)
+  for (const item of [
+    { ...food, name: ' ' },
+    { ...food, estimatedGrams: -1 },
+    { ...food, estimatedEatenGrams: Infinity },
+    { ...food, eaten: false, estimatedEatenGrams: null },
+    { ...food, eaten: false, estimatedEatenGrams: 1 },
+    { ...food, nutrition: { ...food.nutrition, proteinG: NaN } },
+    { ...food, nutrition: { ...food.nutrition, fatG: -0.1 } },
+    { ...food, nutrition: { ...food.nutrition, fiberG: 0.25 } },
+    { ...food, ingredients: [{ ...ingredient, estimatedRetainedGrams: Infinity }] },
+    { ...food, ingredients: [{ ...ingredient, eaten: false }] },
+    { ...food, ingredients: [{ ...ingredient, nutrition: { ...unknown, carbsG: 1, fiberG: 2 } }] },
+  ]) {
+    assert.equal(mealNutritionSnapshotSchema.safeParse({ ...snapshot, foods: [item] }).success, false)
+  }
+})
+
+test('食物和食材 UUID 在快照内全局唯一，大小写视为同一标识', () => {
+  for (const foods of [
+    [food, { ...food, id: food.id.toUpperCase(), ingredients: [] }],
+    [{ ...food, ingredients: [{ ...ingredient, id: food.id }] }],
+    [food, { ...food, id: randomUUID() }],
+  ]) {
+    const parsed = mealNutritionSnapshotSchema.safeParse({ ...snapshot, foods })
+    assert.equal(parsed.success, false)
+    assert.match(parsed.error.issues[0].message, /唯一/)
+  }
+})
+
+test('合计只统计未删除且已食用的食物，按营养项求和并保留两位小数', () => {
+  const totals = (foods: unknown[]) =>
+    computeMealNutritionTotals(mealNutritionSnapshotSchema.parse({ ...snapshot, foods }))
+
+  assert.deepEqual(totals([]), zero)
+  assert.deepEqual(totals([{ ...food, isDeleted: true }]), zero)
+  assert.deepEqual(totals([{ ...food, nutrition: unknown }]), unknown)
+  assert.deepEqual(totals([
+    { ...food, ingredients: [{ ...ingredient, nutrition: { ...unknown, energyKcal: 99 } }] },
+    { ...food, id: randomUUID(), ingredients: [], nutrition: { ...unknown, energyKcal: 0.019, fiberG: 1 } },
+    { ...food, id: randomUUID(), ingredients: [], isDeleted: true },
+    { ...food, id: randomUUID(), ingredients: [], eaten: false, estimatedEatenGrams: 0 },
+  ]), { energyKcal: 35.13, proteinG: 3.12, fatG: null, carbsG: 0.24, fiberG: 1 })
+})
+
+test('编辑响应校验变更标识、状态与展示文案', () => {
+  const change = {
+    foodId: food.id, ingredientId: null, before: '一份', after: '半份', displayText: '减为半份', status: 'modify',
+  }
+  const result = { changes: [change], unresolved: [], summary: '已减为半份' }
+  assert.deepEqual(mealEditResponsePayloadSchema.parse(result), result)
+  for (const overrides of [{ foodId: 'bad' }, { status: 'failed' }, { displayText: ' ' }]) {
+    assert.equal(mealEditResponsePayloadSchema.safeParse({ ...result, changes: [{ ...change, ...overrides }] }).success, false)
+  }
+})

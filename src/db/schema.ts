@@ -1,16 +1,20 @@
 /**
- * [INPUT]: 使用 Drizzle PostgreSQL 类型和业务枚举与内容契约。
- * [OUTPUT]: 定义认证、任务、食谱、食记、媒体、调用与同步幂等表。
- * [POS]: 迁移和仓储共用。按账号约束同步序号、幂等键和媒体复用。
+ * [INPUT]: 使用 Drizzle PostgreSQL 类型及食记、营养、任务等业务契约。
+ * [OUTPUT]: 定义认证、任务、食谱、食记、营养快照、修改历史、媒体、调用和同步幂等表。
+ * [POS]: 迁移和仓储共用。食记指向当前营养快照，修改历史关联修改前后的快照。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { sql } from 'drizzle-orm'
-import { type AnyPgColumn, bigint, check, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
-import { JOB_STATUSES, type JobStatus } from '../schemas/jobs.js'
-import { MEAL_RECOGNITION_INPUT_ROLES, MEAL_SOURCE_KINDS, type MealPlatingState, type MealRecognitionInputRole, type MealSourceKind, type NormalizedRect } from '../schemas/meal.js'
+import { type AnyPgColumn, bigint, boolean, check, doublePrecision, foreignKey, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { AI_JOB_TYPES, JOB_STATUSES, type JobStatus } from '../schemas/jobs.js'
+import { MEAL_RECOGNITION_INPUT_ROLES, MEAL_SOURCE_KINDS, type MealInitialInput, type MealPlatingState, type MealRecognitionInputRole, type MealSourceKind, type NormalizedRect } from '../schemas/meal.js'
+import {
+  MEAL_EDIT_STATUSES, MEAL_RECOGNITION_STATUSES,
+  type MealEditFollowUpContext, type MealEditResponsePayload, type MealNutritionSnapshot,
+} from '../schemas/meal-nutrition.js'
 import { MEDIA_ASSET_STATUSES, MEDIA_ENTITY_TYPES, MEDIA_MIME_TYPES, MEDIA_PURPOSES, type MediaAssetStatus, type MediaEntityType, type MediaMimeType, type MediaPurpose } from '../schemas/media.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
-import { SYNC_OPERATIONS, type SyncOperation } from '../schemas/sync.js'
+import { SYNC_ENTITY_TYPES, SYNC_OPERATIONS, type SyncEntityType, type SyncOperation } from '../schemas/sync.js'
 
 function enumValues(values: readonly string[]) {
   return sql.join(values.map((value) => sql.raw(`'${value}'`)), sql`, `)
@@ -81,12 +85,15 @@ export const sessionTakeovers = pgTable('session_takeovers', {
 export const aiJobs = pgTable('ai_jobs', {
   id: uuid('id').defaultRandom().primaryKey(),
   userId: uuid('user_id').notNull().references(() => users.id),
-  jobType: text('job_type').notNull(),
+  jobType: text('job_type').$type<typeof AI_JOB_TYPES[number]>().notNull(),
   status: text('status').$type<JobStatus>().notNull().default('queued'),
   clientRequestId: uuid('client_request_id').notNull(),
   retryOfJobId: uuid('retry_of_job_id').references((): AnyPgColumn => aiJobs.id, { onDelete: 'set null' }),
   inputPayload: jsonb('input_payload').notNull(),
   resultRecipeId: uuid('result_recipe_id').references((): AnyPgColumn => recipes.id, { onDelete: 'set null' }),
+  targetEntityType: text('target_entity_type').$type<SyncEntityType>(),
+  targetEntityId: uuid('target_entity_id'),
+  resultPayload: jsonb('result_payload'),
   errorCode: text('error_code'),
   errorMessage: text('error_message'),
   attemptCount: integer('attempt_count').notNull().default(0),
@@ -96,12 +103,15 @@ export const aiJobs = pgTable('ai_jobs', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
+  check('ai_jobs_job_type_check', sql`${table.jobType} IN (${enumValues(AI_JOB_TYPES)})`),
+  check('ai_jobs_target_entity_type_check', sql`${table.targetEntityType} IS NULL OR ${table.targetEntityType} IN (${enumValues(SYNC_ENTITY_TYPES)})`),
   check('ai_jobs_status_check', sql`${table.status} IN (${sql.join(JOB_STATUSES.map((status) => sql.raw(`'${status}'`)), sql`, `)})`),
   check('ai_jobs_attempt_count_check', sql`${table.attemptCount} >= 0`),
   check('ai_jobs_max_attempts_check', sql`${table.maxAttempts} >= 1`),
   uniqueIndex('ai_jobs_user_type_request_idx').on(table.userId, table.jobType, table.clientRequestId),
   index('ai_jobs_user_created_idx').on(table.userId, table.createdAt.desc()),
   index('ai_jobs_user_status_idx').on(table.userId, table.status),
+  index('ai_jobs_user_target_created_idx').on(table.userId, table.targetEntityType, table.targetEntityId, table.createdAt.desc()),
 ])
 
 export const recipes = pgTable('recipes', {
@@ -177,11 +187,20 @@ export const meals = pgTable('meals', {
   id: uuid('id').defaultRandom().primaryKey(),
   userId: uuid('user_id').notNull().references(() => users.id),
   mealDate: timestamp('meal_date', { withTimezone: true }).notNull(),
+  mealLocalDate: text('meal_local_date').notNull(),
+  mealTimezone: text('meal_timezone').notNull(),
+  photoTakenAt: timestamp('photo_taken_at', { withTimezone: true }),
   sourceKind: text('source_kind').$type<MealSourceKind>().notNull(),
   title: text('title'),
   recognitionInputRole: text('recognition_input_role').$type<MealRecognitionInputRole>(),
   platingJson: jsonb('plating_json').$type<MealPlatingState>(),
   pendingStickerBoundsJson: jsonb('pending_sticker_bounds_json').$type<NormalizedRect>(),
+  currentSnapshotId: uuid('current_snapshot_id')
+    .references((): AnyPgColumn => mealNutritionAnalyses.id, { onDelete: 'set null' }),
+  edible: boolean('edible'),
+  initialSummary: text('initial_summary'),
+  imageRecognitionStatus: text('image_recognition_status').$type<typeof MEAL_RECOGNITION_STATUSES[number]>(),
+  initialInputJson: jsonb('initial_input_json').$type<MealInitialInput>(),
   revision: integer('revision').notNull().default(1),
   syncSeq: bigint('sync_seq', { mode: 'number' }).notNull(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
@@ -192,8 +211,71 @@ export const meals = pgTable('meals', {
   check('meals_recognition_input_role_check', sql`${table.recognitionInputRole} IS NULL OR ${table.recognitionInputRole} IN (${enumValues(MEAL_RECOGNITION_INPUT_ROLES)})`),
   check('meals_revision_check', sql`${table.revision} >= 1`),
   check('meals_sync_seq_check', sql`${table.syncSeq} >= 1`),
+  check('meals_local_date_check', sql`${table.mealLocalDate} ~ '^\\d{4}-\\d{2}-\\d{2}$'`),
+  check('meals_timezone_check', sql`length(trim(${table.mealTimezone})) > 0`),
+  check('meals_image_recognition_status_check', sql`${table.imageRecognitionStatus} IS NULL OR ${table.imageRecognitionStatus} IN (${enumValues(MEAL_RECOGNITION_STATUSES)})`),
   uniqueIndex('meals_user_sync_seq_idx').on(table.userId, table.syncSeq),
   index('meals_user_meal_date_idx').on(table.userId, table.mealDate.desc()),
+  index('meals_user_local_date_idx').on(table.userId, table.mealLocalDate.desc()),
+])
+
+export const mealNutritionAnalyses = pgTable('meal_nutrition_analyses', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  mealId: uuid('meal_id').notNull().references(() => meals.id),
+  userId: uuid('user_id').notNull().references(() => users.id),
+  version: integer('version').notNull(),
+  previousSnapshotId: uuid('previous_snapshot_id'),
+  sourceJobId: uuid('source_job_id').references(() => aiJobs.id, { onDelete: 'set null' }),
+  formatVersion: integer('format_version').notNull().default(1),
+  snapshotJson: jsonb('snapshot_json').$type<MealNutritionSnapshot>().notNull(),
+  energyKcal: doublePrecision('energy_kcal'),
+  proteinG: doublePrecision('protein_g'),
+  fatG: doublePrecision('fat_g'),
+  carbsG: doublePrecision('carbs_g'),
+  fiberG: doublePrecision('fiber_g'),
+  provider: text('provider'),
+  modelName: text('model_name'),
+  promptVersion: text('prompt_version'),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  foreignKey({
+    name: 'meal_nutrition_analyses_previous_snapshot_id_fk',
+    columns: [table.previousSnapshotId], foreignColumns: [table.id],
+  }),
+  check('meal_nutrition_analyses_version_check', sql`${table.version} >= 1`),
+  check('meal_nutrition_analyses_format_version_check', sql`${table.formatVersion} >= 1`),
+  check('meal_nutrition_analyses_energy_kcal_check', sql`${table.energyKcal} IS NULL OR ${table.energyKcal} >= 0`),
+  check('meal_nutrition_analyses_protein_g_check', sql`${table.proteinG} IS NULL OR ${table.proteinG} >= 0`),
+  check('meal_nutrition_analyses_fat_g_check', sql`${table.fatG} IS NULL OR ${table.fatG} >= 0`),
+  check('meal_nutrition_analyses_carbs_g_check', sql`${table.carbsG} IS NULL OR ${table.carbsG} >= 0`),
+  check('meal_nutrition_analyses_fiber_g_check', sql`${table.fiberG} IS NULL OR ${table.fiberG} >= 0`),
+  uniqueIndex('meal_nutrition_analyses_meal_active_version_idx')
+    .on(table.mealId, table.version).where(sql`${table.deletedAt} IS NULL`),
+  index('meal_nutrition_analyses_meal_created_idx').on(table.mealId, table.createdAt),
+  index('meal_nutrition_analyses_user_created_idx').on(table.userId, table.createdAt.desc()),
+])
+
+export const mealEdits = pgTable('meal_edits', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  mealId: uuid('meal_id').notNull().references(() => meals.id),
+  userId: uuid('user_id').notNull().references(() => users.id),
+  sourceJobId: uuid('source_job_id').references(() => aiJobs.id, { onDelete: 'set null' }),
+  instructionText: text('instruction_text').notNull(),
+  followUpContextJson: jsonb('follow_up_context_json').$type<MealEditFollowUpContext>(),
+  status: text('status').$type<typeof MEAL_EDIT_STATUSES[number]>().notNull().default('running'),
+  baseSnapshotId: uuid('base_snapshot_id').notNull().references(() => mealNutritionAnalyses.id),
+  resultSnapshotId: uuid('result_snapshot_id').references(() => mealNutritionAnalyses.id),
+  responseJson: jsonb('response_json').$type<MealEditResponsePayload>(),
+  errorCode: text('error_code'),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  check('meal_edits_instruction_text_check', sql`length(trim(${table.instructionText})) > 0`),
+  check('meal_edits_status_check', sql`${table.status} IN (${enumValues(MEAL_EDIT_STATUSES)})`),
+  index('meal_edits_meal_created_idx').on(table.mealId, table.createdAt),
+  index('meal_edits_user_status_created_idx').on(table.userId, table.status, table.createdAt.desc()),
 ])
 
 const syncMutationEntityTypes = ['recipe', 'meal'] as const

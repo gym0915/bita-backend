@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 使用 Hono 应用、bita_test、会话令牌和 Worker 仓储。
- * [OUTPUT]: 验证跨实体同步、图片生命周期、共享引用和对象清理降级。
+ * [INPUT]: 使用 Hono 应用、bita_test、会话令牌和权威营养写入仓储。
+ * [OUTPUT]: 验证跨实体同步、营养权限和图片生命周期。
  * [POS]: 对照响应契约与数据库状态验证同步 HTTP 接口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,9 +15,11 @@ import { getStorageConfig } from '../config.js'
 import { createS3ObjectStorage, type ObjectStorage, type PresignedUpload } from '../lib/object-storage.js'
 import type { MealSyncPayload } from '../schemas/meal.js'
 import { createDatabase } from '../db/client.js'
-import { aiJobs, meals, mediaAssets, mediaReferences, recipes, refreshSessions, syncMutations, users } from '../db/schema.js'
+import { aiJobs, mealEdits, mealNutritionAnalyses, meals, mediaAssets, mediaReferences, recipes, refreshSessions, syncMutations, users } from '../db/schema.js'
 import { errors } from '../lib/errors.js'
 import { createAccessTokens } from '../lib/jwt.js'
+import { createMealRepository } from '../repositories/meal-repository.js'
+import { lockUserForSync } from '../repositories/sync-repository.js'
 import { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import { syncPullResponseSchema, syncPushResponseSchema, type syncMutationSchema } from '../schemas/sync.js'
 import { createMockRecipeGenerator } from '../services/mock-recipe-generator.js'
@@ -77,6 +79,8 @@ async function createAccount(t: TestContext): Promise<Account> {
       await tx.delete(syncMutations).where(eq(syncMutations.userId, id))
       await tx.delete(mediaReferences).where(eq(mediaReferences.userId, id))
       await tx.delete(mediaAssets).where(eq(mediaAssets.userId, id))
+      await tx.delete(mealEdits).where(eq(mealEdits.userId, id))
+      await tx.delete(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.userId, id))
       await tx.delete(meals).where(eq(meals.userId, id))
       await tx.delete(recipes).where(eq(recipes.userId, id))
       await tx.delete(aiJobs).where(eq(aiJobs.userId, id))
@@ -357,6 +361,27 @@ function mealDelete(entityId: string, baseRevision: number): Mutation {
   return { entityType: 'meal', entityId, operation: 'delete', baseRevision, clientMutationId: randomUUID() }
 }
 
+test('推送拒绝食记的服务端权威字段，整批零写入', async (t) => {
+  const account = await createAccount(t)
+  const body: MealSyncPayload = { mealDate: '2026-12-09T01:00:00Z', sourceKind: 'image', images: [] }
+  const first = meal(body)
+  const forbidden = {
+    nutritionAnalyses: [], currentSnapshotId: randomUUID(), edits: [], edible: true,
+    initialSummary: '客户端总结', imageRecognitionStatus: 'succeeded', energyKcal: 42,
+  }
+  for (const [field, value] of Object.entries(forbidden)) {
+    const response = await post(account, JSON.stringify({
+      mutations: [upsert(), { ...first, payload: { ...body, [field]: value } }],
+    }))
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).code, 'VALIDATION_ERROR')
+  }
+  assert.deepEqual(await pull(account), { changes: [], nextCursor: 0, hasMore: false })
+  const { user, mutations } = await syncState(account.id)
+  assert.equal(user.lastSyncSeq, 0)
+  assert.deepEqual(mutations, [])
+})
+
 function useSyncStorage(t: TestContext) {
   const original = app
   const storage = createS3ObjectStorage(getStorageConfig())
@@ -394,7 +419,7 @@ async function mediaState(assetId: string) {
   return row
 }
 
-test('食记创建、换图、冲突和墓碑保护共享图与其他账号的同内容图', async (t) => {
+test('食记换图和改摆盘保留营养历史，冲突与墓碑保护跨账号数据', async (t) => {
   const a = await createAccount(t)
   const b = await createAccount(t)
   const { storage, injected } = useSyncStorage(t)
@@ -409,7 +434,8 @@ test('食记创建、换图、冲突和墓碑保护共享图与其他账号的�
   const edible = await uploadImage(t, a, storage)
   const replacement = await uploadImage(t, a, storage)
   const body: MealSyncPayload = {
-    mealDate: new Date().toISOString(), sourceKind: 'image', recognitionInputRole: 'foreground',
+    mealDate: '2026-12-09T01:00:00.000Z', mealLocalDate: '2026-12-08', mealTimezone: 'America/Los_Angeles',
+    photoTakenAt: '2026-12-09T00:55:00.000Z', sourceKind: 'image', recognitionInputRole: 'foreground',
     images: [{ role: 'foreground', assetId: shared.assetId }, { role: 'edible', assetId: edible.assetId },
       { role: 'display', assetId: display.assetId }],
     plating: { disabled: false, vesselId: 'round', foregroundRole: 'foreground', foregroundAssetId: shared.assetId,
@@ -425,34 +451,68 @@ test('食记创建、换图、冲突和墓碑保护共享图与其他账号的�
   const invalidBatch = await post(a, JSON.stringify({ mutations: [upsert(), invalid] }))
   await expectError(invalidBatch, 'VALIDATION_ERROR', '前景资产必须绑定到食记图片')
 
+  const nutrition = { energyKcal: 42, proteinG: 2, fatG: 1, carbsG: 5, fiberG: 2 }
+  const snapshot = { name: '番茄晚餐', summary: '一份番茄', foods: [{
+    id: randomUUID(), name: '番茄', category: null, emoji: null, quantityText: null,
+    estimatedGrams: 150, estimatedEatenGrams: 150, eaten: true, isDeleted: false,
+    nutrition, assumption: null, ingredients: [],
+  }] }
+  const { snapshot: analysis } = await db.transaction(async (tx) => {
+    await lockUserForSync(tx, a.id)
+    return createMealRepository(db).saveInitialNutritionSnapshotInTransaction(tx, {
+      userId: a.id, mealId: first.entityId, snapshot,
+    })
+  })
+  const response = { changes: [], unresolved: [], summary: '保留原份量' }
+  const [editHistory] = await db.insert(mealEdits).values({
+    userId: a.id, mealId: first.entityId, baseSnapshotId: analysis.id,
+    instructionText: '保留原份量', status: 'unchanged', responseJson: response,
+  }).returning()
+
   const editBody: MealSyncPayload = {
     ...body, images: body.images.map(image => image.role === 'foreground' ? image : { ...image, assetId: replacement.assetId }),
     plating: { ...body.plating!, placement: { foodScale: 1.2, offsetX: 0.1, offsetY: -0.3, plateAngle: 8 } },
   }
-  const edit = meal(editBody, first.entityId, 1)
-  assert.deepEqual(await push(a, edit), [applied(edit, 2, 3)])
+  const edit = meal(editBody, first.entityId, 2)
+  assert.deepEqual(await push(a, edit), [applied(edit, 3, 4)])
   for (const old of [display, edible]) {
     assert.equal((await mediaState(old.assetId)).status, 'deleted')
     assert.ok((await mediaState(old.assetId)).storageDeletedAt)
     assert.equal(await storage.headObject(old.objectKey), null)
   }
-  const { changes: [latest] } = await pull(a, '?cursor=2')
+  const { changes: [latest] } = await pull(a, '?cursor=3')
   assert.equal(latest.entityType, 'meal')
   const { entityType, entityId, ...record } = latest
   assert.deepEqual(record.data, {
-    ...editBody, title: null, images: [
+    ...editBody, title: snapshot.name, edible: true, initialSummary: snapshot.summary,
+    imageRecognitionStatus: 'succeeded', currentSnapshotId: analysis.id,
+    nutritionAnalyses: [{
+      id: analysis.id, version: 1, previousSnapshotId: null, formatVersion: 1,
+      snapshot, totals: nutrition, provider: null, modelName: null, promptVersion: null,
+      createdAt: analysis.createdAt.toISOString(),
+    }],
+    edits: [{
+      id: editHistory.id, instructionText: editHistory.instructionText, status: 'unchanged',
+      baseSnapshotId: analysis.id, resultSnapshotId: null, response,
+      createdAt: editHistory.createdAt.toISOString(), updatedAt: editHistory.updatedAt.toISOString(),
+    }],
+    images: [
       { role: 'display', assetId: replacement.assetId, ...replacement.metadata },
       { role: 'edible', assetId: replacement.assetId, ...replacement.metadata },
       { role: 'foreground', assetId: shared.assetId, ...shared.metadata },
     ],
   })
-  const stale = meal(body, entityId, 1)
+  assert.deepEqual(await db.select().from(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.mealId, first.entityId)), [analysis])
+  assert.deepEqual(await db.select().from(mealEdits).where(eq(mealEdits.mealId, first.entityId)), [editHistory])
+  const stale = meal(body, entityId, 2)
   assert.deepEqual(await push(a, stale), [{ ...identity(stale), status: 'conflict', serverRecord: record }])
+  assert.deepEqual(await push(b, stale), [{ ...identity(stale), status: 'rejected', reason: 'entity_ownership_conflict' }])
+  assert.deepEqual(await pull(b), { changes: [], nextCursor: 0, hasMore: false })
 
-  const removeFirst = mealDelete(entityId, 2)
+  const removeFirst = mealDelete(entityId, 3)
   const repeat = mealDelete(entityId, 0)
   assert.deepEqual(await push(a, removeFirst, removeFirst, repeat), [
-    applied(removeFirst, 3, 4), applied(removeFirst, 3, 4), applied(repeat, 3, 4),
+    applied(removeFirst, 4, 5), applied(removeFirst, 4, 5), applied(repeat, 4, 5),
   ])
   assert.equal(deletion.mock.callCount(), 3)
   assert.equal(await storage.headObject(replacement.objectKey), null)
@@ -461,19 +521,19 @@ test('食记创建、换图、冲突和墓碑保护共享图与其他账号的�
   assert.ok(await storage.headObject(foreign.objectKey))
   const refs = await db.select().from(mediaReferences).where(eq(mediaReferences.userId, a.id))
   assert.deepEqual(refs.map(ref => [ref.entityId, ref.mediaAssetId]), [[second.entityId, shared.assetId]])
-  const { changes: [tombstone] } = await pull(a, '?cursor=3')
+  const { changes: [tombstone] } = await pull(a, '?cursor=4')
   const { entityType: tombType, entityId: tombId, ...deleted } = tombstone
   assert.deepEqual([tombType, tombId], [entityType, entityId])
   assert.equal(deleted.data, null)
   assert.ok(deleted.deletedAt)
-  const revive = meal(body, entityId, 3)
+  const revive = meal(body, entityId, 4)
   assert.deepEqual(await push(a, revive), [{ ...identity(revive), status: 'conflict', serverRecord: deleted }])
 
   await db.update(refreshSessions).set({ revokedAt: new Date(), revokedReason: 'takeover' }).where(eq(refreshSessions.id, a.sessionId))
-  const snapshot = await syncState(a.id)
+  const revokedState = await syncState(a.id)
   await expectError(await post(a, JSON.stringify({ mutations: [mealDelete(second.entityId, 1)] })), 'SESSION_REVOKED')
   await expectError(await get(a), 'SESSION_REVOKED')
-  assert.deepEqual(await syncState(a.id), snapshot)
+  assert.deepEqual(await syncState(a.id), revokedState)
   assert.deepEqual(await db.select().from(mediaReferences).where(eq(mediaReferences.userId, a.id)), refs)
   assert.equal(deletion.mock.callCount(), 3)
 })

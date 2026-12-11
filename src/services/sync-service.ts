@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用多实体同步仓储、响应契约及可选媒体清理回调。
- * [OUTPUT]: 顺序应用推送变更，并返回分页拉取结果。
- * [POS]: 冲突快照与拉取共用时间格式和墓碑脱敏规则。
+ * [OUTPUT]: 顺序应用推送变更，序列化分页结果中的食记营养与编辑历史。
+ * [POS]: 冲突快照与拉取共用完整食记结构和墓碑脱敏规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { z } from 'zod'
@@ -27,12 +27,28 @@ function serializeRecipe(record: Omit<Extract<SyncRow, { entityType: 'recipe' }>
 }
 
 function serializeMeal(record: Omit<Extract<SyncRow, { entityType: 'meal' }>, 'entityType'>): z.infer<typeof syncMealServerRecordSchema> {
-  const { revision, syncSeq, updatedAt, deletedAt, mealDate, sourceKind, title, recognitionInputRole, images } = record
+  const {
+    revision, syncSeq, updatedAt, deletedAt, mealDate, mealLocalDate, mealTimezone, photoTakenAt,
+    sourceKind, title, recognitionInputRole, images, edible, initialSummary, imageRecognitionStatus, currentSnapshotId,
+  } = record
   return {
     revision, syncSeq, updatedAt: updatedAt.toISOString(), deletedAt: deletedAt?.toISOString() ?? null,
     data: deletedAt ? null : {
-      mealDate: mealDate.toISOString(), sourceKind, title, recognitionInputRole, images,
+      mealDate: mealDate.toISOString(), mealLocalDate, mealTimezone, photoTakenAt: photoTakenAt?.toISOString() ?? null,
+      sourceKind, title, recognitionInputRole, images,
       plating: record.platingJson, pendingStickerBounds: record.pendingStickerBoundsJson,
+      edible, initialSummary, imageRecognitionStatus, currentSnapshotId,
+      nutritionAnalyses: record.nutritionAnalyses.map(({
+        id, version, previousSnapshotId, formatVersion, snapshotJson, provider, modelName, promptVersion, createdAt,
+        energyKcal, proteinG, fatG, carbsG, fiberG,
+      }) => ({
+        id, version, previousSnapshotId, formatVersion, snapshot: snapshotJson, provider, modelName, promptVersion,
+        totals: { energyKcal, proteinG, fatG, carbsG, fiberG }, createdAt: createdAt.toISOString(),
+      })),
+      edits: record.edits.map(({ id, instructionText, status, baseSnapshotId, resultSnapshotId, responseJson, createdAt, updatedAt }) => ({
+        id, instructionText, status, baseSnapshotId, resultSnapshotId, response: responseJson,
+        createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(),
+      })),
     },
   }
 }
