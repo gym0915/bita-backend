@@ -1,0 +1,260 @@
+/**
+ * [INPUT]: 使用任务仓储、对象读图、版本化指令、模型生成器及结果校验器。
+ * [OUTPUT]: 消费视觉、营养和对话修改任务，逐次记账并提交结果。
+ * [POS]: 模型调用前读取编辑基准，校验后由仓储在账号锁内提交终态。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import type { ObjectStorage } from '../lib/object-storage.js'
+import {
+  MEAL_EDIT_PROMPT_VERSION, MEAL_IMAGE_PROMPT_VERSION, PLATING_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION,
+  renderMealEditPrompt, renderPlatingPrompt, renderRecipeNutritionPrompt, type loadAiPrompts,
+} from '../prompts/ai-prompts.js'
+import type { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
+import {
+  mealEditInputSchema, mealImageAnalysisInputSchema, platingRecognitionInputSchema, recipeNutritionInputSchema,
+  type MealAiJobType, type MealJobInput,
+} from '../schemas/jobs.js'
+import { mealNutritionSnapshotSchema, type MealNutritionSnapshot } from '../schemas/meal-nutrition.js'
+import { validateMealEditOutput } from './meal-edit-validator.js'
+import { AiGenerationError, type AiInvocationMetrics, type AiModelRouter } from './ai-model-router.js'
+import { invokeDeepSeekResponses, type ResponsesInput, type ResponsesTextFormat } from './deepseek-responses-client.js'
+import { parseMealImageAnalysis, parsePlatingRecognition, parseRecipeNutrition, PLATING_JSON_SCHEMA } from './meal-ai-parsers.js'
+import type { RecipeGenerationErrorCode } from './recipe-generator.js'
+import { logWorkerEvent } from './recipe-job-worker.js'
+
+type Repository = ReturnType<typeof createWorkerJobRepository>
+type Asset = NonNullable<Awaited<ReturnType<Repository['findReadyImage']>>>
+type Claimed = NonNullable<Awaited<ReturnType<Repository['claimAiJob']>>>
+type EditJob = Extract<MealJobInput, { jobType: 'meal_edit' }>
+type ModelJob = Exclude<MealJobInput, EditJob> | (EditJob & { snapshot: MealNutritionSnapshot })
+
+type ModelRequest = {
+  jobId: string
+  userId: string
+  promptVersion: string
+  instructions: string
+  input: ResponsesInput
+  textFormat?: ResponsesTextFormat
+} & ModelJob
+
+export type MealAiGenerator = (request: ModelRequest) => Promise<{ content: unknown; invocation: AiInvocationMetrics }>
+
+export function createResponsesAiGenerator(routeModel: AiModelRouter, fetchImpl = fetch): MealAiGenerator {
+  return (request) => {
+    const { jobType, jobId, userId } = request
+    const route = routeModel({ jobType, jobId, userId, now: new Date() })
+    return invokeDeepSeekResponses({ ...request, route, idleTimeoutMs: route.idleTimeoutMs,
+      totalTimeoutMs: route.totalTimeoutMs, fetchImpl })
+  }
+}
+
+function readInput(jobType: MealAiJobType, job: Claimed): MealJobInput | null {
+  if (jobType === 'plating_recognition') {
+    const parsed = platingRecognitionInputSchema.safeParse(job.inputPayload)
+    return parsed.success && parsed.data.targetId === job.targetEntityId && parsed.data.targetType === job.targetEntityType
+      ? { jobType, payload: parsed.data } : null
+  }
+
+  if (jobType === 'meal_edit') {
+    const parsed = mealEditInputSchema.safeParse(job.inputPayload)
+    return parsed.success && job.targetEntityType === 'meal' && job.targetEntityId === parsed.data.mealId
+      ? { jobType, payload: parsed.data } : null
+  }
+
+  const schema = jobType === 'meal_image_analysis' ? mealImageAnalysisInputSchema : recipeNutritionInputSchema
+  const parsed = schema.safeParse(job.inputPayload)
+  if (!parsed.success || job.targetEntityType !== 'meal' || job.targetEntityId !== parsed.data.mealId) return null
+  if (jobType === 'meal_image_analysis' && 'imageAssetId' in parsed.data) return { jobType, payload: parsed.data }
+  if (jobType === 'recipe_nutrition' && 'mealSnapshot' in parsed.data) return { jobType, payload: parsed.data }
+  return null
+}
+
+const messages = {
+  AI_AUTH_FAILED: '分析服务暂不可用，请稍后再试',
+  AI_BAD_REQUEST: '分析请求无效，请检查原内容后重试',
+  AI_RATE_LIMITED: '分析服务请求较多，请稍后重试',
+  AI_UPSTREAM_ERROR: '分析服务繁忙，请稍后重试',
+  AI_NETWORK_ERROR: '分析服务连接失败，请稍后重试',
+  AI_TIMEOUT: '分析超时，请稍后重试',
+  AI_OUTPUT_INVALID: '分析结果异常，请稍后重试',
+  JOB_INPUT_INVALID: '分析任务输入无效，请重新提交',
+  MEDIA_OBJECT_MISSING: '分析图片不可用，请重新选择图片',
+  MEDIA_READ_FAILED: '分析图片读取失败，请稍后重试',
+  WORKER_DB_ERROR: '分析结果保存失败，请稍后重试',
+} satisfies Record<RecipeGenerationErrorCode | 'MEDIA_OBJECT_MISSING' | 'MEDIA_READ_FAILED' | 'WORKER_DB_ERROR', string>
+
+function queueFailure(code: keyof typeof messages) {
+  const error = new Error(code)
+  delete error.stack
+  return error
+}
+
+type Prompts = Awaited<ReturnType<typeof loadAiPrompts>>
+function buildRequest(job: ModelJob, prompts: Prompts, image: ResponsesInput): Pick<ModelRequest,
+  'promptVersion' | 'instructions' | 'input' | 'textFormat'> {
+  if (job.jobType === 'meal_edit') {
+    return {
+      promptVersion: MEAL_EDIT_PROMPT_VERSION,
+      instructions: renderMealEditPrompt(prompts.mealEdit, { ...job.payload, snapshot: job.snapshot }),
+      input: '请按要求返回 JSON。',
+    }
+  }
+  if (job.jobType === 'recipe_nutrition') {
+    return {
+      promptVersion: RECIPE_NUTRITION_PROMPT_VERSION,
+      instructions: renderRecipeNutritionPrompt(prompts.recipeNutrition, job.payload.mealSnapshot),
+      input: '请分析食记快照并返回 JSON。',
+    }
+  }
+  if (job.jobType === 'plating_recognition') {
+    return {
+      input: image, promptVersion: PLATING_PROMPT_VERSION,
+      instructions: renderPlatingPrompt(prompts.plating, job.payload.language),
+      textFormat: { type: 'json_schema', name: 'plating_recognition', strict: true, schema: PLATING_JSON_SCHEMA },
+    }
+  }
+  return { promptVersion: MEAL_IMAGE_PROMPT_VERSION, instructions: prompts.mealImage, input: image }
+}
+
+function parseOutput(job: ModelJob, content: unknown, metrics: AiInvocationMetrics, asset: Asset | undefined,
+  editId: string | undefined):
+  Parameters<Repository['completeMealJob']>[1] {
+  if (job.jobType === 'plating_recognition') {
+    const { targetType, targetId, imageAssetId, foregroundRole, language } = job.payload
+    if (!asset) throw new Error('摆盘图片不存在')
+    return {
+      jobType: job.jobType, foregroundRole,
+      value: { targetType, targetId, imageAssetId, recognition: parsePlatingRecognition(content, asset, language) },
+    }
+  }
+  const { mealId } = job.payload
+  const invocation = { mealId, provider: metrics.provider, modelName: metrics.model, promptVersion: metrics.promptVersion }
+  if (job.jobType === 'meal_edit') {
+    if (!editId) throw new Error('食记编辑记录不存在')
+    return {
+      jobType: job.jobType,
+      value: { ...invocation, editId, baseSnapshotId: job.payload.baseSnapshotId, ...validateMealEditOutput(content, job.snapshot) },
+    }
+  }
+  if (job.jobType === 'meal_image_analysis') {
+    return { jobType: job.jobType, value: { ...invocation, ...parseMealImageAnalysis(content) } }
+  }
+  const snapshot = parseRecipeNutrition(content, job.payload.mealSnapshot)
+  return { jobType: job.jobType, value: { ...invocation, name: snapshot.name, summary: snapshot.summary, snapshot } }
+}
+
+export function createAiJobWorker(repository: Repository, generate: MealAiGenerator, prompts: Prompts,
+  storage?: Pick<ObjectStorage, 'getObject'>) {
+  return {
+    async processJob(jobId: string, jobType: MealAiJobType, attemptNumber: number) {
+      const start = performance.now()
+      const duration = () => Math.round(performance.now() - start)
+      const storageFailure = () => { throw queueFailure('WORKER_DB_ERROR') }
+      const claim = await repository.claimAiJob(jobId, jobType, attemptNumber).catch(storageFailure)
+      if (!claim) return
+      const { userId, maxAttempts } = claim
+      const attempt = { jobId, jobType, userId, attemptNumber }
+      const attemptLog = { jobId, attemptCount: attemptNumber, maxAttempts }
+      logWorkerEvent({ event: 'job_processing', ...attemptLog, status: 'processing' })
+
+      const invocationLog = (metrics?: AiInvocationMetrics) => ({
+        model: metrics?.model, totalTokens: metrics?.totalTokens, durationMs: duration(),
+      })
+
+      async function recordInvocation(
+        metrics: AiInvocationMetrics, status: 'succeeded' | 'failed', errorCode: string | null,
+      ) {
+        try {
+          await repository.recordInvocation({ ...metrics, ...attempt, status, errorCode })
+        } catch {
+          logWorkerEvent({
+            event: 'job_invocation_write_failed', ...attemptLog, ...invocationLog(metrics),
+            errorCode: 'WORKER_INVOCATION_WRITE_FAILED',
+          }, 'warn')
+        }
+      }
+
+      async function finishFailure(code: keyof typeof messages, retryable: boolean, metrics?: AiInvocationMetrics) {
+        const terminal = !retryable || attemptNumber >= maxAttempts
+        if (terminal) {
+          await repository.markMealJobFailed(attempt, { errorCode: code, errorMessage: messages[code] }).catch(storageFailure)
+        }
+        logWorkerEvent({
+          event: terminal ? 'job_failed' : 'job_retry', ...attemptLog, ...invocationLog(metrics),
+          status: terminal ? 'failed' : 'processing', errorCode: code,
+        })
+        if (!terminal) throw queueFailure(code)
+      }
+
+      const job = readInput(jobType, claim)
+      if (!job) return finishFailure('JOB_INPUT_INVALID', false)
+
+      let image: ResponsesInput = []
+      let asset: Asset | undefined
+      if (job.jobType === 'plating_recognition' || job.jobType === 'meal_image_analysis') {
+        asset = await repository.findReadyImage(userId, job.payload.imageAssetId).catch(storageFailure)
+        if (!asset) return finishFailure('MEDIA_OBJECT_MISSING', false)
+
+        if (storage) {
+          let object: Awaited<ReturnType<ObjectStorage['getObject']>>
+          try {
+            object = await storage.getObject(asset.objectKey)
+          } catch {
+            return finishFailure('MEDIA_READ_FAILED', true)
+          }
+          if (!object || !object.bytes.length) return finishFailure('MEDIA_OBJECT_MISSING', false)
+          image = [{
+            role: 'user',
+            content: [{ type: 'input_image', image_url: `data:${asset.mimeType};base64,${Buffer.from(object.bytes).toString('base64')}` }],
+          }]
+        }
+      }
+
+      let modelJob: ModelJob
+      let editId: string | undefined
+      if (job.jobType === 'meal_edit') {
+        const { mealId, baseSnapshotId } = job.payload
+        const context = await repository.findMealEditContext({ userId, jobId, mealId, baseSnapshotId }).catch(storageFailure)
+        const snapshot = mealNutritionSnapshotSchema.safeParse(context?.snapshot)
+        if (!context || !snapshot.success) return finishFailure('JOB_INPUT_INVALID', false)
+        editId = context.edit.id
+        modelJob = {
+          ...job, snapshot: snapshot.data,
+          payload: { ...job.payload, message: context.edit.instructionText, followUp: context.edit.followUpContextJson },
+        }
+      } else {
+        modelJob = job
+      }
+
+      let invocation: AiInvocationMetrics | undefined
+      let output: Parameters<Repository['completeMealJob']>[1]
+      try {
+        const response = await generate({ ...modelJob, jobId, userId, ...buildRequest(modelJob, prompts, image) })
+        invocation = response.invocation
+        output = parseOutput(modelJob, response.content, invocation, asset, editId)
+      } catch (error) {
+        const failure = error instanceof AiGenerationError ? error
+          : invocation ? AiGenerationError.fromCode('AI_OUTPUT_INVALID', invocation) : null
+        if (!failure) return finishFailure('AI_UPSTREAM_ERROR', true)
+        await recordInvocation(failure.invocation, 'failed', failure.code)
+        return finishFailure(failure.code, failure.retryable, failure.invocation)
+      }
+
+      await recordInvocation(invocation, 'succeeded', null)
+      try {
+        const conflict = await repository.completeMealJob(attempt, output)
+        if (conflict) {
+          logWorkerEvent({
+            event: 'job_failed', ...attemptLog, ...invocationLog(invocation), status: 'failed', errorCode: conflict,
+          })
+          return
+        }
+      } catch {
+        return finishFailure('WORKER_DB_ERROR', true, invocation)
+      }
+      logWorkerEvent({
+        event: 'job_succeeded', ...attemptLog, ...invocationLog(invocation), status: 'succeeded',
+      })
+    },
+  }
+}

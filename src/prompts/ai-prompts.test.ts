@@ -1,0 +1,90 @@
+/**
+ * [INPUT]: 使用仓库提示词、临时模板、冻结食谱和营养快照。
+ * [OUTPUT]: 验证加载失败、必需占位符、输入转义与快照字段映射。
+ * [POS]: 覆盖 Worker 启动和模型请求的提示词契约。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { test } from 'node:test'
+import {
+  loadAiPrompts, renderMealEditPrompt, renderPlatingPrompt, renderRecipeNutritionPrompt,
+  MEAL_EDIT_PROMPT_VERSION, MEAL_IMAGE_PROMPT_VERSION, PLATING_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION,
+} from './ai-prompts.js'
+
+test('加载提示词并原样渲染语言和冻结输入', async () => {
+  const { mealImage, plating, recipeNutrition } = await loadAiPrompts()
+  assert.ok(mealImage.trim())
+  assert.ok(plating.includes('{{language}}'))
+  assert.ok(!renderPlatingPrompt(plating, 'en-US').includes('{{language}}'))
+  assert.equal(renderPlatingPrompt('{{language}}/{{language}}'), 'zh-CN/zh-CN')
+  assert.ok(recipeNutrition.includes('{{meal_snapshot}}'))
+  const food = { sourceKind: 'recipe' as const, name: '$& $1', ingredients: [], steps: [] }
+  const input = { foods: [food] } satisfies Parameters<typeof renderRecipeNutritionPrompt>[1]
+  const reordered = { foods: [{ steps: [], ingredients: [], name: food.name, sourceKind: food.sourceKind }] } satisfies typeof input
+  const rendered = renderRecipeNutritionPrompt('{{meal_snapshot}}', input)
+  assert.deepEqual(JSON.parse(rendered), input)
+  assert.equal(renderRecipeNutritionPrompt('{{meal_snapshot}}', reordered), rendered)
+})
+
+test('提示词缺失、为空或缺少占位符时拒绝启动加载', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'bita-prompts-'))
+  const url = pathToFileURL(dir + '/')
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await assert.rejects(loadAiPrompts(url), { code: 'ENOENT' })
+  await writeFile(join(dir, MEAL_EDIT_PROMPT_VERSION + '.md'), '{{snapshot}} {{message}} {{follow_up}}')
+  await writeFile(join(dir, MEAL_IMAGE_PROMPT_VERSION + '.md'), ' ')
+  await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), '{{language}}')
+  await writeFile(join(dir, RECIPE_NUTRITION_PROMPT_VERSION + '.md'), '{{meal_snapshot}}')
+  await assert.rejects(loadAiPrompts(url), new RegExp(MEAL_IMAGE_PROMPT_VERSION))
+  await writeFile(join(dir, MEAL_IMAGE_PROMPT_VERSION + '.md'), '识别食物')
+  await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), '定位物体')
+  await assert.rejects(loadAiPrompts(url), new RegExp(PLATING_PROMPT_VERSION))
+  await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), '{{language}}')
+  await writeFile(join(dir, RECIPE_NUTRITION_PROMPT_VERSION + '.md'), '营养估算')
+  await assert.rejects(loadAiPrompts(url), new RegExp(RECIPE_NUTRITION_PROMPT_VERSION))
+  await writeFile(join(dir, RECIPE_NUTRITION_PROMPT_VERSION + '.md'), '{{meal_snapshot}}')
+  const editTemplate = '{{snapshot}} {{message}} {{follow_up}}'
+  for (const placeholder of editTemplate.split(' ')) {
+    await writeFile(join(dir, MEAL_EDIT_PROMPT_VERSION + '.md'), editTemplate.replace(placeholder, ''))
+    await assert.rejects(loadAiPrompts(url), new RegExp(MEAL_EDIT_PROMPT_VERSION))
+  }
+})
+
+test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的占位符', async () => {
+  const { mealEdit } = await loadAiPrompts()
+  const message = '少吃一半 "$& $1"\n{{follow_up}}'
+  const followUp = { previousMessage: '上轮 {{snapshot}}', question: '还有吗？' }
+  const nutrition = { energyKcal: 100, proteinG: 9, fatG: 1, carbsG: 12, fiberG: null }
+  const item = {
+    id: 'ab000000-0000-4000-8000-000000000001', name: '{{message}}', category: null, emoji: null,
+    estimatedEatenGrams: 50, eaten: true, isDeleted: false, nutrition, assumption: null,
+  }
+  const snapshot = {
+    name: '午餐', summary: '', foods: [{
+      ...item, quantityText: '半碗', estimatedGrams: 100, ingredients: [{
+        ...item, id: 'ab000000-0000-4000-8000-000000000002', estimatedRetainedGrams: 100, role: 'main' as const,
+      }],
+    }],
+  }
+  const rendered = renderMealEditPrompt('{{snapshot}}\n{{message}}\n{{follow_up}}', { snapshot, message, followUp })
+  const [json, messageJson, followUpJson] = rendered.split('\n')
+  const common = {
+    id: item.id, name: item.name, category: null, emoji: null, estimated_eaten_grams: 50, eaten: true,
+    is_deleted: false, nutrition: { energy_kcal: 100, protein_g: 9, fat_g: 1, carbs_g: 12, fiber_g: null }, assumption: null,
+  }
+  assert.deepEqual(JSON.parse(json), {
+    name: snapshot.name, summary: '', foods: [{
+      ...common, quantity_text: '半碗', estimated_grams: 100, ingredients: [{
+        ...common, id: snapshot.foods[0].ingredients[0].id, estimated_retained_grams: 100, role: 'main',
+      }],
+    }],
+  })
+  assert.equal(JSON.parse(messageJson), message)
+  assert.deepEqual(JSON.parse(followUpJson), followUp)
+  assert.equal(renderMealEditPrompt('{{follow_up}}', { snapshot, message }), 'null')
+  assert.match(renderMealEditPrompt(mealEdit, { snapshot, message }), /当前食记：\{/)
+})

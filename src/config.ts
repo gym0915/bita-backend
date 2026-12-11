@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置。
- * [OUTPUT]: 提供数据库、认证、对象存储和 Worker 配置，以及媒体默认限制。
- * [POS]: API 组合认证、任务和存储配置。建号只加载数据库与认证配置。
+ * [OUTPUT]: 提供认证、任务分桶、Worker 模型和对象存储配置。
+ * [POS]: API 加载认证、任务和存储配置。视觉 Worker 按生成模式加载对象存储。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { config as loadEnv } from 'dotenv'
@@ -42,6 +42,9 @@ const authConfig = z.object({
 })
 
 const jobConfig = z.object({
+  USER_MAX_ACTIVE_RECIPE_JOBS: integer(1, 20).optional(),
+  USER_MAX_ACTIVE_MEAL_JOBS: integer(1, 50).prefault('10'),
+  MEAL_JOB_MAX_ATTEMPTS: integer(1, 5).prefault('2'),
   USER_MAX_ACTIVE_JOBS: integer(1, 20).prefault('5'),
   RECIPE_JOB_MAX_ATTEMPTS: integer(1, 5).prefault('2'),
 })
@@ -123,7 +126,9 @@ export function getConfig(settings = env()) {
     ...devUser,
     host,
     port: Number(rawPort),
-    userMaxActiveJobs: jobs.data.USER_MAX_ACTIVE_JOBS,
+    userMaxActiveJobs: jobs.data.USER_MAX_ACTIVE_RECIPE_JOBS ?? jobs.data.USER_MAX_ACTIVE_JOBS,
+    userMaxActiveMealJobs: jobs.data.USER_MAX_ACTIVE_MEAL_JOBS,
+    mealJobMaxAttempts: jobs.data.MEAL_JOB_MAX_ATTEMPTS,
     recipeJobMaxAttempts: jobs.data.RECIPE_JOB_MAX_ATTEMPTS,
     storage: getStorageConfig(settings),
   }
@@ -132,6 +137,7 @@ export function getConfig(settings = env()) {
 const workerConfig = z.object({
   NODE_ENV: nodeEnvironment,
   WORKER_CONCURRENCY: integer(1, 10).prefault('3'),
+  AI_GENERATOR_MODE: z.enum(['llm', 'mock']).optional(),
   RECIPE_GENERATOR_MODE: z.enum(['llm', 'mock']).default('llm'),
 })
 
@@ -164,17 +170,19 @@ function parseWorkerEnv<T>(schema: z.ZodType<T>, settings: ReturnType<typeof env
   return result.data
 }
 
-export function getWorkerConfig(settings = env()) {
+export function getWorkerConfig(settings = env(), { enableMealJobs = false } = {}) {
   const databaseUrl = getDatabaseUrl(settings)
-  const worker = parseWorkerEnv(workerConfig, settings)
+  const worker = parseWorkerEnv(workerConfig, settings.AI_GENERATOR_MODE === undefined
+    ? settings : { ...settings, RECIPE_GENERATOR_MODE: undefined })
   const common = { databaseUrl, workerConcurrency: worker.WORKER_CONCURRENCY }
-  const mode = worker.RECIPE_GENERATOR_MODE
+  const mode = worker.AI_GENERATOR_MODE ?? worker.RECIPE_GENERATOR_MODE
 
   if (mode === 'mock') {
-    if (worker.NODE_ENV === 'production') throw new Error('Worker 配置无效：RECIPE_GENERATOR_MODE')
+    if (worker.NODE_ENV === 'production') throw new Error('Worker 配置无效：AI_GENERATOR_MODE / RECIPE_GENERATOR_MODE')
     const mock = parseWorkerEnv(mockConfig, settings)
     return {
       ...common, mode,
+      ...(enableMealJobs && settings.S3_BUCKET !== undefined ? { storage: getStorageConfig(settings) } : {}),
       mockDelayMs: mock.MOCK_JOB_DELAY_MS,
       mockFailEnabled: mock.MOCK_FAIL_ENABLED === 'true',
     }
@@ -183,6 +191,7 @@ export function getWorkerConfig(settings = env()) {
   const llm = parseWorkerEnv(llmConfig, settings)
   return {
     ...common, mode,
+    ...(enableMealJobs ? { storage: getStorageConfig(settings), mealRoutes: getMealModelOverrides(settings) } : {}),
     route: {
       provider: 'deepseek',
       baseUrl: llm.DEEPSEEK_BASE_URL,
@@ -195,5 +204,26 @@ export function getWorkerConfig(settings = env()) {
     },
     idleTimeoutMs: llm.AI_STREAM_IDLE_TIMEOUT_MS,
     totalTimeoutMs: llm.AI_TOTAL_TIMEOUT_MS,
+  }
+}
+
+const mealModelSettings = z.object({
+  DEEPSEEK_MEAL_IMAGE_MODEL: z.string().trim().min(1).optional(),
+  DEEPSEEK_MEAL_IMAGE_REASONING_EFFORT: llmConfig.shape.DEEPSEEK_REASONING_EFFORT.unwrap().optional(),
+  DEEPSEEK_PLATING_MODEL: z.string().trim().min(1).optional(),
+  DEEPSEEK_PLATING_REASONING_EFFORT: llmConfig.shape.DEEPSEEK_REASONING_EFFORT.unwrap().optional(),
+  DEEPSEEK_RECIPE_NUTRITION_MODEL: z.string().trim().min(1).optional(),
+  DEEPSEEK_RECIPE_NUTRITION_REASONING_EFFORT: llmConfig.shape.DEEPSEEK_REASONING_EFFORT.unwrap().optional(),
+  DEEPSEEK_MEAL_EDIT_MODEL: z.string().trim().min(1).optional(),
+  DEEPSEEK_MEAL_EDIT_REASONING_EFFORT: llmConfig.shape.DEEPSEEK_REASONING_EFFORT.unwrap().optional(),
+})
+
+function getMealModelOverrides(settings: ReturnType<typeof env>) {
+  const data = parseWorkerEnv(mealModelSettings, settings)
+  return {
+    meal_image_analysis: { model: data.DEEPSEEK_MEAL_IMAGE_MODEL, reasoningEffort: data.DEEPSEEK_MEAL_IMAGE_REASONING_EFFORT },
+    plating_recognition: { model: data.DEEPSEEK_PLATING_MODEL, reasoningEffort: data.DEEPSEEK_PLATING_REASONING_EFFORT },
+    recipe_nutrition: { model: data.DEEPSEEK_RECIPE_NUTRITION_MODEL, reasoningEffort: data.DEEPSEEK_RECIPE_NUTRITION_REASONING_EFFORT },
+    meal_edit: { model: data.DEEPSEEK_MEAL_EDIT_MODEL, reasoningEffort: data.DEEPSEEK_MEAL_EDIT_REASONING_EFFORT },
   }
 }

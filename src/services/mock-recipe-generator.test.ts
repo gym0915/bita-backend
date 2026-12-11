@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Worker 配置、Mock 生成器和食谱 v1 内容校验。
- * [OUTPUT]: 验证完整模板、Unicode 标题、配置边界和模拟失败开关。
+ * [OUTPUT]: 验证 Mock 食谱、模式兼容、模型配置和存储隔离。
  * [POS]: 覆盖 Worker 配置和生成器的单元测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -150,4 +150,24 @@ test('Mock 仅在非生产环境启用，且无需 DeepSeek 密钥', () => {
   ]) {
     assert.throws(() => getWorkerConfig({ ...env, [key]: value }), new RegExp(key))
   }
+})
+
+test('AI 模式优先并隔离视觉 Worker 的存储与场景配置', () => {
+  const common = { DATABASE_URL: 'postgresql://localhost/bita_test', NODE_ENV: 'test' }
+  const mock = getWorkerConfig({ ...common, AI_GENERATOR_MODE: 'mock', RECIPE_GENERATOR_MODE: '旧配置' }, {
+    enableMealJobs: true,
+  })
+  assert.equal(mock.mode, 'mock')
+  assert.equal(mock.storage, undefined)
+  assert.throws(() => getWorkerConfig({ ...common, NODE_ENV: 'production', AI_GENERATOR_MODE: 'mock' }), /AI_GENERATOR_MODE/)
+
+  const llm = { ...common, AI_GENERATOR_MODE: 'llm', DEEPSEEK_API_KEY: '测试密钥' }
+  assert.throws(() => getWorkerConfig(llm, { enableMealJobs: true }), /S3_BUCKET/)
+  const storage = { S3_BUCKET: '测试桶', S3_ACCESS_KEY: '测试访问凭证', S3_SECRET_KEY: '测试存储凭证' }
+  const visual = getWorkerConfig({
+    ...llm, ...storage, DEEPSEEK_PLATING_MODEL: '视觉模型', DEEPSEEK_PLATING_REASONING_EFFORT: 'low',
+  }, { enableMealJobs: true })
+  assert.equal(visual.mode, 'llm')
+  assert.equal(visual.storage?.bucket, storage.S3_BUCKET)
+  assert.deepEqual(visual.mealRoutes?.plating_recognition, { model: '视觉模型', reasoningEffort: 'low' })
 })

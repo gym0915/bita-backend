@@ -1,29 +1,34 @@
 /**
- * [INPUT]: 使用 Worker 配置、版本化提示词、数据库和 pg-boss。
- * [OUTPUT]: 注册食谱队列消费者，收到信号后依次关闭队列和连接池。
- * [POS]: 独立 Worker 入口，注册消费者前校验提示词并装配生成器。
+ * [INPUT]: 使用 Worker 配置、版本化提示词、对象存储和 pg-boss。
+ * [OUTPUT]: 注册入谱、视觉、营养和食记对话修改队列消费者。
+ * [POS]: 独立 Worker 入口。先校验提示词，再注册队列。停机先关闭队列，再关闭数据库。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { getWorkerConfig } from './config.js'
 import { createDatabase } from './db/client.js'
 import { createQueue, QUEUE_NAMES, startQueue } from './db/queue.js'
+import { createS3ObjectStorage } from './lib/object-storage.js'
+import { loadAiPrompts } from './prompts/ai-prompts.js'
 import { loadRecipePrompt } from './prompts/recipe-prompt.js'
 import { createWorkerJobRepository } from './repositories/worker-job-repository.js'
 import { jobIdParamSchema } from './schemas/jobs.js'
+import { createAiJobWorker, createResponsesAiGenerator } from './services/ai-job-worker.js'
+import { createAiModelRouter } from './services/ai-model-router.js'
 import { createDeepSeekRecipeGenerator } from './services/deepseek-recipe-generator.js'
+import { createMockAiGenerator } from './services/mock-ai-generators.js'
 import { createMockRecipeGenerator } from './services/mock-recipe-generator.js'
 import { createRecipeJobWorker, logWorkerEvent } from './services/recipe-job-worker.js'
 
 const settings = (() => {
   try {
-    return getWorkerConfig()
+    return getWorkerConfig(undefined, { enableMealJobs: true })
   } catch {
     logWorkerEvent({ event: 'worker_start_failed', errorCode: 'WORKER_CONFIG_INVALID' })
     process.exit(1)
   }
 })()
 
-const instructions = await loadRecipePrompt().catch(() => {
+const [instructions, prompts] = await Promise.all([loadRecipePrompt(), loadAiPrompts()]).catch(() => {
   logWorkerEvent({ event: 'worker_start_failed', errorCode: 'WORKER_PROMPT_INVALID' })
   process.exit(1)
 })
@@ -34,35 +39,49 @@ const { db, pool } = createDatabase(settings.databaseUrl, () => {
 const boss = createQueue(settings.databaseUrl, () => {
   logWorkerEvent({ event: 'worker_queue_error', errorCode: 'WORKER_QUEUE_ERROR' })
 })
-const generate = settings.mode === 'llm'
-  ? createDeepSeekRecipeGenerator({
-    routeModel: () => settings.route,
-    instructions,
-    idleTimeoutMs: settings.idleTimeoutMs,
-    totalTimeoutMs: settings.totalTimeoutMs,
-  })
-  : createMockRecipeGenerator({ delayMs: settings.mockDelayMs, mockFailEnabled: settings.mockFailEnabled })
-const worker = createRecipeJobWorker(createWorkerJobRepository(db), generate)
+const { generateRecipe, generateMeal } = (() => {
+  if (settings.mode === 'mock') {
+    const mock = { delayMs: settings.mockDelayMs, mockFailEnabled: settings.mockFailEnabled }
+    return { generateRecipe: createMockRecipeGenerator(mock), generateMeal: createMockAiGenerator(mock) }
+  }
+  const { idleTimeoutMs, totalTimeoutMs } = settings
+  const routeModel = createAiModelRouter({ ...settings.route, idleTimeoutMs, totalTimeoutMs }, settings.mealRoutes)
+  return {
+    generateRecipe: createDeepSeekRecipeGenerator({
+      routeModel: (context) => routeModel({ ...context, jobType: QUEUE_NAMES.RECIPE_GENERATE }),
+      instructions, idleTimeoutMs, totalTimeoutMs,
+    }),
+    generateMeal: createResponsesAiGenerator(routeModel),
+  }
+})()
+const repository = createWorkerJobRepository(db)
+const recipeWorker = createRecipeJobWorker(repository, generateRecipe)
+const mealWorker = createAiJobWorker(repository, generateMeal, prompts,
+  settings.storage && createS3ObjectStorage(settings.storage))
+
+const consumedQueues = [
+  QUEUE_NAMES.RECIPE_GENERATE, QUEUE_NAMES.MEAL_IMAGE_ANALYSIS,
+  QUEUE_NAMES.PLATING_RECOGNITION, QUEUE_NAMES.RECIPE_NUTRITION, QUEUE_NAMES.MEAL_EDIT,
+] as const
 
 let closing = false
 async function start() {
   await startQueue(boss)
-  if (closing) return
-
-  await boss.work<{ jobId: string }>(
-    QUEUE_NAMES.RECIPE_GENERATE,
-    { localConcurrency: settings.workerConcurrency, batchSize: 1 },
-    async (jobs) => {
-      for (const item of jobs) {
-        const payload = jobIdParamSchema.safeParse({ id: item.data?.jobId })
-        if (payload.success) {
-          await worker.processJob(payload.data.id)
-        } else {
-          logWorkerEvent({ event: 'job_invalid_payload', errorCode: 'INVALID_JOB_ID' })
+  for (const queue of consumedQueues) {
+    if (closing) return
+    await boss.work<{ jobId: string }>(
+      queue,
+      { localConcurrency: settings.workerConcurrency, batchSize: 1, includeMetadata: true },
+      async (jobs) => {
+        for (const item of jobs) {
+          const payload = jobIdParamSchema.safeParse({ id: item.data?.jobId })
+          if (!payload.success) logWorkerEvent({ event: 'job_invalid_payload', errorCode: 'INVALID_JOB_ID' })
+          else if (queue === QUEUE_NAMES.RECIPE_GENERATE) await recipeWorker.processJob(payload.data.id)
+          else await mealWorker.processJob(payload.data.id, queue, item.retryCount + 1)
         }
-      }
-    },
-  )
+      },
+    )
+  }
   if (!closing) logWorkerEvent({ event: 'worker_started' })
 }
 

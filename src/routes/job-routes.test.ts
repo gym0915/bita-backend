@@ -1,23 +1,33 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test 业务表、同步发号器和 pg-boss 队列。
- * [OUTPUT]: 验证食谱任务提交、活跃上限、重试、幂等和查询范围。
- * [POS]: 从 HTTP 接口覆盖任务业务与数据库事务。
+ * [OUTPUT]: 验证入谱、识图、摆盘和食谱营养任务的提交、写库与查询。
+ * [POS]: 通过 bita_test、pg-boss、SeaweedFS 和模型替身验证任务全链路。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { after, afterEach, before, beforeEach, test } from 'node:test'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { createHash, randomUUID } from 'node:crypto'
+import { after, afterEach, before, beforeEach, test, type TestContext } from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createApp } from '../app.js'
+import { getStorageConfig } from '../config.js'
 import { createDatabase } from '../db/client.js'
-import { createQueue, enqueueRecipeGenerateJob, QUEUE_NAMES, startQueue } from '../db/queue.js'
-import { aiJobs, recipes, refreshSessions, users } from '../db/schema.js'
+import { createQueue, enqueueAiJob, enqueueRecipeGenerateJob, QUEUE_NAMES, startQueue } from '../db/queue.js'
+import { aiJobs, meals, mealNutritionAnalyses, mediaAssets, mediaReferences, promptInvocations, recipes, refreshSessions, users } from '../db/schema.js'
 import { errors } from '../lib/errors.js'
 import { createAccessTokens } from '../lib/jwt.js'
+import { buildMediaObjectKey, createS3ObjectStorage } from '../lib/object-storage.js'
+import { loadAiPrompts } from '../prompts/ai-prompts.js'
+import { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import { allocateNextSyncSeq } from '../repositories/sync-repository.js'
 import { jobDetailResponseSchema, listJobsResponseSchema } from '../schemas/jobs.js'
+import type { MealPlatingState } from '../schemas/meal.js'
 import { recipeContentSchema } from '../schemas/recipe.js'
+import { createAiJobWorker, createResponsesAiGenerator, type MealAiGenerator } from '../services/ai-job-worker.js'
+import { createAiModelRouter } from '../services/ai-model-router.js'
+import { createMockAiGenerator } from '../services/mock-ai-generators.js'
+import { createMockRecipeGenerator } from '../services/mock-recipe-generator.js'
 
 const basePath = '/api/v1/jobs'
 const submitPath = `${basePath}/recipe-generate`
@@ -30,6 +40,7 @@ const settings = {
   refreshTokenTtl: 2592000,
   userMaxActiveJobs: 5,
   recipeJobMaxAttempts: 2,
+  userMaxActiveMealJobs: 3,
 }
 
 type Account = { id: string; token: string }
@@ -65,7 +76,11 @@ before(async () => {
   const queue = createQueue(url)
   boss = queue
   await startQueue(queue).catch(() => { throw new Error('无法启动 bita_test 队列') })
-  app = createApp({ db, settings, enqueueRecipeJob: (tx, payload) => enqueueRecipeGenerateJob(queue, tx, payload) })
+  app = createApp({
+    db, settings,
+    enqueueRecipeJob: (tx, payload) => enqueueRecipeGenerateJob(queue, tx, payload),
+    enqueueAiJob: (tx, payload) => enqueueAiJob(queue, tx, payload),
+  })
 })
 
 beforeEach(async () => {
@@ -82,9 +97,13 @@ afterEach(async () => {
       const jobIds = sql.join(jobs.map(({ id }) => sql`${id}`), sql`, `)
       await tx.execute(sql`
         DELETE FROM pgboss.job
-        WHERE name = ${QUEUE_NAMES.RECIPE_GENERATE} AND data->>'jobId' IN (${jobIds})
+        WHERE data->>'jobId' IN (${jobIds})
       `)
     }
+    await tx.delete(mediaReferences).where(inArray(mediaReferences.userId, accountIds))
+    await tx.delete(mediaAssets).where(inArray(mediaAssets.userId, accountIds))
+    await tx.delete(mealNutritionAnalyses).where(inArray(mealNutritionAnalyses.userId, accountIds))
+    await tx.delete(meals).where(inArray(meals.userId, accountIds))
     await tx.delete(recipes).where(inArray(recipes.userId, accountIds))
     await tx.delete(aiJobs).where(inArray(aiJobs.userId, accountIds))
     await tx.delete(refreshSessions).where(inArray(refreshSessions.userId, accountIds))
@@ -391,13 +410,15 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
   }
 })
 
-test('查询只返回本账号的食谱任务', async () => {
+test('查询返回本账号的全部任务类型并支持类型筛选', async () => {
   const mealJob = await seedJob(accountA, { jobType: 'meal_image_analysis' })
   const recipeJob = await seedJob(accountA)
   const list = await request(basePath, accountA)
   assert.equal(list.status, 200)
-  assert.deepEqual(listJobsResponseSchema.parse(await list.json()).jobs.map(({ id }) => id), [recipeJob])
-  await expectError(await request(`${basePath}/${mealJob}`, accountA), 'JOB_NOT_FOUND')
+  assert.deepEqual(new Set(listJobsResponseSchema.parse(await list.json()).jobs.map(({ id }) => id)), new Set([recipeJob, mealJob]))
+  const filtered = await request(basePath + '?type=meal_image_analysis', accountA)
+  assert.deepEqual(listJobsResponseSchema.parse(await filtered.json()).jobs.map(({ id }) => id), [mealJob])
+  await readJobResponse(await request(`${basePath}/${mealJob}`, accountA), 200)
 })
 
 test('跨账号只返回各自任务，退出后的令牌无法调用三个接口', async () => {
@@ -445,4 +466,323 @@ test('非法请求返回预设中文提示，日志只记录路由模板', async
     await expectError(await request(`${basePath}?limit=${limit}`, accountA),
       'VALIDATION_ERROR', 'limit 必须是 1 到 50 之间的整数')
   }
+})
+
+async function makeMeal(account = accountA, sourceKind: 'image' | 'recipe' = 'image', platingJson?: MealPlatingState) {
+  const [meal] = await db.transaction(async (tx) => tx.insert(meals).values({
+    userId: account.id, sourceKind, platingJson, mealDate: new Date(), mealLocalDate: '2026-12-11',
+    mealTimezone: 'Asia/Shanghai', syncSeq: await allocateNextSyncSeq(tx, account.id), title: '原始标题',
+  }).returning())
+  return meal
+}
+
+async function makeAsset(account = accountA, status: 'ready' | 'pending' = 'ready', bytes = Buffer.from(randomUUID())) {
+  const assetId = randomUUID()
+  const [asset] = await db.insert(mediaAssets).values({
+    id: assetId, userId: account.id, status, mimeType: 'image/png',
+    objectKey: buildMediaObjectKey(account.id, assetId, 'image/png'), byteSize: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'), purpose: 'foreground', width: 320, height: 240,
+  }).returning()
+  return asset
+}
+
+function postMealJob(path: string, body: unknown, account = accountA, target = app) {
+  return target.request(basePath + '/' + path, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + account.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+const attemptMetrics = { input_tokens: 31, output_tokens: 21, output_tokens_details: { reasoning_tokens: 5 }, total_tokens: 52 }
+function modelStream(content: unknown) {
+  return new Response([
+    { type: 'response.output_text.delta', delta: '模型返回 ' + JSON.stringify(content) },
+    { type: 'response.completed', response: { usage: attemptMetrics } },
+  ].map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''), {
+    headers: { 'x-request-id': 'mock-provider-request' },
+  })
+}
+
+function mockedResponses(fetchImpl: typeof fetch) {
+  return createResponsesAiGenerator(createAiModelRouter({
+    model: 'fixture', provider: 'deepseek', baseUrl: 'https://provider.example/v1', apiKey: 'test-only-key',
+    reasoningEffort: 'high', temperature: 0.2, topP: 1, maxOutputTokens: 32768,
+    idleTimeoutMs: 20, totalTimeoutMs: 2000,
+  }), fetchImpl)
+}
+
+const newWorker = async (generate: MealAiGenerator = createMockAiGenerator(), storage?: ReturnType<typeof createS3ObjectStorage>) =>
+  createAiJobWorker(createWorkerJobRepository(db), generate, await loadAiPrompts(), storage)
+
+async function getMeal(mealId: string) {
+  const [meal] = await db.select().from(meals).where(eq(meals.id, mealId))
+  return meal
+}
+
+function getAttempts(jobId: string) {
+  return db.select().from(promptInvocations).where(eq(promptInvocations.jobId, jobId)).orderBy(asc(promptInvocations.attemptNumber))
+}
+
+async function detailFor(jobId: string) {
+  const response = await request(basePath + '/' + jobId, accountA)
+  assert.equal(response.status, 200)
+  return jobDetailResponseSchema.parse(await response.json())
+}
+
+test('识图提交与读图消费复用真实队列和 S3，结果可同步且幂等', async (t) => {
+  const config = getStorageConfig()
+  const storage = createS3ObjectStorage(config)
+  const bytes = Buffer.from('测试前景图')
+  const asset = await makeAsset(accountA, 'ready', bytes)
+  t.after(() => storage.deleteObject(asset.objectKey))
+  const upload = await storage.createPresignedUpload({
+    objectKey: asset.objectKey, contentType: asset.mimeType, contentLength: bytes.length,
+  })
+  assert.equal((await fetch(upload.url, { method: upload.method, headers: upload.headers, body: bytes })).ok, true)
+  const meal = await makeMeal()
+  const input = { mealId: meal.id, imageAssetId: asset.id, clientRequestId: randomUUID() }
+
+  await expectError(await postMealJob('meal-image-analysis', input, accountB), 'MEAL_NOT_FOUND')
+  await expectError(await postMealJob('meal-image-analysis', { ...input, imageAssetId: (await makeAsset(accountB)).id }), 'MEDIA_NOT_FOUND')
+  await expectError(await postMealJob('meal-image-analysis', { ...input, imageAssetId: (await makeAsset(accountA, 'pending')).id }), 'MEDIA_NOT_READY')
+  const failingApp = createApp({
+    db, settings, async enqueueRecipeJob() {},
+    async enqueueAiJob() { throw new Error('模拟入队失败') },
+  })
+  await expectError(await postMealJob('meal-image-analysis', input, accountA, failingApp), 'INTERNAL_ERROR')
+  assert.deepEqual(await getMeal(meal.id), meal)
+  const responses = await Promise.all([
+    postMealJob('meal-image-analysis', input), postMealJob('meal-image-analysis', input),
+  ])
+  responses.sort((left, right) => right.status - left.status)
+  const job = await readJobResponse(responses[0], 202)
+  assert.deepEqual(await readJobResponse(responses[1], 200), job)
+  const analyzing = await getMeal(meal.id)
+  assert.deepEqual([analyzing.imageRecognitionStatus, analyzing.revision, analyzing.syncSeq], ['analyzing', meal.revision, meal.syncSeq])
+
+  let modelCalls = 0
+  const generate = mockedResponses(async (url, options) => {
+    modelCalls += 1
+    assert.equal(url, 'https://provider.example/v1/responses')
+    const body = JSON.parse(String(options?.body))
+    const message = body.input?.[0]
+    const image = message?.content?.[0]
+    assert.equal(message?.role, 'user')
+    assert.equal(image?.type, 'input_image')
+    assert.ok(image?.image_url === 'data:image/png;base64,' + bytes.toString('base64'), '请求必须包含已核验的图片字节')
+    assert.deepEqual(body.text, { format: { type: 'json_object' } })
+    assert.equal(body.max_output_tokens, 16384)
+    const mock = await createMockAiGenerator()({
+      jobType: 'meal_image_analysis', jobId: job.id, userId: accountA.id, payload: input,
+      instructions: '', input: '', promptVersion: 'fixture',
+    })
+    return modelStream(mock.content)
+  })
+  const worker = await newWorker(generate, storage)
+  const handlerId = await boss!.work<{ jobId: string }>(
+    QUEUE_NAMES.MEAL_IMAGE_ANALYSIS, { includeMetadata: true, pollingIntervalSeconds: 0.5 },
+    async (items) => {
+      for (const item of items) if (item.data.jobId === job.id) {
+        await worker.processJob(item.data.jobId, 'meal_image_analysis', item.retryCount + 1)
+      }
+    },
+  )
+  t.after(() => boss!.offWork(QUEUE_NAMES.MEAL_IMAGE_ANALYSIS, { id: handlerId, wait: true }))
+  await wait(20)
+  let detail = await detailFor(job.id)
+  for (let i = 0; i < 100 && detail.job.status !== 'succeeded'; i += 1) {
+    await wait(25)
+    detail = await detailFor(job.id)
+  }
+  assert.equal(detail.job.status, 'succeeded')
+  const synced = await getMeal(meal.id)
+  assert.deepEqual([synced.imageRecognitionStatus, synced.revision, synced.syncSeq, synced.edible], ['succeeded', 2, 2, true])
+  assert.equal(detail.result && 'snapshotId' in detail.result && detail.result.snapshotId, synced.currentSnapshotId)
+  const [analysis] = await db.select().from(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.mealId, meal.id))
+  assert.deepEqual([analysis.version, analysis.energyKcal, analysis.sourceJobId], [1, 130, job.id])
+  const pull = await request('/api/v1/sync/pull?cursor=' + meal.syncSeq, accountA)
+  const { changes } = await pull.json() as { changes: { entityId: string; data: { currentSnapshotId: string } }[] }
+  assert.equal(changes.find(({ entityId }) => entityId === meal.id)?.data.currentSnapshotId, analysis.id)
+
+  const rows = await getAttempts(job.id)
+  assert.deepEqual(rows.map((row) => [row.jobType, row.attemptNumber, row.inputTokens, row.outputTokens, row.reasoningTokens, row.totalTokens]), [
+    ['meal_image_analysis', 1, 31, 21, 5, 52],
+  ])
+  assert.equal(modelCalls, 1)
+  assert.equal((await readJobResponse(await postMealJob('meal-image-analysis', input), 200)).id, job.id)
+  await worker.processJob(job.id, 'meal_image_analysis', 1)
+  assert.equal(modelCalls, 1)
+  await expectError(await postMealJob('meal-image-analysis', { ...input, clientRequestId: randomUUID() }), 'MEAL_ALREADY_ANALYZED')
+  await expectError(await request(basePath + '/' + job.id, accountB), 'JOB_NOT_FOUND')
+})
+
+test('不可食识图保留图片和摘要，重试失败保护原食记', async () => {
+  const meal = await makeMeal()
+  const asset = await makeAsset()
+  const input = { mealId: meal.id, imageAssetId: asset.id, clientRequestId: randomUUID() }
+  const first = await readJobResponse(await postMealJob('meal-image-analysis', input), 202)
+
+  const timeout = await newWorker(createMockAiGenerator({ faultFor: () => 'timeout' }))
+  await assert.rejects(timeout.processJob(first.id, 'meal_image_analysis', 1), /AI_TIMEOUT/)
+  await timeout.processJob(first.id, 'meal_image_analysis', 2)
+  assert.equal((await detailFor(first.id)).job.errorCode, 'AI_TIMEOUT')
+  assert.deepEqual((await getAttempts(first.id)).map(({ attemptNumber, errorCode }) => [attemptNumber, errorCode]), [
+    [1, 'AI_TIMEOUT'], [2, 'AI_TIMEOUT'],
+  ])
+  const failed = await getMeal(meal.id)
+  assert.deepEqual([failed.title, failed.imageRecognitionStatus, failed.revision, failed.syncSeq], [meal.title, 'failed', 2, 2])
+
+  const retried = await readJobResponse(await postMealJob('meal-image-analysis', {
+    ...input, clientRequestId: randomUUID(), retryOfJobId: first.id,
+  }), 202)
+  const inedible = await newWorker(createMockAiGenerator({ faultFor: () => 'inedible' }))
+  await inedible.processJob(retried.id, 'meal_image_analysis', 1)
+  const { result } = await detailFor(retried.id)
+  assert.ok(result && 'edible' in result)
+  assert.deepEqual([result.edible, result.snapshotId], [false, null])
+  assert.equal((await getMeal(meal.id)).initialSummary, '图中物体不可食用。')
+  assert.deepEqual(await db.select().from(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.mealId, meal.id)), [])
+  assert.deepEqual((await db.select().from(mediaAssets).where(eq(mediaAssets.id, asset.id)))[0], asset)
+})
+
+test('摆盘同步保留容器和位置，换图或关闭后只保存任务结果', async () => {
+  const asset = await makeAsset()
+  const replacement = await makeAsset()
+  const placement = { foodScale: 1.1, offsetX: 10, offsetY: 20, plateAngle: 15 }
+  const original = {
+    disabled: false, vesselId: 'bowl', placement, foregroundAssetId: asset.id,
+    foregroundRole: 'foreground', recognition: null,
+  } satisfies MealPlatingState
+  const worker = await newWorker()
+  for (const variant of ['matching', 'changed', 'disabled'] as const) {
+    const meal = await makeMeal(accountA, 'image', original)
+    const input = { targetType: 'meal', targetId: meal.id, imageAssetId: asset.id, language: 'en-US', clientRequestId: randomUUID() }
+    const job = await readJobResponse(await postMealJob('plating-recognition', input), 202)
+    const plating = { ...original, disabled: variant === 'disabled', foregroundAssetId: variant === 'changed' ? replacement.id : asset.id }
+    await db.update(meals).set({ platingJson: plating }).where(eq(meals.id, meal.id))
+    await worker.processJob(job.id, 'plating_recognition', 1)
+    const detail = await detailFor(job.id)
+    const result = detail.result
+    assert.ok(result && 'recognition' in result)
+    assert.equal(result.recognition.language, 'en-US')
+    assert.deepEqual(result.recognition.foregroundCoordinates?.subjectPoints, [{ x: 51, y: 43 }, { x: 259, y: 196 }])
+    assert.deepEqual(result.recognition.negativePoints, [{ x: 610 / 999, y: 800 / 999 }])
+    const updated = await getMeal(meal.id)
+    assert.deepEqual(updated.platingJson, variant === 'matching' ? { ...original, recognition: result.recognition } : plating)
+    assert.equal(updated.revision, variant === 'matching' ? meal.revision + 1 : meal.revision)
+  }
+
+  const generate = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false })
+  const content = (await generate({ jobId: randomUUID(), userId: accountA.id, sourceText })).content
+  const [recipe] = await db.transaction(async (tx) => tx.insert(recipes).values({
+    userId: accountA.id, title: content.name, contentJson: content,
+    syncSeq: await allocateNextSyncSeq(tx, accountA.id),
+  }).returning())
+  const input = { targetType: 'recipe', targetId: recipe.id, imageAssetId: asset.id, clientRequestId: randomUUID() }
+  await expectError(await postMealJob('plating-recognition', input, accountB), 'RECIPE_NOT_FOUND')
+  const job = await readJobResponse(await postMealJob('plating-recognition', input), 202)
+  await worker.processJob(job.id, 'plating_recognition', 1)
+  const result = (await detailFor(job.id)).result
+  assert.ok(result && 'targetType' in result && result.targetType === 'recipe')
+  const list = await request(basePath + '?type=plating_recognition&targetEntityType=recipe&targetEntityId=' + recipe.id, accountA)
+  const jobs = listJobsResponseSchema.parse(await list.json()).jobs
+  assert.deepEqual(jobs.map(({ id, result }) => ({ id, result })), [{ id: job.id, result }])
+  assert.deepEqual((await db.select().from(recipes).where(eq(recipes.id, recipe.id)))[0], recipe)
+})
+
+function recipeSnapshot() {
+  return { foods: [{ name: '番茄鸡蛋汤', sourceKind: 'recipe' as const, ingredients: [
+    { id: randomUUID(), name: '鸡蛋', category: 'eggs', amounts: [{ id: randomUUID() }] },
+  ], steps: [] }] as const }
+}
+
+test('食谱营养冻结输入，食材 ID 错误有限重试，成功结果不重复落库', async () => {
+  const meal = await makeMeal(accountA, 'recipe')
+  const mealSnapshot = recipeSnapshot()
+  const input = { mealId: meal.id, mealSnapshot, clientRequestId: randomUUID() }
+  const imageMeal = await makeMeal()
+  await expectError(await postMealJob('recipe-nutrition', { ...input, mealId: imageMeal.id }), 'MEAL_SOURCE_MISMATCH')
+  await expectError(await postMealJob('recipe-nutrition', input, accountB), 'MEAL_NOT_FOUND')
+  const job = await readJobResponse(await postMealJob('recipe-nutrition', input), 202)
+  assert.deepEqual((await getMeal(meal.id)).initialInputJson, mealSnapshot)
+  const fixture = createMockAiGenerator()
+  const wrongId = await newWorker(async (request) => {
+    const response = await fixture(request)
+    const content = response.content as { foods: [{ ingredient_analysis: { ingredient_id: string }[] }] }
+    content.foods[0].ingredient_analysis[0].ingredient_id = randomUUID()
+    return response
+  })
+  await assert.rejects(wrongId.processJob(job.id, 'recipe_nutrition', 1), /AI_OUTPUT_INVALID/)
+  await wrongId.processJob(job.id, 'recipe_nutrition', 2)
+  assert.equal((await detailFor(job.id)).job.errorCode, 'AI_OUTPUT_INVALID')
+  assert.deepEqual((await getAttempts(job.id)).map(({ jobType, errorCode }) => [jobType, errorCode]), [
+    ['recipe_nutrition', 'AI_OUTPUT_INVALID'], ['recipe_nutrition', 'AI_OUTPUT_INVALID'],
+  ])
+
+  const retry = { ...input, clientRequestId: randomUUID(), retryOfJobId: job.id }
+  const retryJob = await readJobResponse(await postMealJob('recipe-nutrition', retry), 202)
+  const worker = await newWorker()
+  await Promise.all([
+    worker.processJob(retryJob.id, 'recipe_nutrition', 1),
+    worker.processJob(retryJob.id, 'recipe_nutrition', 1),
+  ])
+  const rows = await db.select().from(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.mealId, meal.id))
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].snapshotJson.foods[0].ingredients[0].id, mealSnapshot.foods[0].ingredients[0].id)
+  assert.equal((await getAttempts(retryJob.id)).length, 1)
+  assert.equal((await getMeal(meal.id)).syncSeq, 4)
+  await readJobResponse(await postMealJob('recipe-nutrition', retry), 200)
+})
+
+test('食谱生成与食记共用各自的独立并发桶', async () => {
+  for (let i = 0; i < settings.userMaxActiveJobs; i += 1) await seedJob(accountA)
+  await expectError(await submit(accountA, jobInput()), 'TOO_MANY_ACTIVE_JOBS')
+  await seedJob(accountA, { jobType: 'meal_edit' })
+  const meal = await makeMeal()
+  const asset = await makeAsset()
+  const items = await Promise.all(Array.from({ length: 4 }, () => postMealJob('plating-recognition', {
+    targetType: 'meal', targetId: meal.id, imageAssetId: asset.id, clientRequestId: randomUUID(),
+  })))
+  assert.deepEqual(items.map(({ status }) => status).sort(), [202, 202, 429, 429])
+  await db.update(aiJobs).set({ status: 'failed' }).where(and(
+    eq(aiJobs.userId, accountA.id), eq(aiJobs.jobType, 'recipe_generate'),
+  ))
+  await readJobResponse(await submit(accountA, jobInput()), 202)
+})
+
+test('摆盘坐标越界与非法 JSON 有限重试，模型 401 和 400 直接失败', async () => {
+  const meal = await makeMeal()
+  const asset = await makeAsset()
+  const requestBody = { targetType: 'meal', targetId: meal.id, imageAssetId: asset.id }
+  for (const [status, errorCode] of [[401, 'AI_AUTH_FAILED'], [400, 'AI_BAD_REQUEST'], [200, 'AI_OUTPUT_INVALID']] as const) {
+    const job = await readJobResponse(await postMealJob('plating-recognition', {
+      ...requestBody, clientRequestId: randomUUID(),
+    }), 202)
+    let calls = 0
+    const worker = await newWorker(mockedResponses(async (_url, options) => {
+      const { text, reasoning, max_output_tokens: maxOutputTokens } = JSON.parse(String(options?.body))
+      assert.deepEqual([text.format.type, text.format.strict, reasoning.effort, maxOutputTokens],
+        ['json_schema', true, 'none', 2048])
+      calls += 1
+      if (status !== 200) return new Response('上游原始错误', { status })
+      if (calls === 1) return modelStream({
+        name: '鸡蛋', edible: true, is_platable: true, subject_points: [0, 0, 1000, 999], negative_points: [],
+      })
+      return new Response('data: {非法 JSON}\n\n')
+    }))
+    if (status === 200) {
+      await assert.rejects(worker.processJob(job.id, 'plating_recognition', 1), /AI_OUTPUT_INVALID/)
+      await worker.processJob(job.id, 'plating_recognition', 2)
+    } else {
+      await worker.processJob(job.id, 'plating_recognition', 1)
+    }
+    const detail = await detailFor(job.id)
+    assert.deepEqual([detail.job.status, detail.job.errorCode, detail.result], ['failed', errorCode, undefined])
+    assert.ok(!detail.job.errorMessage?.includes('上游原始错误'))
+    const records = await getAttempts(job.id)
+    assert.deepEqual(records.map((record) => [record.jobType, record.errorCode, record.totalTokens]), status === 200
+      ? [['plating_recognition', errorCode, 52], ['plating_recognition', errorCode, null]]
+      : [['plating_recognition', errorCode, null]])
+  }
+  assert.deepEqual(await getMeal(meal.id), meal)
 })

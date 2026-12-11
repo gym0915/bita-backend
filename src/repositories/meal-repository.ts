@@ -1,14 +1,15 @@
 /**
- * [INPUT]: 使用食记、营养、编辑、媒体表和同步仓储的账号锁与发号器。
- * [OUTPUT]: 提供食记写入、软删除、初始识别落库和营养上下文查询。
- * [POS]: 在同一事务推进营养指针和食记版本。食记与食谱共用账号内同步序号。
+ * [INPUT]: 使用任务、食记、营养、编辑、媒体表及同步账号锁与发号器。
+ * [OUTPUT]: 保存初始营养、摆盘、对话编辑结果，查询营养上下文并重置到 v1。
+ * [POS]: 任务仓储与食记服务共用互斥规则。编辑落库复核当前快照，重置归档后续版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { and, asc, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
-import { mealEdits, mealNutritionAnalyses, meals, mediaReferences } from '../db/schema.js'
-import { DEFAULT_MEAL_TIMEZONE, formatLocalDateInTimezone } from '../schemas/meal.js'
-import { computeMealNutritionTotals, mealNutritionSnapshotSchema, type MealNutritionSnapshot } from '../schemas/meal-nutrition.js'
+import { aiJobs, mealEdits, mealNutritionAnalyses, meals, mediaReferences } from '../db/schema.js'
+import { AppError } from '../lib/errors.js'
+import { DEFAULT_MEAL_TIMEZONE, formatLocalDateInTimezone, type PlatingRecognition } from '../schemas/meal.js'
+import { computeMealNutritionTotals, mealNutritionSnapshotSchema, type MealEditResponsePayload, type MealNutritionSnapshot } from '../schemas/meal-nutrition.js'
 import { allocateNextSyncSeq, loadMealImages, loadMealNutritionAnalyses, lockUserForSync } from './sync-repository.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
@@ -24,6 +25,28 @@ type InitialRecognitionFields = Pick<Meal, 'currentSnapshotId' | 'title' | 'edib
 
 function ownedMeal(userId: string, mealId: string) {
   return and(eq(meals.userId, userId), eq(meals.id, mealId))
+}
+
+function activeOwnedMeal({ userId, mealId }: MealIdentity) {
+  return and(ownedMeal(userId, mealId), isNull(meals.deletedAt))
+}
+
+function activeMealSnapshots({ userId, mealId }: MealIdentity) {
+  return and(eq(mealNutritionAnalyses.userId, userId), eq(mealNutritionAnalyses.mealId, mealId),
+    isNull(mealNutritionAnalyses.deletedAt))
+}
+
+export async function assertNoActiveMealEditInTransaction(tx: Transaction, { userId, mealId }: MealIdentity) {
+  const [job] = await tx.select({ id: aiJobs.id }).from(aiJobs).where(and(
+    eq(aiJobs.userId, userId), eq(aiJobs.jobType, 'meal_edit'), eq(aiJobs.targetEntityType, 'meal'),
+    eq(aiJobs.targetEntityId, mealId), inArray(aiJobs.status, ['queued', 'processing']),
+  )).limit(1)
+  if (job) throw new AppError('MEAL_EDIT_IN_PROGRESS')
+}
+
+function runningEdit(userId: string, jobId: string) {
+  return and(eq(mealEdits.userId, userId), eq(mealEdits.sourceJobId, jobId),
+    eq(mealEdits.status, 'running'), isNull(mealEdits.deletedAt))
 }
 
 function mealWithoutSnapshot({ userId, mealId }: MealIdentity) {
@@ -97,6 +120,137 @@ export function createMealRepository(db: Database) {
       return tx.transaction((savepoint) => saveInitialRecognition(savepoint, { userId, mealId }, {
         currentSnapshotId: null, title, edible: false, initialSummary: summary,
       }))
+    },
+
+    async mergePlatingRecognitionInTransaction(tx: Transaction, {
+      userId, mealId, imageAssetId, foregroundRole, recognition,
+    }: MealIdentity & {
+      imageAssetId: string
+      foregroundRole: 'foreground' | 'plating_foreground' | null
+      recognition: PlatingRecognition
+    }) {
+      const activeMeal = and(ownedMeal(userId, mealId), isNull(meals.deletedAt))
+      const [meal] = await tx.select({ plating: meals.platingJson }).from(meals).where(activeMeal)
+      if (!meal || meal.plating?.disabled
+        || (meal.plating?.foregroundAssetId && meal.plating.foregroundAssetId !== imageAssetId)) return
+
+      const role = meal.plating?.foregroundRole ?? foregroundRole
+      const bindings = await tx.select({ assetId: mediaReferences.mediaAssetId }).from(mediaReferences).where(and(
+        eq(mediaReferences.userId, userId), eq(mediaReferences.entityType, 'meal'),
+        eq(mediaReferences.entityId, mealId),
+        role ? eq(mediaReferences.role, role) : inArray(mediaReferences.role, ['foreground', 'plating_foreground']),
+      ))
+      if (bindings.length && !bindings.some(({ assetId }) => assetId === imageAssetId)) return
+
+      const syncSeq = await allocateNextSyncSeq(tx, userId)
+      await tx.update(meals).set({
+        platingJson: {
+          disabled: false, vesselId: null, placement: null, foregroundRole: null, foregroundAssetId: null,
+          ...meal.plating, recognition,
+        },
+        syncSeq, revision: sql`${meals.revision} + 1`, updatedAt: sql`now()`,
+      }).where(activeMeal)
+    },
+
+    async markInitialRecognitionFailedInTransaction(tx: Transaction, identity: MealIdentity) {
+      const analyzing = and(mealWithoutSnapshot(identity), eq(meals.imageRecognitionStatus, 'analyzing'))
+      const [meal] = await tx.select({ id: meals.id }).from(meals).where(analyzing)
+      if (!meal) return
+
+      const syncSeq = await allocateNextSyncSeq(tx, identity.userId)
+      await tx.update(meals).set({
+        imageRecognitionStatus: 'failed', syncSeq, revision: sql`${meals.revision} + 1`, updatedAt: sql`now()`,
+      }).where(analyzing)
+    },
+
+    async findMealEditContext(identity: MealIdentity & { jobId: string; baseSnapshotId: string }) {
+      const { userId, mealId, jobId, baseSnapshotId } = identity
+      const [context] = await db.select({ edit: mealEdits, snapshot: mealNutritionAnalyses.snapshotJson })
+        .from(mealEdits)
+        .innerJoin(meals, and(eq(meals.id, mealEdits.mealId), activeOwnedMeal(identity)))
+        .innerJoin(mealNutritionAnalyses, and(eq(mealNutritionAnalyses.id, mealEdits.baseSnapshotId),
+          activeMealSnapshots(identity)))
+        .where(and(runningEdit(userId, jobId), eq(mealEdits.mealId, mealId), eq(mealEdits.baseSnapshotId, baseSnapshotId)))
+      return context
+    },
+
+    async applyMealEditResultInTransaction(tx: Transaction, input: MealIdentity & {
+      jobId: string
+      editId: string
+      baseSnapshotId: string
+      snapshot: MealNutritionSnapshot | null
+      response: MealEditResponsePayload
+      provider: string
+      modelName: string
+      promptVersion: string
+    }) {
+      const { userId, mealId, jobId, editId, baseSnapshotId, snapshot, response, provider, modelName, promptVersion } = input
+      const activeMeal = activeOwnedMeal(input)
+      const [meal] = await tx.select({ currentSnapshotId: meals.currentSnapshotId }).from(meals).where(activeMeal)
+      if (!meal || meal.currentSnapshotId !== baseSnapshotId) throw new AppError('MEAL_SNAPSHOT_CONFLICT')
+
+      const [base] = await tx.select({ version: mealNutritionAnalyses.version, formatVersion: mealNutritionAnalyses.formatVersion })
+        .from(mealNutritionAnalyses).where(and(activeMealSnapshots(input), eq(mealNutritionAnalyses.id, baseSnapshotId)))
+      const editFilter = and(runningEdit(userId, jobId), eq(mealEdits.id, editId), eq(mealEdits.mealId, mealId),
+        eq(mealEdits.baseSnapshotId, baseSnapshotId))
+      const [edit] = await tx.select({ id: mealEdits.id }).from(mealEdits).where(editFilter)
+      if (!base || !edit) throw new AppError('MEAL_SNAPSHOT_CONFLICT')
+
+      let resultSnapshotId: string | null = null
+      if (snapshot) {
+        const [saved] = await tx.insert(mealNutritionAnalyses).values({
+          mealId, userId, previousSnapshotId: baseSnapshotId, sourceJobId: jobId,
+          version: base.version + 1, formatVersion: base.formatVersion, snapshotJson: snapshot,
+          provider, modelName, promptVersion, ...computeMealNutritionTotals(snapshot),
+        }).returning({ id: mealNutritionAnalyses.id })
+        resultSnapshotId = saved.id
+      }
+
+      const syncSeq = await allocateNextSyncSeq(tx, userId)
+      await tx.update(meals).set({
+        syncSeq, updatedAt: sql`now()`,
+        ...(snapshot ? { currentSnapshotId: resultSnapshotId, title: snapshot.name, revision: sql`${meals.revision} + 1` } : {}),
+      }).where(activeMeal)
+      const editStatus = snapshot ? 'succeeded' : 'unchanged'
+      await tx.update(mealEdits).set({ status: editStatus, resultSnapshotId, responseJson: response, updatedAt: sql`now()` })
+        .where(editFilter)
+      return { mealId, editId, editStatus, baseSnapshotId, resultSnapshotId, response }
+    },
+
+    async markMealEditFailedInTransaction(tx: Transaction, { userId, jobId, errorCode }: {
+      userId: string; jobId: string; errorCode: string
+    }) {
+      await tx.update(mealEdits).set({ status: 'failed', errorCode, updatedAt: sql`now()` }).where(runningEdit(userId, jobId))
+    },
+
+    resetMealNutrition(identity: MealIdentity) {
+      return db.transaction(async (tx) => {
+        await lockUserForSync(tx, identity.userId)
+        const activeMeal = activeOwnedMeal(identity)
+        const [meal] = await tx.select().from(meals).where(activeMeal)
+        if (!meal) throw new AppError('MEAL_NOT_FOUND')
+        await assertNoActiveMealEditInTransaction(tx, identity)
+
+        const activeSnapshots = activeMealSnapshots(identity)
+        const [initial] = await tx.select().from(mealNutritionAnalyses)
+          .where(and(activeSnapshots, eq(mealNutritionAnalyses.version, 1)))
+        if (!initial) throw new AppError('MEAL_INITIAL_SNAPSHOT_MISSING')
+
+        const archivedSnapshots = await tx.update(mealNutritionAnalyses).set({ deletedAt: sql`now()` })
+          .where(and(activeSnapshots, gt(mealNutritionAnalyses.version, 1)))
+        const archivedEdits = await tx.update(mealEdits).set({ deletedAt: sql`now()`, updatedAt: sql`now()` }).where(and(
+          eq(mealEdits.mealId, identity.mealId), eq(mealEdits.userId, identity.userId), isNull(mealEdits.deletedAt),
+        ))
+        if (meal.currentSnapshotId === initial.id && meal.title === initial.snapshotJson.name
+          && !archivedSnapshots.rowCount && !archivedEdits.rowCount) return meal
+
+        const syncSeq = await allocateNextSyncSeq(tx, identity.userId)
+        const [reset] = await tx.update(meals).set({
+          currentSnapshotId: initial.id, title: initial.snapshotJson.name, syncSeq,
+          revision: sql`${meals.revision} + 1`, updatedAt: sql`now()`,
+        }).where(activeMeal).returning()
+        return reset
+      })
     },
 
     async softDeleteMealInTransaction(tx: Transaction, { userId, mealId }: { userId: string; mealId: string }) {

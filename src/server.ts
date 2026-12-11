@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用服务配置、数据库、pg-boss 队列和 S3 对象存储。
+ * [INPUT]: 使用服务配置、数据库、通用 AI 队列和 S3 对象存储。
  * [OUTPUT]: 启动 HTTP 监听，收到信号后依次关闭监听、队列和连接池。
  * [POS]: API 进程的启动和退出入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -8,7 +8,7 @@ import { serve } from '@hono/node-server'
 import { createApp } from './app.js'
 import { getConfig } from './config.js'
 import { createDatabase } from './db/client.js'
-import { createQueue, enqueueRecipeGenerateJob, startQueue } from './db/queue.js'
+import { createQueue, enqueueAiJob, enqueueRecipeGenerateJob, startQueue } from './db/queue.js'
 import { createS3ObjectStorage } from './lib/object-storage.js'
 
 let settings: ReturnType<typeof getConfig>
@@ -33,7 +33,7 @@ async function closeServices() {
 try {
   await startQueue(boss)
 } catch {
-  console.error('食谱任务队列启动失败')
+  console.error('AI 任务队列启动失败')
   await closeServices().catch(() => console.error('服务资源关闭失败'))
   process.exit(1)
 }
@@ -42,6 +42,7 @@ const app = createApp({
   db,
   settings,
   objectStorage: createS3ObjectStorage(settings.storage),
+  enqueueAiJob: (tx, payload) => enqueueAiJob(boss, tx, payload),
   enqueueRecipeJob: (tx, payload) => enqueueRecipeGenerateJob(boss, tx, payload),
 })
 const server = serve({ fetch: app.fetch, hostname: settings.host, port: settings.port }, () => {

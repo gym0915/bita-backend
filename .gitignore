@@ -25,3 +25,9 @@ docs/
 *.pages
 *.numbers
 *.key
+
+# Worker 启动时读取的提示词资源
+!/prompts/food-image-nutrition-prompt-v1.2.0.md
+!/prompts/object-recognition-and-plating-prompt-v1.1.0.md
+!/prompts/recipe-data-nutrition-prompt-v1.0.0.md
+!/prompts/food-edit-prompt-v1.0.1.md

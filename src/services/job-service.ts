@@ -1,26 +1,42 @@
 /**
- * [INPUT]: 使用任务仓储、任务限额策略、任务契约和食谱版本。
- * [OUTPUT]: 提交任务，校验幂等载荷和重试来源，返回任务及食谱。
- * [POS]: 执行任务业务规则，将用户限额与尝试次数传入提交事务。
+ * [INPUT]: 使用任务仓储、配额策略、任务契约和食谱版本。
+ * [OUTPUT]: 校验幂等载荷和重试来源，返回任务、编辑 ID 与查询产出。
+ * [POS]: 向提交事务传入并发槽位、配额策略和尝试次数。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { isDeepStrictEqual } from 'node:util'
 import type { z } from 'zod'
 import { AppError } from '../lib/errors.js'
 import type { createJobRepository } from '../repositories/job-repository.js'
-import { JOB_TYPES, type createRecipeGenerateJobSchema, type listJobsQuerySchema } from '../schemas/jobs.js'
+import {
+  mealEditResultSchema, mealImageAnalysisResultSchema, platingRecognitionResultSchema, recipeNutritionResultSchema,
+  type AiJobType, type MealJobInput, type createRecipeGenerateJobSchema, type listJobsQuerySchema,
+} from '../schemas/jobs.js'
 import { RECIPE_SCHEMA_VERSION } from '../schemas/recipe.js'
 
 type JobRepository = ReturnType<typeof createJobRepository>
 type SummaryRow = Awaited<ReturnType<JobRepository['listJobs']>>[number]
 type MaxActiveJobsResolver = (userId: string) => Promise<number>
-const [recipeGenerate] = JOB_TYPES
+const resultSchemas = {
+  meal_edit: mealEditResultSchema,
+  meal_image_analysis: mealImageAnalysisResultSchema,
+  plating_recognition: platingRecognitionResultSchema,
+  recipe_nutrition: recipeNutritionResultSchema,
+}
+
+function summarizeResult(row: SummaryRow) {
+  if (row.status !== 'succeeded' || row.jobType === 'recipe_generate') return undefined
+  const parsed = resultSchemas[row.jobType].safeParse(row.resultPayload)
+  return parsed.success ? parsed.data : undefined
+}
 
 function serializeJob(row: SummaryRow) {
-  if (row.jobType !== recipeGenerate) throw new Error('任务类型无效')
   return {
     id: row.id,
     type: row.jobType,
     status: row.status,
+    targetEntityType: row.targetEntityType,
+    targetEntityId: row.targetEntityId,
     clientRequestId: row.clientRequestId,
     retryOfJobId: row.retryOfJobId,
     resultRecipeId: row.resultRecipeId,
@@ -38,38 +54,52 @@ function serializeJob(row: SummaryRow) {
 export function createJobService(repository: JobRepository, {
   userMaxActiveJobs,
   recipeJobMaxAttempts,
+  userMaxActiveMealJobs = 10,
+  mealJobMaxAttempts = 2,
+  checkQuota = async () => {},
   resolveMaxActiveJobs = async () => userMaxActiveJobs,
 }: {
   userMaxActiveJobs: number
   recipeJobMaxAttempts: number
+  userMaxActiveMealJobs?: number
+  mealJobMaxAttempts?: number
+  checkQuota?: (userId: string, jobType: AiJobType) => Promise<void>
   resolveMaxActiveJobs?: MaxActiveJobsResolver
 }) {
+  async function submitJob(input: Parameters<JobRepository['submit']>[0]) {
+    const { userId, jobType, payload, retryOfJobId } = input
+    const isRecipe = jobType === 'recipe_generate'
+    const { created, job, editId } = await repository.submit(input, {
+      resolveMaxActiveJobs: isRecipe ? resolveMaxActiveJobs : async () => userMaxActiveMealJobs,
+      checkQuota: () => checkQuota(userId, jobType),
+      checkExisting(existing) {
+        const matches = isRecipe
+          ? typeof existing.inputPayload === 'object' && existing.inputPayload !== null
+            && 'sourceText' in existing.inputPayload && existing.inputPayload.sourceText === payload.sourceText
+          : isDeepStrictEqual(existing.inputPayload, payload)
+            && (jobType === 'meal_edit' || existing.retryOfJobId === (retryOfJobId ?? null))
+        if (!matches) throw new AppError('IDEMPOTENCY_CONFLICT')
+      },
+      checkRetry(job) {
+        if (!job) throw new AppError('JOB_NOT_FOUND')
+        if (job.jobType !== jobType || job.status !== 'failed') throw new AppError('JOB_RETRY_NOT_ALLOWED')
+      },
+    })
+    return { created, job: serializeJob(job), editId }
+  }
+
   return {
-    async submit(userId: string, input: z.infer<typeof createRecipeGenerateJobSchema>) {
-      const { created, job } = await repository.createRecipeGenerateJob({
-        ...input, userId, maxAttempts: recipeJobMaxAttempts,
-      }, {
-        resolveMaxActiveJobs,
-        checkExisting({ inputPayload }) {
-          if (typeof inputPayload !== 'object' || inputPayload === null
-            || !('sourceText' in inputPayload) || inputPayload.sourceText !== input.sourceText) {
-            throw new AppError('IDEMPOTENCY_CONFLICT')
-          }
-        },
-        checkRetry(job) {
-          if (!job) throw new AppError('JOB_NOT_FOUND')
-          if (job.jobType !== recipeGenerate || job.status !== 'failed') {
-            throw new AppError('JOB_RETRY_NOT_ALLOWED')
-          }
-        },
-      })
-      return { created, job: serializeJob(job) }
+    submit(userId: string, { sourceText, ...ids }: z.infer<typeof createRecipeGenerateJobSchema>) {
+      return submitJob({ ...ids, userId, jobType: 'recipe_generate', maxAttempts: recipeJobMaxAttempts, payload: { sourceText } })
+    },
+    submitMealJob(userId: string, input: MealJobInput & { clientRequestId: string; retryOfJobId?: string }) {
+      return submitJob({ ...input, userId, maxAttempts: mealJobMaxAttempts })
     },
     async detail(userId: string, id: string) {
       const row = await repository.findOwnedJob(userId, id)
       if (!row) throw new AppError('JOB_NOT_FOUND')
       const job = serializeJob(row)
-      if (job.status === 'succeeded' && job.resultRecipeId) {
+      if (job.type === 'recipe_generate' && job.status === 'succeeded' && job.resultRecipeId) {
         const recipe = await repository.findActiveRecipe(userId, job.resultRecipeId)
         if (recipe) {
           return {
@@ -83,10 +113,15 @@ export function createJobService(repository: JobRepository, {
           }
         }
       }
-      return { job }
+      const result = summarizeResult(row)
+      return result ? { job, result } : { job }
     },
     async list(userId: string, options: z.infer<typeof listJobsQuerySchema>) {
-      return { jobs: (await repository.listJobs(userId, options)).map(serializeJob) }
+      const rows = await repository.listJobs(userId, options)
+      return { jobs: rows.map((row) => {
+        const result = summarizeResult(row)
+        return { ...serializeJob(row), ...(result ? { result } : {}) }
+      }) }
     },
   }
 }

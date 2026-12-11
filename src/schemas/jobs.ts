@@ -1,16 +1,21 @@
 /**
- * [INPUT]: 使用 Zod 和 recipe.ts 的食谱 v1 内容契约。
- * [OUTPUT]: 提供 AI 任务类型、状态、食谱生成请求及任务响应契约。
- * [POS]: 数据库与任务响应共用类型枚举。食谱生成入口复用任务请求契约。
+ * [INPUT]: 使用 Zod、食谱 v1、食记冻结输入、摆盘和对话编辑契约。
+ * [OUTPUT]: 提供 AI 任务类型、提交载荷、查询筛选与结构化产出。
+ * [POS]: 数据库和 API 共用任务枚举。Worker 复用提交载荷契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
+import { mealEditFollowUpContextSchema, mealEditResponsePayloadSchema } from './meal-nutrition.js'
+import { mealInitialInputSchema, mealPlatingStateSchema } from './meal.js'
 import { RECIPE_SCHEMA_VERSION, recipeContentSchema } from './recipe.js'
 
 export const AI_JOB_TYPES = ['recipe_generate', 'meal_image_analysis', 'plating_recognition', 'recipe_nutrition', 'meal_edit'] as const
 export const JOB_TYPES = AI_JOB_TYPES
 export const JOB_STATUSES = ['queued', 'processing', 'succeeded', 'failed'] as const
 export const MAX_RECIPE_SOURCE_TEXT_LENGTH = 20_000
+
+export type AiJobType = typeof AI_JOB_TYPES[number]
+export type MealAiJobType = Exclude<AiJobType, 'recipe_generate'>
 
 export type JobStatus = typeof JOB_STATUSES[number]
 
@@ -27,6 +32,76 @@ export const createRecipeGenerateJobSchema = z.object({
   retryOfJobId: z.uuid('retryOfJobId 必须是有效的 UUID').optional(),
 }, '请求体必须是 JSON 对象')
 
+const jobUuid = z.uuid().transform((value) => value.toLowerCase())
+const submissionIds = { clientRequestId: jobUuid, retryOfJobId: jobUuid.optional() }
+const targetEntityType = z.enum(['meal', 'recipe'])
+const languageTag = z.string().trim().min(1).max(32).refine((value) => {
+  try {
+    return Intl.getCanonicalLocales(value).length === 1
+  } catch {
+    return false
+  }
+}, 'language 必须是有效的语言标签')
+
+export const mealImageAnalysisInputSchema = z.object({ mealId: jobUuid, imageAssetId: jobUuid })
+export const platingRecognitionInputSchema = z.object({
+  targetType: targetEntityType,
+  targetId: jobUuid,
+  imageAssetId: jobUuid,
+  foregroundRole: z.enum(['foreground', 'plating_foreground']).nullable().default(null),
+  language: languageTag.default('zh-CN'),
+})
+export const recipeNutritionInputSchema = z.object({ mealId: jobUuid, mealSnapshot: mealInitialInputSchema })
+
+export const mealEditInputSchema = z.object({
+  mealId: jobUuid,
+  baseSnapshotId: jobUuid,
+  message: z.string().trim().min(1).max(1000),
+  followUp: mealEditFollowUpContextSchema.nullable().default(null),
+})
+
+export const createMealEditJobSchema = mealEditInputSchema.extend(submissionIds)
+export const createMealImageAnalysisJobSchema = mealImageAnalysisInputSchema.extend(submissionIds)
+export const createPlatingRecognitionJobSchema = platingRecognitionInputSchema.extend(submissionIds)
+export const createRecipeNutritionJobSchema = recipeNutritionInputSchema.extend(submissionIds)
+
+export type MealJobInput =
+  | { jobType: 'meal_image_analysis'; payload: z.infer<typeof mealImageAnalysisInputSchema> }
+  | { jobType: 'plating_recognition'; payload: z.infer<typeof platingRecognitionInputSchema> }
+  | { jobType: 'recipe_nutrition'; payload: z.infer<typeof recipeNutritionInputSchema> }
+  | { jobType: 'meal_edit'; payload: z.infer<typeof mealEditInputSchema> }
+
+export const mealImageAnalysisResultSchema = z.object({
+  mealId: z.uuid(),
+  snapshotId: z.uuid().nullable(),
+  edible: z.boolean(),
+  title: z.string().nullable(),
+  summary: z.string().nullable(),
+})
+export const recipeNutritionResultSchema = z.object({
+  mealId: z.uuid(),
+  snapshotId: z.uuid(),
+  title: z.string(),
+  summary: z.string(),
+})
+export const platingRecognitionResultSchema = z.object({
+  targetType: targetEntityType,
+  targetId: z.uuid(),
+  imageAssetId: z.uuid(),
+  recognition: mealPlatingStateSchema.shape.recognition.unwrap(),
+})
+export const mealEditResultSchema = z.object({
+  mealId: z.uuid(),
+  editId: z.uuid(),
+  editStatus: z.enum(['succeeded', 'unchanged']),
+  baseSnapshotId: z.uuid(),
+  resultSnapshotId: z.uuid().nullable(),
+  response: mealEditResponsePayloadSchema,
+})
+const jobResult = z.union([
+  mealImageAnalysisResultSchema, recipeNutritionResultSchema, platingRecognitionResultSchema, mealEditResultSchema,
+])
+
 export const jobIdParamSchema = z.object({ id: z.uuid('任务 ID 必须是有效的 UUID') })
 
 export const listJobsQuerySchema = z.object({
@@ -34,6 +109,10 @@ export const listJobsQuerySchema = z.object({
     .transform((value) => [...new Set(value.split(',').map((status) => status.trim()))])
     .pipe(z.array(z.enum(JOB_STATUSES, invalidStatus)))
     .optional(),
+  type: z.string().transform((value) => [...new Set(value.split(',').map((type) => type.trim()))])
+    .pipe(z.array(z.enum(AI_JOB_TYPES))).optional(),
+  targetEntityType: targetEntityType.optional(),
+  targetEntityId: jobUuid.optional(),
   limit: z.union([z.string().regex(/^\d+$/).transform(Number), z.number()], invalidLimit)
     .pipe(z.number(invalidLimit).int(invalidLimit).min(1, invalidLimit).max(50, invalidLimit))
     .default(20),
@@ -56,6 +135,8 @@ export const jobSummarySchema = z.object({
   clientRequestId: z.uuid(),
   retryOfJobId: z.uuid().nullable(),
   resultRecipeId: z.uuid().nullable(),
+  targetEntityType: targetEntityType.nullable().optional(),
+  targetEntityId: z.uuid().nullable().optional(),
   errorCode: z.string().nullable(),
   errorMessage: z.string().nullable(),
   attemptCount: z.number().int().nonnegative(),
@@ -69,6 +150,7 @@ export const jobSummarySchema = z.object({
 export const jobDetailResponseSchema = z.object({
   job: jobSummarySchema,
   recipe: recipeRecordSchema.optional(),
+  result: jobResult.optional(),
 })
 
-export const listJobsResponseSchema = z.object({ jobs: z.array(jobSummarySchema) })
+export const listJobsResponseSchema = z.object({ jobs: z.array(jobSummarySchema.extend({ result: jobResult.optional() })) })

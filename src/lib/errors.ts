@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 接收业务错误码、可选提示和安全业务详情。
- * [OUTPUT]: 提供认证、任务和媒体错误的默认提示与 HTTP 状态码。
+ * [OUTPUT]: 提供认证、任务、食记快照冲突、重置和媒体的错误码与 HTTP 状态码。
  * [POS]: 业务层与 HTTP 错误处理共用的错误契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -18,6 +18,15 @@ export const errors = {
   JOB_RETRY_NOT_ALLOWED: { status: 409, message: '仅失败状态的任务支持重试' },
   IDEMPOTENCY_CONFLICT: { status: 409, message: 'clientRequestId 已被其他内容使用' },
   TOO_MANY_ACTIVE_JOBS: { status: 429, message: '同时整理中的食谱数量已达上限，请等待完成后再试' },
+  MEAL_NO_NUTRITION_SNAPSHOT: { status: 409, message: '该食记尚未生成营养分析，暂不支持对话修改' },
+  MEAL_SNAPSHOT_CONFLICT: { status: 409, message: '食记营养快照已更新，请刷新后重试' },
+  MEAL_EDIT_IN_PROGRESS: { status: 409, message: '该食记正在处理上一条修改指令，请稍候' },
+  MEAL_INITIAL_SNAPSHOT_MISSING: { status: 409, message: '该食记缺少初始营养快照，无法重置' },
+  MEAL_NOT_FOUND: { status: 404, message: '食记不存在' },
+  RECIPE_NOT_FOUND: { status: 404, message: '食谱不存在' },
+  MEDIA_NOT_READY: { status: 409, message: '媒体文件尚未完成核验' },
+  MEAL_ALREADY_ANALYZED: { status: 409, message: '该食记已完成营养分析' },
+  MEAL_SOURCE_MISMATCH: { status: 409, message: '食记来源类型不支持该分析任务' },
   MEDIA_NOT_FOUND: { status: 404, message: '媒体资产不存在' },
   MEDIA_DELETED: { status: 409, message: '媒体资产已删除' },
   MEDIA_OBJECT_MISSING: { status: 409, message: '媒体文件尚未上传到对象存储' },

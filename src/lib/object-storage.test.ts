@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 S3 配置、本地 SeaweedFS 和临时媒体对象。
- * [OUTPUT]: 验证对象键、配置边界、双端点签名及对象读写删除。
+ * [OUTPUT]: 验证对象键、配置边界、双端点签名、对象读取上限和删除。
  * [POS]: 通过实际 HTTP 请求验证 SeaweedFS 兼容性。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -89,6 +89,12 @@ test('SeaweedFS 使用对外端点签名直传直下，内部端点核验并幂�
   assert.equal(head?.contentLength, bytes.length)
   assert.equal(head.contentType, contentType)
   assert.ok(head.etag)
+  const read = await internalOnly.getObject(objectKey)
+  assert.deepEqual(read && { bytes: Buffer.from(read.bytes), contentType: read.contentType }, { bytes, contentType })
+  const exactLimit = createS3ObjectStorage({ ...config, maxBytes: bytes.length })
+  assert.equal((await exactLimit.getObject(objectKey))?.bytes.length, bytes.length)
+  const smallLimit = createS3ObjectStorage({ ...config, maxBytes: bytes.length - 1 })
+  await assert.rejects(smallLimit.getObject(objectKey), { message: '对象存储读取失败' })
 
   const download = await storage.createPresignedDownload({ objectKey, expiresInSeconds: 120 })
   const downloadURL = new URL(download.url)
@@ -110,6 +116,7 @@ test('SeaweedFS 使用对外端点签名直传直下，内部端点核验并幂�
 
   await internalOnly.deleteObject(objectKey)
   assert.equal(await internalOnly.headObject(objectKey), null)
+  assert.equal(await internalOnly.getObject(objectKey), null)
   await internalOnly.deleteObject(objectKey)
 })
 

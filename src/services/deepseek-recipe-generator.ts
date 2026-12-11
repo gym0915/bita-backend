@@ -1,129 +1,13 @@
 /**
- * [INPUT]: 使用模型路由、入谱指令、原生 fetch 与食谱 v1 校验。
- * [OUTPUT]: 流式生成食谱，返回用量或包含已知用量的脱敏错误。
- * [POS]: DeepSeek Responses API 的适配层。Worker 负责记账与重试。
+ * [INPUT]: 使用食谱模型路由、入谱指令与通用 Responses 客户端。
+ * [OUTPUT]: 返回通过食谱 v1 校验的内容和调用用量。
+ * [POS]: 将通用模型结果转换为食谱 Worker 所需的结果。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { RECIPE_PROMPT_VERSION } from '../prompts/recipe-prompt.js'
 import { recipeContentSchema } from '../schemas/recipe.js'
-import {
-  RecipeGenerationError,
-  type RecipeGenerationErrorCode,
-  type RecipeGenerator,
-  type RecipeInvocationMetrics,
-  type RecipeModelRouter,
-} from './recipe-generator.js'
-
-type DeepSeekUsage = {
-  input_tokens?: unknown
-  output_tokens?: unknown
-  output_tokens_details?: { reasoning_tokens?: unknown }
-  total_tokens?: unknown
-}
-
-type DeepSeekEvent = {
-  type?: string
-  delta?: unknown
-  text?: unknown
-  response?: { usage?: DeepSeekUsage }
-}
-
-function httpErrorCode(status: number): RecipeGenerationErrorCode {
-  if (status === 401 || status === 403) return 'AI_AUTH_FAILED'
-  if (status === 400 || status === 422) return 'AI_BAD_REQUEST'
-  if (status === 429) return 'AI_RATE_LIMITED'
-  return 'AI_UPSTREAM_ERROR'
-}
-
-function tokenCount(value: unknown): number | null {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2_147_483_647
-    ? value
-    : null
-}
-
-function readUsage(invocation: RecipeInvocationMetrics, usage?: DeepSeekUsage) {
-  if (!usage) return
-  invocation.inputTokens = tokenCount(usage.input_tokens) ?? invocation.inputTokens
-  invocation.outputTokens = tokenCount(usage.output_tokens) ?? invocation.outputTokens
-  invocation.reasoningTokens = tokenCount(usage.output_tokens_details?.reasoning_tokens) ?? invocation.reasoningTokens
-  invocation.totalTokens = tokenCount(usage.total_tokens) ?? invocation.totalTokens
-}
-
-function findObjectEnd(text: string, start: number) {
-  let depth = 0
-  let quoted = false
-  let escaped = false
-
-  for (let i = start; i < text.length; i += 1) {
-    const char = text[i]
-    if (quoted) {
-      if (escaped) escaped = false
-      else if (char === '\\') escaped = true
-      else if (char === '"') quoted = false
-    } else {
-      if (char === '"') quoted = true
-      if (char === '{') depth += 1
-      if (char === '}') {
-        depth -= 1
-        if (depth === 0) return i + 1
-      }
-    }
-  }
-  return -1
-}
-
-function extractJsonObject(text: string): unknown {
-  let cursor = 0
-  while (cursor < text.length) {
-    const start = text.indexOf('{', cursor)
-    if (start === -1) break
-    const end = findObjectEnd(text, start)
-    if (end === -1) break
-    try {
-      return JSON.parse(text.slice(start, end))
-    } catch {
-      cursor = end
-    }
-  }
-  throw new SyntaxError()
-}
-
-async function readEventStream(
-  body: ReadableStream<Uint8Array>,
-  signal: AbortSignal,
-  onChunk: () => void,
-  onLine: (line: string) => void,
-) {
-  const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let finished = false
-  const cancel = () => { void reader.cancel().catch(() => {}) }
-  signal.addEventListener('abort', cancel, { once: true })
-
-  try {
-    signal.throwIfAborted()
-    while (true) {
-      const { value, done } = await reader.read()
-      signal.throwIfAborted()
-      if (done) {
-        finished = true
-        break
-      }
-      if (!value.length) continue
-      onChunk()
-      const lines = (buffer + decoder.decode(value, { stream: true })).split('\n')
-      buffer = lines.pop() ?? ''
-      for (const line of lines) onLine(line)
-    }
-    const finalLine = buffer + decoder.decode()
-    if (finalLine) onLine(finalLine)
-  } finally {
-    signal.removeEventListener('abort', cancel)
-    if (!finished && !signal.aborted) cancel()
-    reader.releaseLock()
-  }
-}
+import { invokeDeepSeekResponses } from './deepseek-responses-client.js'
+import { RecipeGenerationError, type RecipeGenerator, type RecipeModelRouter } from './recipe-generator.js'
 
 export function createDeepSeekRecipeGenerator({
   routeModel, instructions, idleTimeoutMs, totalTimeoutMs, fetchImpl = fetch,
@@ -135,114 +19,12 @@ export function createDeepSeekRecipeGenerator({
   fetchImpl?: typeof fetch
 }): RecipeGenerator {
   return async ({ now = new Date(), jobId, userId, sourceText }) => {
-    const route = routeModel({ now, jobId, userId })
-    const start = performance.now()
-    const invocation: RecipeInvocationMetrics = {
-      provider: route.provider,
-      model: route.model,
-      promptVersion: RECIPE_PROMPT_VERSION,
-      providerRequestId: null,
-      inputTokens: null,
-      outputTokens: null,
-      reasoningTokens: null,
-      totalTokens: null,
-      latencyMs: 0,
-    }
-    const metrics = () => ({ ...invocation, latencyMs: Math.round(performance.now() - start) })
-    const failure = (code: RecipeGenerationErrorCode) => RecipeGenerationError.fromCode(code, metrics())
-
-    const controller = new AbortController()
-    const abort = () => controller.abort()
-    const totalTimer = setTimeout(abort, totalTimeoutMs)
-    let idleTimer = setTimeout(abort, idleTimeoutMs)
-    const resetIdle = () => {
-      clearTimeout(idleTimer)
-      idleTimer = setTimeout(abort, idleTimeoutMs)
-    }
-
-    try {
-      const url = new URL(route.baseUrl)
-      url.pathname = `${url.pathname.replace(/\/+$/, '')}/responses`
-      const response = await fetchImpl(url.href, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-          Authorization: `Bearer ${route.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: route.model,
-          instructions,
-          input: sourceText,
-          stream: true,
-          temperature: route.temperature,
-          top_p: route.topP,
-          max_output_tokens: route.maxOutputTokens,
-          reasoning: { effort: route.reasoningEffort },
-          text: { format: { type: 'json_object' } },
-        }),
-        signal: controller.signal,
-      })
-      invocation.providerRequestId = response.headers.get('x-request-id')
-      controller.signal.throwIfAborted()
-      if (!response.ok) {
-        void response.body?.cancel().catch(() => {})
-        throw failure(httpErrorCode(response.status))
-      }
-      if (!response.body) throw failure('AI_OUTPUT_INVALID')
-
-      let completed = false
-      let receivedDelta = false
-      let outputText = ''
-      await readEventStream(response.body, controller.signal, resetIdle, (line) => {
-        if (!line.startsWith('data:')) return
-        const data = line.slice(5).trim()
-        if (data === '' || data === '[DONE]') return
-        let event: DeepSeekEvent | null
-        try {
-          event = JSON.parse(data)
-        } catch {
-          throw failure('AI_OUTPUT_INVALID')
-        }
-
-        switch (event?.type) {
-          case 'response.output_text.delta':
-            if (typeof event.delta === 'string') {
-              if (!receivedDelta) outputText = ''
-              receivedDelta = true
-              outputText += event.delta
-            }
-            break
-          case 'response.output_text.done':
-            if (!receivedDelta && typeof event.text === 'string') outputText = event.text
-            break
-          case 'response.completed':
-            readUsage(invocation, event.response?.usage)
-            completed = true
-            break
-          case 'response.incomplete':
-            readUsage(invocation, event.response?.usage)
-            throw failure('AI_OUTPUT_INVALID')
-          case 'response.failed':
-            readUsage(invocation, event.response?.usage)
-            throw failure('AI_UPSTREAM_ERROR')
-        }
-      })
-
-      if (!completed || !outputText.trim()) throw failure('AI_OUTPUT_INVALID')
-      try {
-        const content = recipeContentSchema.parse(extractJsonObject(outputText))
-        return { content, invocation: metrics() }
-      } catch {
-        throw failure('AI_OUTPUT_INVALID')
-      }
-    } catch (error) {
-      if (controller.signal.aborted) throw failure('AI_TIMEOUT')
-      if (error instanceof RecipeGenerationError) throw error
-      throw failure('AI_NETWORK_ERROR')
-    } finally {
-      clearTimeout(idleTimer)
-      clearTimeout(totalTimer)
-    }
+    const result = await invokeDeepSeekResponses({
+      route: routeModel({ now, jobId, userId }), instructions, input: sourceText,
+      promptVersion: RECIPE_PROMPT_VERSION, idleTimeoutMs, totalTimeoutMs, fetchImpl,
+    })
+    const content = recipeContentSchema.safeParse(result.content)
+    if (!content.success) throw RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', result.invocation)
+    return { content: content.data, invocation: result.invocation }
   }
 }

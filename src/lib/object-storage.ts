@@ -1,9 +1,10 @@
 /**
  * [INPUT]: 使用 S3 双端点配置、AWS SDK 和媒体 MIME 白名单。
- * [OUTPUT]: 生成媒体对象键。提供仅创建对象的 PUT 签名、下载签名、核验和删除。
+ * [OUTPUT]: 生成媒体对象键。提供仅创建对象的 PUT 签名、下载签名、核验、限量读取和删除。
  * [POS]: 内部端点执行对象操作。对外端点仅用于签名。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { Readable } from 'node:stream'
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { z } from 'zod'
@@ -40,6 +41,7 @@ export interface ObjectStorage {
     expiresInSeconds?: number
   }): Promise<PresignedDownload>
   headObject(objectKey: string): Promise<StoredObjectHead | null>
+  getObject(objectKey: string): Promise<{ bytes: Uint8Array; contentType: string | null } | null>
   deleteObject(objectKey: string): Promise<void>
 }
 
@@ -118,6 +120,30 @@ export function createS3ObjectStorage(config: ReturnType<typeof getStorageConfig
       } catch (error) {
         if (isMissingObject(error)) return null
         throw new Error('对象存储核验失败')
+      }
+    },
+
+    async getObject(objectKey) {
+      let body: Readable | undefined
+      try {
+        const result = await internalClient.send(new GetObjectCommand({ Bucket: config.bucket, Key: objectKey }))
+        if (!(result.Body instanceof Readable)) throw new Error()
+        body = result.Body
+        if (result.ContentLength !== undefined && result.ContentLength > config.maxBytes) throw new Error()
+
+        const chunks: Buffer[] = []
+        let length = 0
+        for await (const value of body) {
+          const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value)
+          length += chunk.length
+          if (length > config.maxBytes) throw new Error()
+          chunks.push(chunk)
+        }
+        return { bytes: Buffer.concat(chunks, length), contentType: result.ContentType ?? null }
+      } catch (error) {
+        body?.destroy()
+        if (isMissingObject(error)) return null
+        throw new Error('对象存储读取失败')
       }
     },
 
