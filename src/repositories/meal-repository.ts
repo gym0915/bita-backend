@@ -180,9 +180,9 @@ export function createMealRepository(db: Database) {
       baseSnapshotId: string
       snapshot: MealNutritionSnapshot | null
       response: MealEditResponsePayload
-      provider: string
-      modelName: string
-      promptVersion: string
+      provider: string | null
+      modelName: string | null
+      promptVersion: string | null
     }) {
       const { userId, mealId, jobId, editId, baseSnapshotId, snapshot, response, provider, modelName, promptVersion } = input
       const activeMeal = activeOwnedMeal(input)

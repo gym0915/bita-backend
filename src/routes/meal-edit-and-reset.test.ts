@@ -232,6 +232,146 @@ function responsesGenerator(fetchImpl: typeof fetch) {
   }), fetchImpl)
 }
 
+test('食记编辑的重试与终态日志分别保留解析和审计拒绝原因', async (t) => {
+  const user = await makeAccount()
+  const snapshot = makeSnapshot()
+  snapshot.foods[0].ingredients = [{
+    id: randomUUID(), name: '鸡蛋', role: 'main', category: 'eggs', emoji: '🥚',
+    eaten: true, isDeleted: false, nutrition: snapshot.foods[0].nutrition,
+    assumption: null, estimatedEatenGrams: 100, estimatedRetainedGrams: 100,
+  }]
+  const fixture = await makeMeal(user, snapshot)
+  const text = '用户原话只用于请求'
+  const submission = await readSubmission(await submit(user, inputFor(fixture, text)))
+  const edited = toMealEditPromptSnapshot(fixture.snapshot.snapshotJson)
+  const [food] = edited.foods
+  food.eaten = false
+  const [ingredient] = food.ingredients
+  ingredient.assumption = '只出现在模型食材里的值'
+  ingredient.estimated_retained_grams = 80
+  const change = { food_id: food.id, ingredient_id: null, before: '一碗',
+    after: '未食用', display_text: '该道食物未食用', status: 'modify' }
+  let calls = 0
+  const generate = responsesGenerator(async () => {
+    calls += 1
+    const events = [
+      { type: 'response.output_text.delta', delta: '{流中原文' },
+      { type: 'response.completed' },
+    ]
+    return calls === 1 ? new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''))
+      : modelStream({ snapshot: edited, changes: [change], unresolved: [], summary: '模型私有原文' })
+  })
+  const worker = createAiJobWorker(createWorkerJobRepository(db), generate, prompts)
+  const log = t.mock.method(console, 'log', () => {})
+  await assert.rejects(worker.processJob(submission.job.id, queueName, 1), /AI_OUTPUT_INVALID/)
+  await worker.processJob(submission.job.id, queueName, 2)
+
+  const logs = log.mock.calls.map(call => String(call.arguments[0]))
+  const failures = logs.map(line => JSON.parse(line)).filter(entry => entry.errorCode === 'AI_OUTPUT_INVALID')
+  assert.deepEqual(failures.map(entry => [entry.jobId, entry.attemptCount, entry.event,
+    entry.validationStage, entry.validationRule, entry.fieldPath, entry.changedFields]), [
+    [submission.job.id, 1, 'job_retry', 'response_decode', 'OUTPUT_JSON_OBJECT_INVALID', undefined, undefined],
+    [submission.job.id, 2, 'job_failed', 'meal_edit_validation', 'UNEATEN_INGREDIENT_FIELDS_CHANGED',
+      'snapshot.foods.0.ingredients.0', ['estimatedRetainedGrams']],
+  ])
+  for (const value of [text, '流中原文', '模型私有原文', '只出现在模型食材里的值']) {
+    assert.ok(logs.every(line => !line.includes(value)))
+  }
+  assert.equal((await getEdit(submission.editId)).status, 'failed')
+  assert.equal((await getMeal(fixture.meal.id)).currentSnapshotId, fixture.snapshot.id)
+
+  ingredient.estimated_retained_grams = 100
+  const retry = await readSubmission(await submit(user, {
+    ...inputFor(fixture, text), retryOfJobId: submission.job.id,
+  }))
+  await worker.processJob(retry.job.id, queueName, 1)
+  const saved = mealEditResultSchema.parse((await detail(user, retry.job.id)).result)
+  assert.equal(saved.editStatus, 'succeeded')
+  const [, updated] = await getSnapshots(fixture.meal.id)
+  assert.equal(updated.snapshotJson.foods[0].ingredients[0].assumption, null)
+  assert.equal(updated.snapshotJson.foods[0].ingredients[0].estimatedRetainedGrams, 100)
+  assert.equal(updated.snapshotJson.foods[0].ingredients[0].estimatedEatenGrams, 0)
+})
+
+test('多项食物未指明没吃哪项时直接追问，回答后只更新指定食物', async () => {
+  const user = await makeAccount()
+  const fixture = await makeMeal(user)
+  const { meal, snapshot } = fixture
+  const original = await getMeal(meal.id)
+  const edited = toMealEditPromptSnapshot(snapshot.snapshotJson)
+  const [rice] = edited.foods
+  rice.eaten = false
+  rice.estimated_eaten_grams = 0
+  rice.nutrition = { energy_kcal: 0, protein_g: 0, fat_g: 0, carbs_g: 0, fiber_g: 0 }
+  let calls = 0
+  let instructions = ''
+  const worker = createAiJobWorker(createWorkerJobRepository(db), async (input) => {
+    calls += 1
+    instructions = input.instructions
+    return responsesGenerator(async () => modelStream({
+      snapshot: edited,
+      changes: [{ food_id: rice.id, ingredient_id: null, before: '一碗',
+        after: '未食用', display_text: '米饭未食用', status: 'modify' }],
+      unresolved: [], summary: '已记下米饭没吃。',
+    }))(input)
+  }, prompts)
+  const message = '我没吃。'
+  const first = await readSubmission(await submit(user, inputFor(fixture, message)))
+  await worker.processJob(first.job.id, queueName, 1)
+  const firstResult = await detail(user, first.job.id)
+  const result = mealEditResultSchema.parse(firstResult.result)
+  const question = '你是这餐都没吃，还是只没吃米饭或青菜？'
+  assert.equal(firstResult.job.status, 'succeeded')
+  assert.deepEqual([result.editStatus, result.resultSnapshotId, result.response.changes, result.response.unresolved],
+    ['unchanged', null, [], [question]])
+  assert.equal(calls, 0)
+  assert.deepEqual(await getInvocations(first.job.id), [])
+  assert.deepEqual((await getSnapshots(meal.id)).map(({ id }) => id), [snapshot.id])
+  const synced = await readSyncedMeal(user, original.syncSeq, meal.id)
+  assert.equal(synced.data.currentSnapshotId, snapshot.id)
+  assert.deepEqual(synced.data.edits[0]?.response?.unresolved, [question])
+
+  const followUp = { previousMessage: message, question }
+  const next = await readSubmission(await submit(user, {
+    ...inputFor(fixture, '只没吃米饭'), followUp,
+  }))
+  await worker.processJob(next.job.id, queueName, 1)
+  assert.equal((await detail(user, next.job.id)).job.status, 'succeeded')
+  assert.equal(calls, 1)
+  assert.ok(instructions.includes(JSON.stringify(followUp)))
+  const [, v2] = await getSnapshots(meal.id)
+  assert.equal(v2.snapshotJson.foods[0].eaten, false)
+  assert.deepEqual(v2.snapshotJson.foods[1], snapshot.snapshotJson.foods[1])
+})
+
+test('明确范围、已有追问或只有一项食物时交给模型', async () => {
+  const user = await makeAccount()
+  const cases = [
+    { message: '这餐都没吃', followUp: null, singleFood: false },
+    { message: '米饭我没吃', followUp: null, singleFood: false },
+    { message: '我没吃', followUp: { previousMessage: '米饭', question: '米饭吃了吗？' }, singleFood: false },
+    { message: '我没有吃！', followUp: null, singleFood: true },
+  ]
+  const calls: string[] = []
+  const worker = createAiJobWorker(createWorkerJobRepository(db), async (input) => {
+    assert.equal(input.jobType, 'meal_edit')
+    calls.push(input.payload.message)
+    return responsesGenerator(async () => modelStream({
+      snapshot: null, changes: [], unresolved: [], summary: '收到。',
+    }))(input)
+  }, prompts)
+  for (const { message, followUp, singleFood } of cases) {
+    const snapshot = makeSnapshot()
+    if (singleFood) snapshot.foods[1].isDeleted = true
+    const fixture = await makeMeal(user, snapshot)
+    const submission = await readSubmission(await submit(user, { ...inputFor(fixture, message), followUp }))
+    await worker.processJob(submission.job.id, queueName, 1)
+    assert.equal((await detail(user, submission.job.id)).job.status, 'succeeded')
+    assert.equal((await getInvocations(submission.job.id)).length, 1)
+  }
+  assert.deepEqual(calls, cases.map(({ message }) => message))
+})
+
 test('实际队列消费写入 v2，追问只推进同步，重复重置只发号一次', async (t) => {
   const user = await makeAccount()
   const fixture = await makeMeal(user)

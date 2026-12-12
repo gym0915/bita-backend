@@ -62,18 +62,27 @@ export const recipeGenerationErrors = {
 
 export type RecipeGenerationErrorCode = keyof typeof recipeGenerationErrors
 
+export type OutputValidationDiagnostic = {
+  validationStage: 'response_decode' | 'meal_edit_validation'
+  validationRule: string
+  fieldPath?: string
+  changedFields?: string[]
+}
+
 export class RecipeGenerationError extends Error {
   constructor(
     readonly code: RecipeGenerationErrorCode,
     readonly userMessage: string,
     readonly retryable: boolean,
     readonly invocation: RecipeInvocationMetrics,
+    readonly validation?: OutputValidationDiagnostic,
   ) {
     super(code)
   }
 
-  static fromCode(code: RecipeGenerationErrorCode, invocation: RecipeInvocationMetrics) {
+  static fromCode(code: RecipeGenerationErrorCode, invocation: RecipeInvocationMetrics,
+    validation?: OutputValidationDiagnostic) {
     const { userMessage, retryable } = recipeGenerationErrors[code]
-    return new RecipeGenerationError(code, userMessage, retryable, invocation)
+    return new RecipeGenerationError(code, userMessage, retryable, invocation, validation)
   }
 }

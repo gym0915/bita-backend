@@ -26,6 +26,10 @@ type WorkerLogEntry = {
   model?: string
   totalTokens?: number | null
   errorCode?: string
+  validationStage?: string
+  validationRule?: string
+  fieldPath?: string
+  changedFields?: string[]
 }
 type Failure = {
   code: string
@@ -35,9 +39,11 @@ type Failure = {
 
 export function logWorkerEvent({
   event, jobId, status, attemptCount, maxAttempts, durationMs, model, totalTokens, errorCode,
+  validationStage, validationRule, fieldPath, changedFields,
 }: WorkerLogEntry, level: 'log' | 'warn' = 'log') {
   console[level](JSON.stringify({
     event, jobId, status, attemptCount, maxAttempts, durationMs, model, totalTokens, errorCode,
+    validationStage, validationRule, fieldPath, changedFields,
   }))
 }
 

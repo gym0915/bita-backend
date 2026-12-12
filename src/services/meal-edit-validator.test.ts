@@ -189,11 +189,13 @@ test('拒绝未声明食材、标为 keep 的食物和食材被静默改写', ()
   invalid(raw, base)
 })
 
-test('整道未食用归零食物和活跃食材，保留历史软删食材', () => {
+test('整道未食用归零摄入，保留食材原估算说明和历史软删食材', () => {
   const base = makeSnapshot()
+  base.foods[0].ingredients[0].assumption = null
   base.foods[0].ingredients[1].isDeleted = true
   const raw = reply(base, [change()])
   raw.snapshot.foods[0].eaten = false
+  raw.snapshot.foods[0].ingredients[0].assumption = '按未食用归零'
   const result = validateMealEditOutput(raw, base)
   assert.deepEqual(result.snapshot?.foods[0], {
     ...base.foods[0], eaten: false, estimatedEatenGrams: 0, nutrition: zeroNutrition,

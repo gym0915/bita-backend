@@ -161,6 +161,9 @@ export async function invokeDeepSeekResponses({
   }
   const metrics = () => ({ ...invocation, latencyMs: Math.round(performance.now() - start) })
   const failure = (code: RecipeGenerationErrorCode) => RecipeGenerationError.fromCode(code, metrics())
+  const invalidOutput = (validationRule: string) => RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', metrics(), {
+    validationStage: 'response_decode', validationRule,
+  })
 
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -200,7 +203,7 @@ export async function invokeDeepSeekResponses({
       void response.body?.cancel().catch(() => {})
       throw failure(httpErrorCode(response.status))
     }
-    if (!response.body) throw failure('AI_OUTPUT_INVALID')
+    if (!response.body) throw invalidOutput('MISSING_RESPONSE_BODY')
 
     let completed = false
     let receivedDelta = false
@@ -213,7 +216,7 @@ export async function invokeDeepSeekResponses({
       try {
         event = JSON.parse(data)
       } catch {
-        throw failure('AI_OUTPUT_INVALID')
+        throw invalidOutput('INVALID_STREAM_EVENT_JSON')
       }
 
       switch (event?.type) {
@@ -233,19 +236,20 @@ export async function invokeDeepSeekResponses({
           break
         case 'response.incomplete':
           readUsage(invocation, event.response?.usage)
-          throw failure('AI_OUTPUT_INVALID')
+          throw invalidOutput('RESPONSE_INCOMPLETE')
         case 'response.failed':
           readUsage(invocation, event.response?.usage)
           throw failure('AI_UPSTREAM_ERROR')
       }
     })
 
-    if (!completed || !outputText.trim()) throw failure('AI_OUTPUT_INVALID')
+    if (!completed) throw invalidOutput('MISSING_COMPLETED_EVENT')
+    if (!outputText.trim()) throw invalidOutput('EMPTY_OUTPUT_TEXT')
     try {
       const content = extractJsonObject(outputText)
       return { content, invocation: metrics() }
     } catch {
-      throw failure('AI_OUTPUT_INVALID')
+      throw invalidOutput('OUTPUT_JSON_OBJECT_INVALID')
     }
   } catch (error) {
     if (controller.signal.aborted) throw failure('AI_TIMEOUT')
