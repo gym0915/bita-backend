@@ -17,10 +17,10 @@ import { createDatabase } from '../db/client.js'
 import { createQueue, enqueueRecipeGenerateJob, QUEUE_NAMES, startQueue } from '../db/queue.js'
 import { aiJobs, promptInvocations, recipes, refreshSessions, users } from '../db/schema.js'
 import { createAccessTokens } from '../lib/jwt.js'
-import { jobDetailResponseSchema } from '../schemas/jobs.js'
-import { RECIPE_SCHEMA_VERSION, recipeContentSchema } from '../schemas/recipe.js'
 import { allocateNextSyncSeq } from '../repositories/sync-repository.js'
 import { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
+import { jobDetailResponseSchema } from '../schemas/jobs.js'
+import { RECIPE_SCHEMA_VERSION, recipeContentSchema } from '../schemas/recipe.js'
 import { createMockRecipeGenerator } from './mock-recipe-generator.js'
 import { RecipeGenerationError, type RecipeInvocationMetrics } from './recipe-generator.js'
 import { createRecipeJobWorker } from './recipe-job-worker.js'
@@ -40,9 +40,15 @@ const sourceText = '番茄鸡蛋羹'
 const failureCode = 'AI_UPSTREAM_ERROR'
 const fakeKey = 'test-only-provider-key'
 const invocation: RecipeInvocationMetrics = {
-  provider: 'deepseek', model: 'deepseek-flash', promptVersion: 'recipe-structuring-prompt-v1.2.0',
-  providerRequestId: 'provider-id-1', inputTokens: 20, outputTokens: 14, reasoningTokens: 4,
-  totalTokens: 34, latencyMs: 35,
+  provider: 'deepseek',
+  model: 'deepseek-flash',
+  promptVersion: 'recipe-structuring-prompt-v1.2.0',
+  providerRequestId: 'provider-id-1',
+  inputTokens: 20,
+  outputTokens: 14,
+  reasoningTokens: 4,
+  totalTokens: 34,
+  latencyMs: 35,
 }
 const generate = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: true })
 
@@ -68,8 +74,9 @@ before(async () => {
   databaseUrl = url.href
   database = createDatabase(databaseUrl)
   db = database.db
-  const { rows } = await database.pool.query<{ name: string }>('SELECT current_database() AS name')
-    .catch(() => { throw new Error('无法连接 bita_test，请检查测试数据库配置') })
+  const { rows } = await database.pool.query<{ name: string }>('SELECT current_database() AS name').catch(() => {
+    throw new Error('无法连接 bita_test，请检查测试数据库配置')
+  })
   assert.equal(rows[0]?.name, 'bita_test')
   await migrate(db, { migrationsFolder: './drizzle' })
 
@@ -81,12 +88,15 @@ before(async () => {
 
   const [account] = await db.insert(users).values({ displayName: 'Worker 测试账号' }).returning({ id: users.id })
   userId = account.id
-  const [{ id }] = await db.insert(refreshSessions).values({
-    userId,
-    installationId: randomUUID(),
-    refreshTokenHash: randomUUID(),
-    expiresAt: new Date(Date.now() + settings.refreshTokenTtl * 1000),
-  }).returning({ id: refreshSessions.id })
+  const [{ id }] = await db
+    .insert(refreshSessions)
+    .values({
+      userId,
+      installationId: randomUUID(),
+      refreshTokenHash: randomUUID(),
+      expiresAt: new Date(Date.now() + settings.refreshTokenTtl * 1000),
+    })
+    .returning({ id: refreshSessions.id })
   token = await createAccessTokens(settings.jwtSecret, settings.accessTokenTtl).sign(userId, id)
 })
 
@@ -143,7 +153,10 @@ function findRecipes(jobId: string) {
 }
 
 function findInvocations(jobId: string) {
-  return db.select().from(promptInvocations).where(eq(promptInvocations.jobId, jobId))
+  return db
+    .select()
+    .from(promptInvocations)
+    .where(eq(promptInvocations.jobId, jobId))
     .orderBy(asc(promptInvocations.attemptNumber))
 }
 
@@ -177,13 +190,17 @@ test('独立 Worker 恢复消费，pg-boss 重试耗尽后同步失败，并可�
   })
   let stdout = ''
   let stderr = ''
-  child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk })
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk })
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    stdout += chunk
+  })
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk
+  })
   const closed = once(child, 'close')
   try {
     const deadline = performance.now() + 45_000
     while (performance.now() < deadline && child.exitCode === null) {
-      if (await queueState(failure.id) === 'failed') break
+      if ((await queueState(failure.id)) === 'failed') break
       await setTimeout(100)
     }
     assert.equal(await queueState(id), 'completed')
@@ -206,13 +223,17 @@ test('独立 Worker 恢复消费，pg-boss 重试耗尽后同步失败，并可�
   assert.equal(stderr, '')
   assert.ok(!stdout.includes(fakeKey))
   assert.ok(!stdout.includes('原文机密'))
-  const entries = stdout.trim().split('\n').map((line) => JSON.parse(line))
+  const entries = stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
   const events = entries.map(({ event }) => event)
   assert.equal(events[0], 'worker_started')
   assert.equal(events.at(-1), 'worker_stopped')
-  assert.deepEqual(entries.filter(({ jobId }) => jobId === failure.id).map(({ event }) => event), [
-    'job_processing', 'job_retry', 'job_processing', 'job_failed',
-  ])
+  assert.deepEqual(
+    entries.filter(({ jobId }) => jobId === failure.id).map(({ event }) => event),
+    ['job_processing', 'job_retry', 'job_processing', 'job_failed'],
+  )
 })
 
 test('消费后 API 返回完整食谱 v1，重放终态和缺失任务直接跳过', async () => {
@@ -221,15 +242,19 @@ test('消费后 API 返回完整食谱 v1，重放终态和缺失任务直接跳
   const repository = createWorkerJobRepository(db)
   const measuredWorker = createRecipeJobWorker(repository, async (input) => {
     calls += 1
-    return { ...await generate(input), invocation }
+    return { ...(await generate(input)), invocation }
   })
   await measuredWorker.processJob(id)
   await measuredWorker.processJob(id)
   await measuredWorker.processJob(randomUUID())
   assert.equal(calls, 1)
   const record = {
-    ...invocation, jobId: id, userId: userId!, attemptNumber: 1,
-    status: 'succeeded' as const, errorCode: null,
+    ...invocation,
+    jobId: id,
+    userId: userId!,
+    attemptNumber: 1,
+    status: 'succeeded' as const,
+    errorCode: null,
   }
   await repository.recordInvocation({ ...record, totalTokens: 99 })
   const [{ id: invocationId, createdAt, ...storedInvocation }, ...duplicates] = await findInvocations(id)
@@ -259,9 +284,17 @@ test('重投 processing 任务时复用来源任务的已有食谱', async () =>
   const { content } = await generate({ jobId: id, userId: userId!, sourceText })
   const [existing] = await db.transaction(async (tx) => {
     const syncSeq = await allocateNextSyncSeq(tx, userId!)
-    return tx.insert(recipes).values({
-      userId: userId!, sourceJobId: id, title: content.name, sourceText, contentJson: content, syncSeq,
-    }).returning({ id: recipes.id })
+    return tx
+      .insert(recipes)
+      .values({
+        userId: userId!,
+        sourceJobId: id,
+        title: content.name,
+        sourceText,
+        contentJson: content,
+        syncSeq,
+      })
+      .returning({ id: recipes.id })
   })
 
   await worker.processJob(id)
@@ -269,7 +302,10 @@ test('重投 processing 任务时复用来源任务的已有食谱', async () =>
   assert.equal(job.attemptCount, 2)
   assert.equal(job.status, 'succeeded')
   assert.equal(job.resultRecipeId, existing.id)
-  assert.deepEqual((await findRecipes(id)).map(({ id }) => id), [existing.id])
+  assert.deepEqual(
+    (await findRecipes(id)).map(({ id }) => id),
+    [existing.id],
+  )
 })
 
 test('首次失败保持 processing，第二次失败收口并允许提交新任务', async (t) => {
@@ -288,20 +324,38 @@ test('首次失败保持 processing，第二次失败收口并允许提交新任
   await worker.processJob(id)
   assert.equal((await readJob(id)).attemptCount, 2)
   assert.equal((await findRecipes(id)).length, 0)
-  assert.deepEqual((await findInvocations(id)).map(({ attemptNumber, status, errorCode }) => ({
-    attemptNumber, status, errorCode,
-  })), [
-    { attemptNumber: 1, status: 'failed', errorCode: failureCode },
-    { attemptNumber: 2, status: 'failed', errorCode: failureCode },
-  ])
+  assert.deepEqual(
+    (await findInvocations(id)).map(({ attemptNumber, status, errorCode }) => ({
+      attemptNumber,
+      status,
+      errorCode,
+    })),
+    [
+      { attemptNumber: 1, status: 'failed', errorCode: failureCode },
+      { attemptNumber: 2, status: 'failed', errorCode: failureCode },
+    ],
+  )
 
-  const allowedKeys = new Set(['event', 'jobId', 'status', 'attemptCount', 'maxAttempts', 'durationMs', 'model', 'totalTokens', 'errorCode'])
-  assert.deepEqual(log.mock.calls.map(({ arguments: [line] }) => {
-    assert.ok(!String(line).includes(secretText))
-    const entry = JSON.parse(String(line))
-    assert.ok(Object.keys(entry).every((key) => allowedKeys.has(key)))
-    return entry.event
-  }), ['job_processing', 'job_retry', 'job_processing', 'job_failed', 'job_already_terminal'])
+  const allowedKeys = new Set([
+    'event',
+    'jobId',
+    'status',
+    'attemptCount',
+    'maxAttempts',
+    'durationMs',
+    'model',
+    'totalTokens',
+    'errorCode',
+  ])
+  assert.deepEqual(
+    log.mock.calls.map(({ arguments: [line] }) => {
+      assert.ok(!String(line).includes(secretText))
+      const entry = JSON.parse(String(line))
+      assert.ok(Object.keys(entry).every((key) => allowedKeys.has(key)))
+      return entry.event
+    }),
+    ['job_processing', 'job_retry', 'job_processing', 'job_failed', 'job_already_terminal'],
+  )
   log.mock.restore()
 
   const retry = await submit(sourceText, id)
@@ -322,7 +376,9 @@ test('非法生成结果和缺少原文均进入失败分支', async () => {
   assert.equal((await findInvocations(invalidContentJob.id))[0]?.errorCode, 'AI_OUTPUT_INVALID')
 
   const invalidInputJob = await submit()
-  await db.update(aiJobs).set({ inputPayload: { sourceText: 123 }, maxAttempts: 1 })
+  await db
+    .update(aiJobs)
+    .set({ inputPayload: { sourceText: 123 }, maxAttempts: 1 })
     .where(eq(aiJobs.id, invalidInputJob.id))
   await worker.processJob(invalidInputJob.id)
   const invalid = await readJob(invalidInputJob.id)
@@ -339,7 +395,7 @@ test('可重试错误独立记账，第二次成功后仅保存一份食谱', as
   const retryingWorker = createRecipeJobWorker(createWorkerJobRepository(db), async (input) => {
     calls += 1
     if (calls === 1) throw RecipeGenerationError.fromCode('AI_TIMEOUT', invocation)
-    return { ...await generate(input), invocation: { ...invocation, providerRequestId: 'provider-id-2' } }
+    return { ...(await generate(input)), invocation: { ...invocation, providerRequestId: 'provider-id-2' } }
   })
 
   await assert.rejects(retryingWorker.processJob(id), { message: 'AI_TIMEOUT' })
@@ -379,9 +435,10 @@ test('不可重试错误记账后直接结束消费，终态重投跳过生成',
   assert.equal(job.errorCode, 'AI_AUTH_FAILED')
   assert.equal(job.errorMessage, '食谱整理服务暂不可用，请稍后再试')
   const rows = await findInvocations(id)
-  assert.deepEqual(rows.map(({ attemptNumber, status, errorCode }) => ({ attemptNumber, status, errorCode })), [
-    { attemptNumber: 1, status: 'failed', errorCode: 'AI_AUTH_FAILED' },
-  ])
+  assert.deepEqual(
+    rows.map(({ attemptNumber, status, errorCode }) => ({ attemptNumber, status, errorCode })),
+    [{ attemptNumber: 1, status: 'failed', errorCode: 'AI_AUTH_FAILED' }],
+  )
 })
 
 test('记账失败仅记录脱敏告警，食谱仍然落库', async (t) => {
@@ -389,12 +446,15 @@ test('记账失败仅记录脱敏告警，食谱仍然落库', async (t) => {
   const { id } = await submit(secretText)
   const log = t.mock.method(console, 'log', () => {})
   const warn = t.mock.method(console, 'warn', () => {})
-  const billingFailingWorker = createRecipeJobWorker({
-    ...createWorkerJobRepository(db),
-    async recordInvocation() {
-      throw new Error(fakeKey + ' ' + secretText)
+  const billingFailingWorker = createRecipeJobWorker(
+    {
+      ...createWorkerJobRepository(db),
+      async recordInvocation() {
+        throw new Error(fakeKey + ' ' + secretText)
+      },
     },
-  }, async (input) => ({ ...await generate(input), invocation }))
+    async (input) => ({ ...(await generate(input)), invocation }),
+  )
 
   await billingFailingWorker.processJob(id)
   assert.equal((await readJob(id)).status, 'succeeded')
@@ -403,7 +463,9 @@ test('记账失败仅记录脱敏告警，食谱仍然落库', async (t) => {
 
   assert.equal(warn.mock.callCount(), 1)
   const calls = [...log.mock.calls, ...warn.mock.calls]
-  for (const { arguments: [line] } of calls) {
+  for (const {
+    arguments: [line],
+  } of calls) {
     assert.ok(!String(line).includes(fakeKey))
     assert.ok(!String(line).includes(secretText))
   }
@@ -416,12 +478,15 @@ test('记账失败仅记录脱敏告警，食谱仍然落库', async (t) => {
 
 test('食谱写库失败后保留独立写入的调用记录', async () => {
   const { id } = await submit()
-  const storageFailingWorker = createRecipeJobWorker({
-    ...createWorkerJobRepository(db),
-    async completeJob() {
-      throw new Error('模拟食谱事务失败')
+  const storageFailingWorker = createRecipeJobWorker(
+    {
+      ...createWorkerJobRepository(db),
+      async completeJob() {
+        throw new Error('模拟食谱事务失败')
+      },
     },
-  }, generate)
+    generate,
+  )
 
   await assert.rejects(storageFailingWorker.processJob(id), { message: 'WORKER_DB_ERROR' })
   assert.equal((await readJob(id)).status, 'processing')

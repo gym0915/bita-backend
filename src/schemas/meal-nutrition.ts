@@ -46,36 +46,42 @@ function hasValidEatenGrams(item: z.infer<typeof mealNutritionItemSchema>) {
 
 const uneatenGramsIssue = { path: ['estimatedEatenGrams'], message: '未食用时摄入克重必须为零' }
 
-export const mealNutritionIngredientSchema = mealNutritionItemSchema.extend({
-  estimatedRetainedGrams: nonNegativeFiniteNullable,
-  role: z.enum(MEAL_INGREDIENT_ROLES).default('main'),
-}).refine(hasValidEatenGrams, uneatenGramsIssue)
+export const mealNutritionIngredientSchema = mealNutritionItemSchema
+  .extend({
+    estimatedRetainedGrams: nonNegativeFiniteNullable,
+    role: z.enum(MEAL_INGREDIENT_ROLES).default('main'),
+  })
+  .refine(hasValidEatenGrams, uneatenGramsIssue)
 
-export const mealNutritionFoodSchema = mealNutritionItemSchema.extend({
-  quantityText: nullableText,
-  estimatedGrams: nonNegativeFiniteNullable,
-  ingredients: z.array(mealNutritionIngredientSchema),
-}).refine(hasValidEatenGrams, uneatenGramsIssue)
+export const mealNutritionFoodSchema = mealNutritionItemSchema
+  .extend({
+    quantityText: nullableText,
+    estimatedGrams: nonNegativeFiniteNullable,
+    ingredients: z.array(mealNutritionIngredientSchema),
+  })
+  .refine(hasValidEatenGrams, uneatenGramsIssue)
 
-export const mealNutritionSnapshotSchema = z.object({
-  name: nonEmptyText,
-  summary: z.string(),
-  foods: z.array(mealNutritionFoodSchema),
-}).superRefine(({ foods }, ctx) => {
-  const ids = new Set<string>()
-  function checkId(id: string, path: (string | number)[]) {
-    const key = id.toLowerCase()
-    if (ids.has(key)) ctx.addIssue({ code: 'custom', path, message: '食物与食材 ID 必须在快照内唯一' })
-    ids.add(key)
-  }
+export const mealNutritionSnapshotSchema = z
+  .object({
+    name: nonEmptyText,
+    summary: z.string(),
+    foods: z.array(mealNutritionFoodSchema),
+  })
+  .superRefine(({ foods }, ctx) => {
+    const ids = new Set<string>()
+    function checkId(id: string, path: (string | number)[]) {
+      const key = id.toLowerCase()
+      if (ids.has(key)) ctx.addIssue({ code: 'custom', path, message: '食物与食材 ID 必须在快照内唯一' })
+      ids.add(key)
+    }
 
-  foods.forEach((food, foodIndex) => {
-    checkId(food.id, ['foods', foodIndex, 'id'])
-    food.ingredients.forEach((ingredient, ingredientIndex) => {
-      checkId(ingredient.id, ['foods', foodIndex, 'ingredients', ingredientIndex, 'id'])
+    foods.forEach((food, foodIndex) => {
+      checkId(food.id, ['foods', foodIndex, 'id'])
+      food.ingredients.forEach((ingredient, ingredientIndex) => {
+        checkId(ingredient.id, ['foods', foodIndex, 'ingredients', ingredientIndex, 'id'])
+      })
     })
   })
-})
 
 export const mealEditChangeSchema = z.object({
   foodId: z.uuid(),
@@ -103,7 +109,7 @@ export type MealNutritionSnapshot = z.infer<typeof mealNutritionSnapshotSchema>
 export type MealNutritionTotals = z.infer<typeof mealNutritionTotalsSchema>
 
 export function computeMealNutritionTotals(snapshot: MealNutritionSnapshot): MealNutritionTotals {
-  const included = snapshot.foods.filter(food => !food.isDeleted && food.eaten)
+  const included = snapshot.foods.filter((food) => !food.isDeleted && food.eaten)
 
   function total(key: keyof MealNutritionTotals) {
     if (!included.length) return 0

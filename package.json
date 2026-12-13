@@ -8,8 +8,12 @@
     "start:worker": "tsx src/worker.ts",
     "test": "tsx --test --test-concurrency=1 src/schemas/*.test.ts src/routes/*.test.ts src/services/*.test.ts src/prompts/*.test.ts src/repositories/*.test.ts src/lib/*.test.ts",
     "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "db:check": "drizzle-kit generate && git diff --exit-code drizzle/ && test -z \"$(git ls-files --others --exclude-standard drizzle/)\"",
+    "ci": "pnpm typecheck && pnpm lint && pnpm db:check && pnpm test",
     "dev:create-user": "tsx src/scripts/dev-create-user.ts"
   },
   "devEngines": {
@@ -35,6 +39,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
     "@types/node": "26.6.11",
     "@types/pg": "8.23.1",
     "drizzle-kit": "0.31.11",

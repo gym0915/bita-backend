@@ -8,7 +8,10 @@ import type { Context, ErrorHandler } from 'hono'
 import { AppError, errors } from '../lib/errors.js'
 
 export function errorResponse(
-  c: Context, code: keyof typeof errors, message: string = errors[code].message, details?: Record<string, unknown>,
+  c: Context,
+  code: keyof typeof errors,
+  message: string = errors[code].message,
+  details?: Record<string, unknown>,
 ) {
   return c.json(details === undefined ? { code, message } : { code, message, details }, errors[code].status)
 }

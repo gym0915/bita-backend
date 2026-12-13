@@ -20,17 +20,45 @@ const unknownNutrition = { energyKcal: null, proteinG: null, fatG: null, carbsG:
 const zeroNutrition = { energyKcal: 0, proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 }
 
 function makeSnapshot(): MealNutritionSnapshot {
-  const item = { category: null, emoji: null, estimatedEatenGrams: 100, eaten: true, isDeleted: false, assumption: null }
+  const item = {
+    category: null,
+    emoji: null,
+    estimatedEatenGrams: 100,
+    eaten: true,
+    isDeleted: false,
+    assumption: null,
+  }
   const food = {
-    ...item, quantityText: '1份', estimatedGrams: 100,
+    ...item,
+    quantityText: '1份',
+    estimatedGrams: 100,
     nutrition: { energyKcal: 150, proteinG: 8, fatG: 8, carbsG: 6, fiberG: 1 },
   }
   return {
-    name: '午餐', summary: '炒蛋配米饭', foods: [
+    name: '午餐',
+    summary: '炒蛋配米饭',
+    foods: [
       {
-        ...food, id: foodId, name: '炒蛋', ingredients: [
-          { ...item, id: ingredientId, name: '鸡蛋', role: 'main', estimatedRetainedGrams: 90, nutrition: unknownNutrition },
-          { ...item, id: anotherIngredientId, name: '油', role: 'seasoning', estimatedRetainedGrams: 10, nutrition: unknownNutrition },
+        ...food,
+        id: foodId,
+        name: '炒蛋',
+        ingredients: [
+          {
+            ...item,
+            id: ingredientId,
+            name: '鸡蛋',
+            role: 'main',
+            estimatedRetainedGrams: 90,
+            nutrition: unknownNutrition,
+          },
+          {
+            ...item,
+            id: anotherIngredientId,
+            name: '油',
+            role: 'seasoning',
+            estimatedRetainedGrams: 10,
+            nutrition: unknownNutrition,
+          },
         ],
       },
       { ...food, id: anotherFoodId, name: '米饭', ingredients: [] },
@@ -41,13 +69,22 @@ function makeSnapshot(): MealNutritionSnapshot {
 type ChangeStatus = MealEditResponsePayload['changes'][number]['status']
 function change(status: ChangeStatus = 'modify', food: string = foodId, ingredient: string | null = null) {
   return {
-    food_id: food, ingredient_id: ingredient, status,
-    before: status === 'add' ? null : '原记录', after: '更新后', display_text: ' 已处理 ',
+    food_id: food,
+    ingredient_id: ingredient,
+    status,
+    before: status === 'add' ? null : '原记录',
+    after: '更新后',
+    display_text: ' 已处理 ',
   }
 }
 
 function reply(base: MealNutritionSnapshot, changes: ReturnType<typeof change>[] = []) {
-  return { snapshot: toMealEditPromptSnapshot(base), changes, summary: ' 已处理 ', unresolved: [' 其他食物也没有吃吗？ ', '   '] }
+  return {
+    snapshot: toMealEditPromptSnapshot(base),
+    changes,
+    summary: ' 已处理 ',
+    unresolved: [' 其他食物也没有吃吗？ ', '   '],
+  }
 }
 
 function invalid(raw: unknown, base: MealNutritionSnapshot) {
@@ -56,12 +93,18 @@ function invalid(raw: unknown, base: MealNutritionSnapshot) {
 
 test('空快照返回追问并归一化文案', () => {
   const base = makeSnapshot()
-  const result = validateMealEditOutput({
-    ...reply(base, [change('keep', foodId.toUpperCase(), ingredientId.toUpperCase())]), snapshot: null,
-  }, base)
+  const result = validateMealEditOutput(
+    {
+      ...reply(base, [change('keep', foodId.toUpperCase(), ingredientId.toUpperCase())]),
+      snapshot: null,
+    },
+    base,
+  )
   assert.deepEqual(result, {
-    snapshot: null, response: {
-      summary: '已处理', unresolved: ['其他食物也没有吃吗？'],
+    snapshot: null,
+    response: {
+      summary: '已处理',
+      unresolved: ['其他食物也没有吃吗？'],
       changes: [{ foodId, ingredientId, status: 'keep', before: '原记录', after: '更新后', displayText: '已处理' }],
     },
   })
@@ -71,27 +114,40 @@ test('拒绝缺少必填字段或不合契约的顶层响应', () => {
   const base = makeSnapshot()
   const valid = reply(base)
   for (const raw of [
-    null, 'not JSON',
-    { ...valid, snapshot: undefined }, { ...valid, snapshot: [] },
-    { ...valid, summary: '  ' }, { ...valid, summary: 5 },
-    { ...valid, unresolved: null }, { ...valid, unresolved: [1] },
-    { ...valid, changes: null }, { ...valid, changes: {} },
-  ]) invalid(raw, base)
+    null,
+    'not JSON',
+    { ...valid, snapshot: undefined },
+    { ...valid, snapshot: [] },
+    { ...valid, summary: '  ' },
+    { ...valid, summary: 5 },
+    { ...valid, unresolved: null },
+    { ...valid, unresolved: [1] },
+    { ...valid, changes: null },
+    { ...valid, changes: {} },
+  ])
+    invalid(raw, base)
 })
 
 test('拒绝无效声明、大小写重复目标与空快照实质修改', () => {
   const base = makeSnapshot()
   const keep = change('keep')
   const invalidChanges = [
-    [{ ...keep, food_id: 'invalid' }], [{ ...keep, ingredient_id: 'invalid' }],
-    [{ ...keep, ingredient_id: undefined }], [{ ...keep, status: 'update' }],
-    [{ ...keep, before: null }], [{ ...keep, before: undefined }],
-    [{ ...keep, after: 5 }], [{ ...keep, display_text: '  ' }],
+    [{ ...keep, food_id: 'invalid' }],
+    [{ ...keep, ingredient_id: 'invalid' }],
+    [{ ...keep, ingredient_id: undefined }],
+    [{ ...keep, status: 'update' }],
+    [{ ...keep, before: null }],
+    [{ ...keep, before: undefined }],
+    [{ ...keep, after: 5 }],
+    [{ ...keep, display_text: '  ' }],
     [keep, { ...keep, food_id: foodId.toUpperCase() }],
     [change('keep', foodId, ingredientId), change('keep', foodId.toUpperCase(), ingredientId.toUpperCase())],
-    [change('keep', newFoodId)], [change('keep', foodId, newIngredientId)],
+    [change('keep', newFoodId)],
+    [change('keep', foodId, newIngredientId)],
     [change('keep', anotherFoodId, ingredientId)],
-    [change('modify')], [change('delete')], [change('add', newFoodId)],
+    [change('modify')],
+    [change('delete')],
+    [change('add', newFoodId)],
   ]
   for (const changes of invalidChanges) invalid({ ...reply(base), snapshot: null, changes }, base)
 })
@@ -128,7 +184,9 @@ test('修改食物和食材时清理数量后缀并恢复遗漏的成品克重',
   food.ingredients[0].estimated_eaten_grams = 40
   const result = validateMealEditOutput(raw, base)
   assert.deepEqual(result.snapshot?.foods[0], {
-    ...base.foods[0], estimatedEatenGrams: 45, quantityText: '半份',
+    ...base.foods[0],
+    estimatedEatenGrams: 45,
+    quantityText: '半份',
     nutrition: { ...base.foods[0].nutrition, energyKcal: 75 },
     ingredients: [{ ...base.foods[0].ingredients[0], estimatedEatenGrams: 40 }, base.foods[0].ingredients[1]],
   })
@@ -155,9 +213,14 @@ test('原有 UUID 保留大小写，食材级修改保持原食物字段', () =>
 test('拒绝未声明食物的名称、克重、营养和食用状态变化', () => {
   const base = makeSnapshot()
   for (const fields of [
-    { name: '面条' }, { estimated_grams: 90 }, { estimated_eaten_grams: 90 },
+    { name: '面条' },
+    { estimated_grams: 90 },
+    { estimated_eaten_grams: 90 },
     { nutrition: { ...reply(base).snapshot.foods[0].nutrition, energy_kcal: 90 } },
-    { eaten: false }, { quantity_text: '2份' }, { is_deleted: true }, { assumption: '其他依据' },
+    { eaten: false },
+    { quantity_text: '2份' },
+    { is_deleted: true },
+    { assumption: '其他依据' },
   ]) {
     const raw = reply(base, [change('modify', foodId, ingredientId)])
     raw.snapshot.foods[0].ingredients[0].estimated_eaten_grams = 45
@@ -173,8 +236,13 @@ test('拒绝未声明食物的名称、克重、营养和食用状态变化', ()
 test('拒绝未声明食材、标为 keep 的食物和食材被静默改写', () => {
   const base = makeSnapshot()
   for (const fields of [
-    { name: '鸭蛋' }, { estimated_retained_grams: 50 }, { estimated_eaten_grams: 45 },
-    { role: 'supporting' }, { eaten: false }, { is_deleted: true }, { assumption: '其他依据' },
+    { name: '鸭蛋' },
+    { estimated_retained_grams: 50 },
+    { estimated_eaten_grams: 45 },
+    { role: 'supporting' },
+    { eaten: false },
+    { is_deleted: true },
+    { assumption: '其他依据' },
     { nutrition: { ...reply(base).snapshot.foods[0].ingredients[0].nutrition, energy_kcal: 90 } },
   ]) {
     const raw = reply(base, [change()])
@@ -198,7 +266,10 @@ test('整道未食用归零摄入，保留食材原估算说明和历史软删�
   raw.snapshot.foods[0].ingredients[0].assumption = '按未食用归零'
   const result = validateMealEditOutput(raw, base)
   assert.deepEqual(result.snapshot?.foods[0], {
-    ...base.foods[0], eaten: false, estimatedEatenGrams: 0, nutrition: zeroNutrition,
+    ...base.foods[0],
+    eaten: false,
+    estimatedEatenGrams: 0,
+    nutrition: zeroNutrition,
     ingredients: [
       { ...base.foods[0].ingredients[0], eaten: false, estimatedEatenGrams: 0, nutrition: zeroNutrition },
       base.foods[0].ingredients[1],
@@ -214,7 +285,10 @@ test('仅食材未食用时归零食材克重和五项营养', () => {
   raw.snapshot.foods[0].ingredients[0].eaten = false
   const result = validateMealEditOutput(raw, base)
   assert.deepEqual(result.snapshot?.foods[0].ingredients[0], {
-    ...base.foods[0].ingredients[0], eaten: false, estimatedEatenGrams: 0, nutrition: zeroNutrition,
+    ...base.foods[0].ingredients[0],
+    eaten: false,
+    estimatedEatenGrams: 0,
+    nutrition: zeroNutrition,
   })
   assert.deepEqual(result.snapshot?.foods[0].nutrition, base.foods[0].nutrition)
 })
@@ -225,7 +299,9 @@ test('删除食物自动软删食材且保留删除前数据', () => {
   raw.snapshot.foods[0].is_deleted = true
   const result = validateMealEditOutput(raw, base)
   assert.deepEqual(result.snapshot?.foods[0], {
-    ...base.foods[0], isDeleted: true, ingredients: base.foods[0].ingredients.map((item) => ({ ...item, isDeleted: true })),
+    ...base.foods[0],
+    isDeleted: true,
+    ingredients: base.foods[0].ingredients.map((item) => ({ ...item, isDeleted: true })),
   })
   raw.snapshot.foods[0].ingredients[0].name = '静默篡改'
   invalid(raw, base)
@@ -251,7 +327,10 @@ test('新增食物自带食材，已有食物新增食材需要声明', () => {
   copy.id = newFoodId
   copy.ingredients = [{ ...copy.ingredients[0], id: newIngredientId }]
   raw.snapshot.foods.splice(1, 0, copy)
-  assert.deepEqual(validateMealEditOutput(raw, base).snapshot?.foods.map(({ id }) => id), [foodId, newFoodId, anotherFoodId])
+  assert.deepEqual(
+    validateMealEditOutput(raw, base).snapshot?.foods.map(({ id }) => id),
+    [foodId, newFoodId, anotherFoodId],
+  )
   raw.changes = []
   invalid(raw, base)
 
@@ -273,7 +352,11 @@ test('拒绝新增复合食物缺少角色、包含软删食材或复用已有 U
   food.ingredients = [ingredient]
   raw.snapshot.foods.push(food)
   for (const fields of [
-    { role: undefined }, { role: 'side' }, { is_deleted: true }, { id: foodId.toUpperCase() }, { id: ingredientId.toUpperCase() },
+    { role: undefined },
+    { role: 'side' },
+    { is_deleted: true },
+    { id: foodId.toUpperCase() },
+    { id: ingredientId.toUpperCase() },
   ]) {
     food.ingredients[0] = { ...ingredient }
     Object.assign(food.ingredients[0], fields)
@@ -314,14 +397,23 @@ test('拒绝以食材重排冒充实质修改', () => {
 test('拒绝对不存在目标的变更声明与不符合实际差异的状态', () => {
   const base = makeSnapshot()
   for (const untrue of [
-    change('add'), change('delete'), change(), change('keep', newFoodId),
-    change('add', foodId, ingredientId), change('delete', foodId, ingredientId), change('modify', foodId, ingredientId),
-    change('keep', foodId, newIngredientId), change('modify', anotherFoodId, ingredientId),
-  ]) invalid(reply(base, [untrue]), base)
+    change('add'),
+    change('delete'),
+    change(),
+    change('keep', newFoodId),
+    change('add', foodId, ingredientId),
+    change('delete', foodId, ingredientId),
+    change('modify', foodId, ingredientId),
+    change('keep', foodId, newIngredientId),
+    change('modify', anotherFoodId, ingredientId),
+  ])
+    invalid(reply(base, [untrue]), base)
 
   const deleted = makeSnapshot()
   deleted.foods[0].isDeleted = true
-  deleted.foods[0].ingredients.forEach((item) => { item.isDeleted = true })
+  deleted.foods[0].ingredients.forEach((item) => {
+    item.isDeleted = true
+  })
   const resurrected = reply(deleted, [change()])
   resurrected.snapshot.foods[0].is_deleted = false
   invalid(resurrected, deleted)
@@ -334,7 +426,9 @@ test('拒绝空名称、非法营养和非法克重，兼容省略的未知食�
   const base = makeSnapshot()
   const raw = reply(base, [change()])
   for (const fields of [
-    { name: '  ' }, { estimated_grams: -1 }, { estimated_eaten_grams: Infinity },
+    { name: '  ' },
+    { estimated_grams: -1 },
+    { estimated_eaten_grams: Infinity },
     { nutrition: { ...raw.snapshot.foods[0].nutrition, energy_kcal: NaN } },
     { nutrition: { ...raw.snapshot.foods[0].nutrition, fat_g: -1 } },
     { nutrition: { ...raw.snapshot.foods[0].nutrition, fiber_g: 9, carbs_g: 1 } },

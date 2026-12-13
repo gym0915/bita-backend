@@ -21,7 +21,11 @@ async function readPassword() {
     return password.replace(/\r?\n$/, '')
   }
 
-  const muted = new Writable({ write(_chunk, _encoding, done) { done() } })
+  const muted = new Writable({
+    write(_chunk, _encoding, done) {
+      done()
+    },
+  })
   const terminal = createInterface({ input: process.stdin, output: muted, terminal: true, historySize: 0 })
   process.stderr.write('输入开发账号密码：')
   try {

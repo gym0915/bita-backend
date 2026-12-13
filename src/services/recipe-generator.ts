@@ -19,11 +19,7 @@ export type RecipeModelRoute = {
   maxOutputTokens: number
 }
 
-export type RecipeModelRouter = (ctx: {
-  now: Date
-  jobId: string
-  userId: string
-}) => RecipeModelRoute
+export type RecipeModelRouter = (ctx: { now: Date; jobId: string; userId: string }) => RecipeModelRoute
 
 export type RecipeInvocationMetrics = {
   provider: string
@@ -80,8 +76,11 @@ export class RecipeGenerationError extends Error {
     super(code)
   }
 
-  static fromCode(code: RecipeGenerationErrorCode, invocation: RecipeInvocationMetrics,
-    validation?: OutputValidationDiagnostic) {
+  static fromCode(
+    code: RecipeGenerationErrorCode,
+    invocation: RecipeInvocationMetrics,
+    validation?: OutputValidationDiagnostic,
+  ) {
     const { userMessage, retryable } = recipeGenerationErrors[code]
     return new RecipeGenerationError(code, userMessage, retryable, invocation, validation)
   }

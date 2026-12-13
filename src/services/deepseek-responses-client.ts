@@ -33,9 +33,7 @@ function httpErrorCode(status: number): RecipeGenerationErrorCode {
 }
 
 function tokenCount(value: unknown): number | null {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2_147_483_647
-    ? value
-    : null
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2_147_483_647 ? value : null
 }
 
 function readUsage(invocation: RecipeInvocationMetrics, usage?: DeepSeekUsage) {
@@ -95,7 +93,9 @@ async function readEventStream(
   const decoder = new TextDecoder()
   let buffer = ''
   let finished = false
-  const cancel = () => { void reader.cancel().catch(() => {}) }
+  const cancel = () => {
+    void reader.cancel().catch(() => {})
+  }
   signal.addEventListener('abort', cancel, { once: true })
 
   try {
@@ -122,21 +122,31 @@ async function readEventStream(
   }
 }
 
-export type ResponsesInput = string | {
-  role: 'user'
-  content: { type: 'input_image'; image_url: string }[]
-}[]
+export type ResponsesInput =
+  | string
+  | {
+      role: 'user'
+      content: { type: 'input_image'; image_url: string }[]
+    }[]
 
-export type ResponsesTextFormat = { type: 'json_object' } | {
-  type: 'json_schema'
-  name: string
-  strict: true
-  schema: object
-}
+export type ResponsesTextFormat =
+  | { type: 'json_object' }
+  | {
+      type: 'json_schema'
+      name: string
+      strict: true
+      schema: object
+    }
 
 export async function invokeDeepSeekResponses({
-  route, promptVersion, instructions, input, textFormat = { type: 'json_object' },
-  idleTimeoutMs, totalTimeoutMs, fetchImpl = fetch,
+  route,
+  promptVersion,
+  instructions,
+  input,
+  textFormat = { type: 'json_object' },
+  idleTimeoutMs,
+  totalTimeoutMs,
+  fetchImpl = fetch,
 }: {
   route: RecipeModelRoute
   promptVersion: string
@@ -161,9 +171,11 @@ export async function invokeDeepSeekResponses({
   }
   const metrics = () => ({ ...invocation, latencyMs: Math.round(performance.now() - start) })
   const failure = (code: RecipeGenerationErrorCode) => RecipeGenerationError.fromCode(code, metrics())
-  const invalidOutput = (validationRule: string) => RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', metrics(), {
-    validationStage: 'response_decode', validationRule,
-  })
+  const invalidOutput = (validationRule: string) =>
+    RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', metrics(), {
+      validationStage: 'response_decode',
+      validationRule,
+    })
 
   const controller = new AbortController()
   const abort = () => controller.abort()

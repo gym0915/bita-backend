@@ -5,19 +5,25 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
-import { mealEditFollowUpContextSchema, mealEditResponsePayloadSchema } from './meal-nutrition.js'
 import { mealInitialInputSchema, mealPlatingStateSchema } from './meal.js'
+import { mealEditFollowUpContextSchema, mealEditResponsePayloadSchema } from './meal-nutrition.js'
 import { RECIPE_SCHEMA_VERSION, recipeContentSchema } from './recipe.js'
 
-export const AI_JOB_TYPES = ['recipe_generate', 'meal_image_analysis', 'plating_recognition', 'recipe_nutrition', 'meal_edit'] as const
+export const AI_JOB_TYPES = [
+  'recipe_generate',
+  'meal_image_analysis',
+  'plating_recognition',
+  'recipe_nutrition',
+  'meal_edit',
+] as const
 export const JOB_TYPES = AI_JOB_TYPES
 export const JOB_STATUSES = ['queued', 'processing', 'succeeded', 'failed'] as const
 export const MAX_RECIPE_SOURCE_TEXT_LENGTH = 20_000
 
-export type AiJobType = typeof AI_JOB_TYPES[number]
+export type AiJobType = (typeof AI_JOB_TYPES)[number]
 export type MealAiJobType = Exclude<AiJobType, 'recipe_generate'>
 
-export type JobStatus = typeof JOB_STATUSES[number]
+export type JobStatus = (typeof JOB_STATUSES)[number]
 
 const jobStatusSchema = z.enum(JOB_STATUSES)
 const dateTime = z.iso.datetime({ offset: true })
@@ -25,23 +31,34 @@ const emptySourceText = '食谱原文不能为空'
 const invalidStatus = 'status 仅支持 queued、processing、succeeded、failed'
 const invalidLimit = 'limit 必须是 1 到 50 之间的整数'
 
-export const createRecipeGenerateJobSchema = z.object({
-  sourceText: z.string(emptySourceText).trim().min(1, emptySourceText)
-    .max(MAX_RECIPE_SOURCE_TEXT_LENGTH, `食谱原文不能超过 ${MAX_RECIPE_SOURCE_TEXT_LENGTH} 字符`),
-  clientRequestId: z.uuid('clientRequestId 必须是有效的 UUID'),
-  retryOfJobId: z.uuid('retryOfJobId 必须是有效的 UUID').optional(),
-}, '请求体必须是 JSON 对象')
+export const createRecipeGenerateJobSchema = z.object(
+  {
+    sourceText: z
+      .string(emptySourceText)
+      .trim()
+      .min(1, emptySourceText)
+      .max(MAX_RECIPE_SOURCE_TEXT_LENGTH, `食谱原文不能超过 ${MAX_RECIPE_SOURCE_TEXT_LENGTH} 字符`),
+    clientRequestId: z.uuid('clientRequestId 必须是有效的 UUID'),
+    retryOfJobId: z.uuid('retryOfJobId 必须是有效的 UUID').optional(),
+  },
+  '请求体必须是 JSON 对象',
+)
 
 const jobUuid = z.uuid().transform((value) => value.toLowerCase())
 const submissionIds = { clientRequestId: jobUuid, retryOfJobId: jobUuid.optional() }
 const targetEntityType = z.enum(['meal', 'recipe'])
-const languageTag = z.string().trim().min(1).max(32).refine((value) => {
-  try {
-    return Intl.getCanonicalLocales(value).length === 1
-  } catch {
-    return false
-  }
-}, 'language 必须是有效的语言标签')
+const languageTag = z
+  .string()
+  .trim()
+  .min(1)
+  .max(32)
+  .refine((value) => {
+    try {
+      return Intl.getCanonicalLocales(value).length === 1
+    } catch {
+      return false
+    }
+  }, 'language 必须是有效的语言标签')
 
 export const mealImageAnalysisInputSchema = z.object({ mealId: jobUuid, imageAssetId: jobUuid })
 export const platingRecognitionInputSchema = z.object({
@@ -99,21 +116,29 @@ export const mealEditResultSchema = z.object({
   response: mealEditResponsePayloadSchema,
 })
 const jobResult = z.union([
-  mealImageAnalysisResultSchema, recipeNutritionResultSchema, platingRecognitionResultSchema, mealEditResultSchema,
+  mealImageAnalysisResultSchema,
+  recipeNutritionResultSchema,
+  platingRecognitionResultSchema,
+  mealEditResultSchema,
 ])
 
 export const jobIdParamSchema = z.object({ id: z.uuid('任务 ID 必须是有效的 UUID') })
 
 export const listJobsQuerySchema = z.object({
-  status: z.string(invalidStatus)
+  status: z
+    .string(invalidStatus)
     .transform((value) => [...new Set(value.split(',').map((status) => status.trim()))])
     .pipe(z.array(z.enum(JOB_STATUSES, invalidStatus)))
     .optional(),
-  type: z.string().transform((value) => [...new Set(value.split(',').map((type) => type.trim()))])
-    .pipe(z.array(z.enum(AI_JOB_TYPES))).optional(),
+  type: z
+    .string()
+    .transform((value) => [...new Set(value.split(',').map((type) => type.trim()))])
+    .pipe(z.array(z.enum(AI_JOB_TYPES)))
+    .optional(),
   targetEntityType: targetEntityType.optional(),
   targetEntityId: jobUuid.optional(),
-  limit: z.union([z.string().regex(/^\d+$/).transform(Number), z.number()], invalidLimit)
+  limit: z
+    .union([z.string().regex(/^\d+$/).transform(Number), z.number()], invalidLimit)
     .pipe(z.number(invalidLimit).int(invalidLimit).min(1, invalidLimit).max(50, invalidLimit))
     .default(20),
 })
@@ -153,4 +178,6 @@ export const jobDetailResponseSchema = z.object({
   result: jobResult.optional(),
 })
 
-export const listJobsResponseSchema = z.object({ jobs: z.array(jobSummarySchema.extend({ result: jobResult.optional() })) })
+export const listJobsResponseSchema = z.object({
+  jobs: z.array(jobSummarySchema.extend({ result: jobResult.optional() })),
+})

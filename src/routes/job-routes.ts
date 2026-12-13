@@ -7,10 +7,15 @@
 import { Hono } from 'hono'
 import type { ZodType } from 'zod'
 import { AppError } from '../lib/errors.js'
-import { createAuthMiddleware, type AuthEnv } from '../middleware/auth-middleware.js'
+import { type AuthEnv, createAuthMiddleware } from '../middleware/auth-middleware.js'
 import {
-  createMealEditJobSchema, createMealImageAnalysisJobSchema, createPlatingRecognitionJobSchema, createRecipeGenerateJobSchema,
-  createRecipeNutritionJobSchema, jobIdParamSchema, listJobsQuerySchema,
+  createMealEditJobSchema,
+  createMealImageAnalysisJobSchema,
+  createPlatingRecognitionJobSchema,
+  createRecipeGenerateJobSchema,
+  createRecipeNutritionJobSchema,
+  jobIdParamSchema,
+  listJobsQuerySchema,
 } from '../schemas/jobs.js'
 import type { AuthService } from '../services/auth-service.js'
 import type { createJobService } from '../services/job-service.js'
@@ -32,34 +37,54 @@ export function createJobRoutes(auth: AuthService, jobs: ReturnType<typeof creat
     return c.json({ job }, created ? 202 : 200)
   })
   routes.post('/jobs/meal-image-analysis', requireAuth, async (c) => {
-    const { clientRequestId, retryOfJobId, ...payload } = validate(createMealImageAnalysisJobSchema,
-      await c.req.json().catch(() => undefined))
+    const { clientRequestId, retryOfJobId, ...payload } = validate(
+      createMealImageAnalysisJobSchema,
+      await c.req.json().catch(() => undefined),
+    )
     const { job, created } = await jobs.submitMealJob(c.var.auth.userId, {
-      jobType: 'meal_image_analysis', clientRequestId, retryOfJobId, payload,
+      jobType: 'meal_image_analysis',
+      clientRequestId,
+      retryOfJobId,
+      payload,
     })
     return c.json({ job }, created ? 202 : 200)
   })
   routes.post('/jobs/plating-recognition', requireAuth, async (c) => {
-    const { clientRequestId, retryOfJobId, ...payload } = validate(createPlatingRecognitionJobSchema,
-      await c.req.json().catch(() => undefined))
+    const { clientRequestId, retryOfJobId, ...payload } = validate(
+      createPlatingRecognitionJobSchema,
+      await c.req.json().catch(() => undefined),
+    )
     const { job, created } = await jobs.submitMealJob(c.var.auth.userId, {
-      jobType: 'plating_recognition', clientRequestId, retryOfJobId, payload,
+      jobType: 'plating_recognition',
+      clientRequestId,
+      retryOfJobId,
+      payload,
     })
     return c.json({ job }, created ? 202 : 200)
   })
   routes.post('/jobs/recipe-nutrition', requireAuth, async (c) => {
-    const { clientRequestId, retryOfJobId, ...payload } = validate(createRecipeNutritionJobSchema,
-      await c.req.json().catch(() => undefined))
+    const { clientRequestId, retryOfJobId, ...payload } = validate(
+      createRecipeNutritionJobSchema,
+      await c.req.json().catch(() => undefined),
+    )
     const { job, created } = await jobs.submitMealJob(c.var.auth.userId, {
-      jobType: 'recipe_nutrition', clientRequestId, retryOfJobId, payload,
+      jobType: 'recipe_nutrition',
+      clientRequestId,
+      retryOfJobId,
+      payload,
     })
     return c.json({ job }, created ? 202 : 200)
   })
   routes.post('/jobs/meal-edit', requireAuth, async (c) => {
-    const { clientRequestId, retryOfJobId, ...payload } = validate(createMealEditJobSchema,
-      await c.req.json().catch(() => undefined))
+    const { clientRequestId, retryOfJobId, ...payload } = validate(
+      createMealEditJobSchema,
+      await c.req.json().catch(() => undefined),
+    )
     const { job, created, editId } = await jobs.submitMealJob(c.var.auth.userId, {
-      jobType: 'meal_edit', clientRequestId, retryOfJobId, payload,
+      jobType: 'meal_edit',
+      clientRequestId,
+      retryOfJobId,
+      payload,
     })
     return c.json({ job, editId }, created ? 202 : 200)
   })

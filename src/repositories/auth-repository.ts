@@ -17,7 +17,10 @@ function lockUser(tx: Transaction, userId: string) {
 }
 
 function incrementSessionVersion(tx: Transaction, userId: string) {
-  return tx.update(users).set({ sessionVersion: sql`${users.sessionVersion} + 1` }).where(eq(users.id, userId))
+  return tx
+    .update(users)
+    .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
+    .where(eq(users.id, userId))
 }
 
 function revokeSession(
@@ -27,20 +30,25 @@ function revokeSession(
   reason: 'logout' | 'token_reuse' | 'expired' | 'relogin' | 'takeover',
   now: Date,
 ) {
-  return tx.update(refreshSessions)
+  return tx
+    .update(refreshSessions)
     .set({ revokedAt: now, revokedReason: reason })
-    .where(and(
-      eq(refreshSessions.userId, userId),
-      eq(refreshSessions.id, sessionId),
-      isNull(refreshSessions.revokedAt),
-      reason === 'logout' ? gt(refreshSessions.expiresAt, now) : undefined,
-    ))
+    .where(
+      and(
+        eq(refreshSessions.userId, userId),
+        eq(refreshSessions.id, sessionId),
+        isNull(refreshSessions.revokedAt),
+        reason === 'logout' ? gt(refreshSessions.expiresAt, now) : undefined,
+      ),
+    )
     .returning({ id: refreshSessions.id })
 }
 
 async function lockSessionState(tx: Transaction, userId: string) {
   const [user] = await lockUser(tx, userId)
-  const [session] = await tx.select().from(refreshSessions)
+  const [session] = await tx
+    .select()
+    .from(refreshSessions)
     .where(and(eq(refreshSessions.userId, userId), isNull(refreshSessions.revokedAt)))
     .for('update')
   return {
@@ -53,15 +61,22 @@ async function lockSessionState(tx: Transaction, userId: string) {
       await tx.insert(refreshSessions).values({ ...values, userId })
     },
     async replaceTakeover(values: Omit<typeof sessionTakeovers.$inferInsert, 'userId'>, now: Date) {
-      await tx.update(sessionTakeovers).set({ consumedAt: now }).where(and(
-        eq(sessionTakeovers.userId, userId),
-        eq(sessionTakeovers.installationId, values.installationId),
-        isNull(sessionTakeovers.consumedAt),
-      ))
+      await tx
+        .update(sessionTakeovers)
+        .set({ consumedAt: now })
+        .where(
+          and(
+            eq(sessionTakeovers.userId, userId),
+            eq(sessionTakeovers.installationId, values.installationId),
+            isNull(sessionTakeovers.consumedAt),
+          ),
+        )
       await tx.insert(sessionTakeovers).values({ ...values, userId })
     },
     async lockTakeover(tokenHash: string) {
-      const [takeover] = await tx.select().from(sessionTakeovers)
+      const [takeover] = await tx
+        .select()
+        .from(sessionTakeovers)
         .where(and(eq(sessionTakeovers.userId, userId), eq(sessionTakeovers.tokenHash, tokenHash)))
         .for('update')
       return takeover
@@ -69,8 +84,11 @@ async function lockSessionState(tx: Transaction, userId: string) {
     consumeTakeover: (id: string, now: Date) =>
       tx.update(sessionTakeovers).set({ consumedAt: now }).where(eq(sessionTakeovers.id, id)),
     async findDevAccount() {
-      const [identity] = await tx.select({ account: userIdentities.providerSubject }).from(userIdentities)
-        .where(and(eq(userIdentities.userId, userId), eq(userIdentities.provider, devProvider))).limit(1)
+      const [identity] = await tx
+        .select({ account: userIdentities.providerSubject })
+        .from(userIdentities)
+        .where(and(eq(userIdentities.userId, userId), eq(userIdentities.provider, devProvider)))
+        .limit(1)
       return identity?.account ?? null
     },
   }
@@ -81,7 +99,8 @@ export type LockedSession = Awaited<ReturnType<typeof lockSessionState>>
 export function createAuthRepository(db: Database) {
   return {
     async findDevIdentity(account: string) {
-      const [record] = await db.select({ user: users, passwordHash: userIdentities.passwordHash })
+      const [record] = await db
+        .select({ user: users, passwordHash: userIdentities.passwordHash })
         .from(userIdentities)
         .innerJoin(users, eq(userIdentities.userId, users.id))
         .where(and(eq(userIdentities.provider, devProvider), eq(userIdentities.providerSubject, account)))
@@ -90,7 +109,9 @@ export function createAuthRepository(db: Database) {
     createDevUser(account: string, displayName: string, passwordHash: string) {
       return db.transaction(async (tx) => {
         const [{ id }] = await tx.insert(users).values({ displayName }).returning({ id: users.id })
-        await tx.insert(userIdentities).values({ userId: id, provider: devProvider, providerSubject: account, passwordHash })
+        await tx
+          .insert(userIdentities)
+          .values({ userId: id, provider: devProvider, providerSubject: account, passwordHash })
         return { userId: id, account }
       })
     },
@@ -98,16 +119,20 @@ export function createAuthRepository(db: Database) {
       return db.transaction(async (tx) => run(await lockSessionState(tx, userId)))
     },
     async findTakeoverUser(tokenHash: string) {
-      const [takeover] = await db.select({ userId: sessionTakeovers.userId }).from(sessionTakeovers)
+      const [takeover] = await db
+        .select({ userId: sessionTakeovers.userId })
+        .from(sessionTakeovers)
         .where(eq(sessionTakeovers.tokenHash, tokenHash))
       return takeover?.userId
     },
     async findSession(sessionId: string) {
-      const [record] = await db.select({
-        session: refreshSessions,
-        user: users,
-        account: userIdentities.providerSubject,
-      }).from(refreshSessions)
+      const [record] = await db
+        .select({
+          session: refreshSessions,
+          user: users,
+          account: userIdentities.providerSubject,
+        })
+        .from(refreshSessions)
         .innerJoin(users, eq(refreshSessions.userId, users.id))
         .leftJoin(userIdentities, and(eq(userIdentities.userId, users.id), eq(userIdentities.provider, devProvider)))
         .where(eq(refreshSessions.id, sessionId))
@@ -121,41 +146,51 @@ export function createAuthRepository(db: Database) {
         if (revoked.length) await incrementSessionVersion(tx, userId)
       })
     },
-    withRefreshLock<T>(tokenHash: string, run: (locked: {
-      record: { session: typeof refreshSessions.$inferSelect; user: typeof users.$inferSelect } | undefined
-      revokeReusedToken: () => Promise<boolean>
-      rotate: (sessionId: string, newHash: string, expiresAt: Date, now: Date) => Promise<void>
-    }) => Promise<T>) {
-      return db.transaction(async (tx) => {
-        const [record] = await tx.select({ session: refreshSessions, user: users }).from(refreshSessions)
-          .innerJoin(users, eq(refreshSessions.userId, users.id))
-          .where(eq(refreshSessions.refreshTokenHash, tokenHash))
-          .for('update', { of: refreshSessions })
-        return run({
-          record,
-          async revokeReusedToken() {
-            // 使用新查询读取并发轮换事务已提交的摘要。
-            const [rotated] = await tx.select({
-              sessionId: rotatedRefreshTokens.sessionId,
-              userId: refreshSessions.userId,
-            })
-              .from(rotatedRefreshTokens)
-              .innerJoin(refreshSessions, eq(rotatedRefreshTokens.sessionId, refreshSessions.id))
-              .where(eq(rotatedRefreshTokens.tokenHash, tokenHash))
-            if (!rotated) return false
-            await lockUser(tx, rotated.userId)
-            const revoked = await revokeSession(tx, rotated.userId, rotated.sessionId, 'token_reuse', new Date())
-            if (revoked.length) await incrementSessionVersion(tx, rotated.userId)
-            return true
-          },
-          async rotate(sessionId, newHash, expiresAt, now) {
-            await tx.insert(rotatedRefreshTokens).values({ sessionId, tokenHash, rotatedAt: now })
-            await tx.update(refreshSessions)
-              .set({ refreshTokenHash: newHash, expiresAt, lastRefreshedAt: now })
-              .where(eq(refreshSessions.id, sessionId))
-          },
-        })
-      }, { isolationLevel: 'read committed' })
+    withRefreshLock<T>(
+      tokenHash: string,
+      run: (locked: {
+        record: { session: typeof refreshSessions.$inferSelect; user: typeof users.$inferSelect } | undefined
+        revokeReusedToken: () => Promise<boolean>
+        rotate: (sessionId: string, newHash: string, expiresAt: Date, now: Date) => Promise<void>
+      }) => Promise<T>,
+    ) {
+      return db.transaction(
+        async (tx) => {
+          const [record] = await tx
+            .select({ session: refreshSessions, user: users })
+            .from(refreshSessions)
+            .innerJoin(users, eq(refreshSessions.userId, users.id))
+            .where(eq(refreshSessions.refreshTokenHash, tokenHash))
+            .for('update', { of: refreshSessions })
+          return run({
+            record,
+            async revokeReusedToken() {
+              // 使用新查询读取并发轮换事务已提交的摘要。
+              const [rotated] = await tx
+                .select({
+                  sessionId: rotatedRefreshTokens.sessionId,
+                  userId: refreshSessions.userId,
+                })
+                .from(rotatedRefreshTokens)
+                .innerJoin(refreshSessions, eq(rotatedRefreshTokens.sessionId, refreshSessions.id))
+                .where(eq(rotatedRefreshTokens.tokenHash, tokenHash))
+              if (!rotated) return false
+              await lockUser(tx, rotated.userId)
+              const revoked = await revokeSession(tx, rotated.userId, rotated.sessionId, 'token_reuse', new Date())
+              if (revoked.length) await incrementSessionVersion(tx, rotated.userId)
+              return true
+            },
+            async rotate(sessionId, newHash, expiresAt, now) {
+              await tx.insert(rotatedRefreshTokens).values({ sessionId, tokenHash, rotatedAt: now })
+              await tx
+                .update(refreshSessions)
+                .set({ refreshTokenHash: newHash, expiresAt, lastRefreshedAt: now })
+                .where(eq(refreshSessions.id, sessionId))
+            },
+          })
+        },
+        { isolationLevel: 'read committed' },
+      )
     },
   }
 }

@@ -10,7 +10,11 @@ import { invokeDeepSeekResponses } from './deepseek-responses-client.js'
 import { RecipeGenerationError, type RecipeGenerator, type RecipeModelRouter } from './recipe-generator.js'
 
 export function createDeepSeekRecipeGenerator({
-  routeModel, instructions, idleTimeoutMs, totalTimeoutMs, fetchImpl = fetch,
+  routeModel,
+  instructions,
+  idleTimeoutMs,
+  totalTimeoutMs,
+  fetchImpl = fetch,
 }: {
   routeModel: RecipeModelRouter
   instructions: string
@@ -20,8 +24,13 @@ export function createDeepSeekRecipeGenerator({
 }): RecipeGenerator {
   return async ({ now = new Date(), jobId, userId, sourceText }) => {
     const result = await invokeDeepSeekResponses({
-      route: routeModel({ now, jobId, userId }), instructions, input: sourceText,
-      promptVersion: RECIPE_PROMPT_VERSION, idleTimeoutMs, totalTimeoutMs, fetchImpl,
+      route: routeModel({ now, jobId, userId }),
+      instructions,
+      input: sourceText,
+      promptVersion: RECIPE_PROMPT_VERSION,
+      idleTimeoutMs,
+      totalTimeoutMs,
+      fetchImpl,
     })
     const content = recipeContentSchema.safeParse(result.content)
     if (!content.success) throw RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', result.invocation)

@@ -4,10 +4,10 @@
  * [POS]: API v1 认证路由入口，开发登录和接管受配置开关控制。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Hono, type Context } from 'hono'
+import { type Context, Hono } from 'hono'
 import type { ZodType } from 'zod'
 import { AppError } from '../lib/errors.js'
-import { createAuthMiddleware, type AuthEnv } from '../middleware/auth-middleware.js'
+import { type AuthEnv, createAuthMiddleware } from '../middleware/auth-middleware.js'
 import { devLoginSchema, opaqueTokenSchema, refreshSchema, takeoverSchema } from '../schemas/auth.js'
 import type { AuthService } from '../services/auth-service.js'
 

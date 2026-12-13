@@ -7,26 +7,53 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { computeMealNutritionTotals, mealEditResponsePayloadSchema, mealNutritionSnapshotSchema } from './meal-nutrition.js'
+import {
+  computeMealNutritionTotals,
+  mealEditResponsePayloadSchema,
+  mealNutritionSnapshotSchema,
+} from './meal-nutrition.js'
 
 const unknown = { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null }
 const zero = { energyKcal: 0, proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 }
 const ingredient = {
-  id: randomUUID(), name: '鸡蛋', category: null, emoji: null, estimatedRetainedGrams: 50,
-  estimatedEatenGrams: 25, eaten: true, isDeleted: false, nutrition: unknown, assumption: null,
+  id: randomUUID(),
+  name: '鸡蛋',
+  category: null,
+  emoji: null,
+  estimatedRetainedGrams: 50,
+  estimatedEatenGrams: 25,
+  eaten: true,
+  isDeleted: false,
+  nutrition: unknown,
+  assumption: null,
 }
 const food = {
-  id: randomUUID(), name: '蒸鸡蛋', category: null, emoji: null, quantityText: '半份', estimatedGrams: 50,
-  estimatedEatenGrams: 25, eaten: true, isDeleted: false,
-  nutrition: { ...unknown, energyKcal: 35.111, proteinG: 3.12, carbsG: 0.24, fiberG: 0 }, assumption: null,
+  id: randomUUID(),
+  name: '蒸鸡蛋',
+  category: null,
+  emoji: null,
+  quantityText: '半份',
+  estimatedGrams: 50,
+  estimatedEatenGrams: 25,
+  eaten: true,
+  isDeleted: false,
+  nutrition: { ...unknown, energyKcal: 35.111, proteinG: 3.12, carbsG: 0.24, fiberG: 0 },
+  assumption: null,
   ingredients: [ingredient],
 }
 const snapshot = { name: '早餐', summary: '', foods: [food] }
 
 test('营养快照接受未知营养与零克重，食材角色默认为 main', () => {
   const parsed = mealNutritionSnapshotSchema.parse({
-    ...snapshot, foods: [{ ...food, eaten: false, estimatedEatenGrams: 0,
-      ingredients: [{ ...ingredient, eaten: false, estimatedEatenGrams: 0 }] }],
+    ...snapshot,
+    foods: [
+      {
+        ...food,
+        eaten: false,
+        estimatedEatenGrams: 0,
+        ingredients: [{ ...ingredient, eaten: false, estimatedEatenGrams: 0 }],
+      },
+    ],
   })
   assert.equal(parsed.foods[0].ingredients[0].role, 'main')
   assert.deepEqual(parsed.foods[0].ingredients[0].nutrition, unknown)
@@ -70,21 +97,32 @@ test('合计只统计未删除且已食用的食物，按营养项求和并保�
   assert.deepEqual(totals([]), zero)
   assert.deepEqual(totals([{ ...food, isDeleted: true }]), zero)
   assert.deepEqual(totals([{ ...food, nutrition: unknown }]), unknown)
-  assert.deepEqual(totals([
-    { ...food, ingredients: [{ ...ingredient, nutrition: { ...unknown, energyKcal: 99 } }] },
-    { ...food, id: randomUUID(), ingredients: [], nutrition: { ...unknown, energyKcal: 0.019, fiberG: 1 } },
-    { ...food, id: randomUUID(), ingredients: [], isDeleted: true },
-    { ...food, id: randomUUID(), ingredients: [], eaten: false, estimatedEatenGrams: 0 },
-  ]), { energyKcal: 35.13, proteinG: 3.12, fatG: null, carbsG: 0.24, fiberG: 1 })
+  assert.deepEqual(
+    totals([
+      { ...food, ingredients: [{ ...ingredient, nutrition: { ...unknown, energyKcal: 99 } }] },
+      { ...food, id: randomUUID(), ingredients: [], nutrition: { ...unknown, energyKcal: 0.019, fiberG: 1 } },
+      { ...food, id: randomUUID(), ingredients: [], isDeleted: true },
+      { ...food, id: randomUUID(), ingredients: [], eaten: false, estimatedEatenGrams: 0 },
+    ]),
+    { energyKcal: 35.13, proteinG: 3.12, fatG: null, carbsG: 0.24, fiberG: 1 },
+  )
 })
 
 test('编辑响应校验变更标识、状态与展示文案', () => {
   const change = {
-    foodId: food.id, ingredientId: null, before: '一份', after: '半份', displayText: '减为半份', status: 'modify',
+    foodId: food.id,
+    ingredientId: null,
+    before: '一份',
+    after: '半份',
+    displayText: '减为半份',
+    status: 'modify',
   }
   const result = { changes: [change], unresolved: [], summary: '已减为半份' }
   assert.deepEqual(mealEditResponsePayloadSchema.parse(result), result)
   for (const overrides of [{ foodId: 'bad' }, { status: 'failed' }, { displayText: ' ' }]) {
-    assert.equal(mealEditResponsePayloadSchema.safeParse({ ...result, changes: [{ ...change, ...overrides }] }).success, false)
+    assert.equal(
+      mealEditResponsePayloadSchema.safeParse({ ...result, changes: [{ ...change, ...overrides }] }).success,
+      false,
+    )
   }
 })

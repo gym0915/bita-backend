@@ -5,11 +5,18 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Readable } from 'node:stream'
-import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3'
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+  S3ServiceException,
+} from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { z } from 'zod'
 import type { getStorageConfig } from '../config.js'
-import { MEDIA_MIME_TO_EXTENSION, mediaMimeTypeSchema, type MediaMimeType } from '../schemas/media.js'
+import { MEDIA_MIME_TO_EXTENSION, type MediaMimeType, mediaMimeTypeSchema } from '../schemas/media.js'
 
 export type PresignedUpload = {
   method: 'PUT'
@@ -36,10 +43,7 @@ export interface ObjectStorage {
     contentLength: number
     expiresInSeconds?: number
   }): Promise<PresignedUpload>
-  createPresignedDownload(input: {
-    objectKey: string
-    expiresInSeconds?: number
-  }): Promise<PresignedDownload>
+  createPresignedDownload(input: { objectKey: string; expiresInSeconds?: number }): Promise<PresignedDownload>
   headObject(objectKey: string): Promise<StoredObjectHead | null>
   getObject(objectKey: string): Promise<{ bytes: Uint8Array; contentType: string | null } | null>
   deleteObject(objectKey: string): Promise<void>
@@ -57,8 +61,9 @@ export function buildMediaObjectKey(userId: string, assetId: string, mimeType: M
 }
 
 function isMissingObject(error: unknown) {
-  return error instanceof S3ServiceException && (
-    error.$metadata.httpStatusCode === 404 || error.name === 'NotFound' || error.name === 'NoSuchKey'
+  return (
+    error instanceof S3ServiceException &&
+    (error.$metadata.httpStatusCode === 404 || error.name === 'NotFound' || error.name === 'NoSuchKey')
   )
 }
 
@@ -73,7 +78,11 @@ export function createS3ObjectStorage(config: ReturnType<typeof getStorageConfig
   const internalClient = new S3Client({ ...clientSettings, endpoint: config.internalEndpoint })
   const publicClient = new S3Client({ ...clientSettings, endpoint: config.publicEndpoint })
 
-  async function presign(command: PutObjectCommand | GetObjectCommand, expiresIn: number, signableHeaders?: Set<string>) {
+  async function presign(
+    command: PutObjectCommand | GetObjectCommand,
+    expiresIn: number,
+    signableHeaders?: Set<string>,
+  ) {
     if (!Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > 604800) {
       throw new Error('对象存储签名有效期无效')
     }
@@ -97,12 +106,20 @@ export function createS3ObjectStorage(config: ReturnType<typeof getStorageConfig
         throw new Error('对象上传字节数无效')
       }
       const command = new PutObjectCommand({
-        Bucket: config.bucket, Key: objectKey, ContentType: contentType, ContentLength: contentLength, IfNoneMatch: '*',
+        Bucket: config.bucket,
+        Key: objectKey,
+        ContentType: contentType,
+        ContentLength: contentLength,
+        IfNoneMatch: '*',
       })
-      const signed = await presign(command, expiresInSeconds ?? config.uploadUrlTtlSeconds,
-        new Set(['content-type', 'content-length', 'if-none-match']))
+      const signed = await presign(
+        command,
+        expiresInSeconds ?? config.uploadUrlTtlSeconds,
+        new Set(['content-type', 'content-length', 'if-none-match']),
+      )
       return {
-        method: 'PUT', ...signed,
+        method: 'PUT',
+        ...signed,
         headers: { 'Content-Type': contentType, 'Content-Length': String(contentLength), 'If-None-Match': '*' },
       }
     },
@@ -116,7 +133,11 @@ export function createS3ObjectStorage(config: ReturnType<typeof getStorageConfig
       try {
         const result = await internalClient.send(new HeadObjectCommand({ Bucket: config.bucket, Key: objectKey }))
         if (result.ContentLength === undefined) throw new Error()
-        return { contentLength: result.ContentLength, contentType: result.ContentType ?? null, etag: result.ETag ?? null }
+        return {
+          contentLength: result.ContentLength,
+          contentType: result.ContentType ?? null,
+          etag: result.ETag ?? null,
+        }
       } catch (error) {
         if (isMissingObject(error)) return null
         throw new Error('对象存储核验失败')

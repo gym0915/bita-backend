@@ -9,7 +9,7 @@ import { Algorithm, hash, verify } from '@node-rs/argon2'
 
 const passwordOptions = { algorithm: Algorithm.Argon2id } as const
 // 虚拟哈希只用于消耗与真实账号相同的校验成本。
-const dummyHash = "$argon2id$v=19$m=19456,t=2,p=1$2ngg7MoRGFW9Pvx4RDGpWg$YyChKTzn5MVB/45ENQlh4YPFCGC0Khx8+3ZDCuAH+MM"
+const dummyHash = '$argon2id$v=19$m=19456,t=2,p=1$2ngg7MoRGFW9Pvx4RDGpWg$YyChKTzn5MVB/45ENQlh4YPFCGC0Khx8+3ZDCuAH+MM'
 
 export function hashPassword(password: string) {
   return hash(password, passwordOptions)

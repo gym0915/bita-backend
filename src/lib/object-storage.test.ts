@@ -39,7 +39,10 @@ test('API 校验 S3 配置与默认值，迁移、建号和 Worker 独立加载�
   const apiEnv = { DATABASE_URL: databaseUrl, JWT_SECRET: 'x'.repeat(32) }
   assert.throws(() => getConfig(apiEnv), /S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY/)
   const storage = getConfig({
-    ...apiEnv, ...storageEnv, S3_PUBLIC_ENDPOINT: 'https://assets.example.test', S3_FORCE_PATH_STYLE: 'false',
+    ...apiEnv,
+    ...storageEnv,
+    S3_PUBLIC_ENDPOINT: 'https://assets.example.test',
+    S3_FORCE_PATH_STYLE: 'false',
   }).storage
   assert.equal(storage.publicEndpoint, 'https://assets.example.test')
   assert.equal(storage.forcePathStyle, false)
@@ -48,9 +51,14 @@ test('API 校验 S3 配置与默认值，迁移、建号和 Worker 独立加载�
   assert.equal(getWorkerConfig({ ...apiEnv, NODE_ENV: 'test', RECIPE_GENERATOR_MODE: 'mock' }).databaseUrl, databaseUrl)
 
   for (const [key, value] of [
-    ['S3_INTERNAL_ENDPOINT', 'not-a-url'], ['S3_PUBLIC_ENDPOINT', 'ftp://example.test'],
-    ['S3_FORCE_PATH_STYLE', '1'], ['S3_SECRET_KEY', ''], ['MEDIA_UPLOAD_URL_TTL_SECONDS', '59'],
-    ['MEDIA_DOWNLOAD_URL_TTL_SECONDS', '3601'], ['MEDIA_MAX_BYTES', '52428801'], ['MEDIA_MAX_BYTES', '1023'],
+    ['S3_INTERNAL_ENDPOINT', 'not-a-url'],
+    ['S3_PUBLIC_ENDPOINT', 'ftp://example.test'],
+    ['S3_FORCE_PATH_STYLE', '1'],
+    ['S3_SECRET_KEY', ''],
+    ['MEDIA_UPLOAD_URL_TTL_SECONDS', '59'],
+    ['MEDIA_DOWNLOAD_URL_TTL_SECONDS', '3601'],
+    ['MEDIA_MAX_BYTES', '52428801'],
+    ['MEDIA_MAX_BYTES', '1023'],
   ]) {
     assert.throws(() => getStorageConfig({ ...storageEnv, [key]: value }), new RegExp(key))
   }
@@ -70,11 +78,20 @@ test('SeaweedFS 使用对外端点签名直传直下，内部端点核验并幂�
   assert.equal(uploadURL.host, config.forcePathStyle ? publicHost : `${config.bucket}.${publicHost}`)
   assert.equal(uploadURL.searchParams.get('X-Amz-Expires'), String(config.uploadUrlTtlSeconds))
   assert.equal(uploadURL.searchParams.get('X-Amz-SignedHeaders'), 'content-length;content-type;host;if-none-match')
-  assert.equal([...uploadURL.searchParams.keys()].some((name) => name.toLowerCase().includes('checksum')), false)
-  assert.deepEqual(upload.headers, { 'Content-Type': contentType, 'Content-Length': String(bytes.length), 'If-None-Match': '*' })
+  assert.equal(
+    [...uploadURL.searchParams.keys()].some((name) => name.toLowerCase().includes('checksum')),
+    false,
+  )
+  assert.deepEqual(upload.headers, {
+    'Content-Type': contentType,
+    'Content-Length': String(bytes.length),
+    'If-None-Match': '*',
+  })
 
   const tampered = await fetch(upload.url, {
-    method: upload.method, headers: { ...upload.headers, 'Content-Type': 'image/jpeg' }, body: bytes,
+    method: upload.method,
+    headers: { ...upload.headers, 'Content-Type': 'image/jpeg' },
+    body: bytes,
   })
   await tampered.body?.cancel()
   assert.equal(tampered.ok, false, 'SeaweedFS 必须拒绝变更后的 Content-Type')
@@ -82,7 +99,11 @@ test('SeaweedFS 使用对外端点签名直传直下，内部端点核验并幂�
   const written = await fetch(upload.url, { method: upload.method, headers: upload.headers, body: bytes })
   await written.body?.cancel()
   assert.ok(written.ok, `签名 PUT 返回 HTTP ${written.status}`)
-  const replay = await fetch(upload.url, { method: upload.method, headers: upload.headers, body: Buffer.alloc(bytes.length) })
+  const replay = await fetch(upload.url, {
+    method: upload.method,
+    headers: upload.headers,
+    body: Buffer.alloc(bytes.length),
+  })
   await replay.body?.cancel()
   assert.equal(replay.status, 412, '重复 PUT 必须保留已有对象')
   const head = await internalOnly.headObject(objectKey)
@@ -109,7 +130,9 @@ test('SeaweedFS 使用对外端点签名直传直下，内部端点核验并幂�
   await unsignedGet.body?.cancel()
   assert.equal(unsignedGet.ok, false, 'SeaweedFS 必须拒绝未签名 GET')
   const unsignedPut = await fetch(unsignedURL, {
-    method: 'PUT', headers: { 'Content-Type': contentType, 'Content-Length': String(bytes.length) }, body: bytes,
+    method: 'PUT',
+    headers: { 'Content-Type': contentType, 'Content-Length': String(bytes.length) },
+    body: bytes,
   })
   await unsignedPut.body?.cancel()
   assert.equal(unsignedPut.ok, false, 'SeaweedFS 必须拒绝未签名 PUT')
@@ -135,8 +158,5 @@ test('对象存储签名拒绝非法 MIME、超限字节数和无效有效期', 
     storage.createPresignedUpload({ objectKey, contentType: 'image/png', contentLength: 10_485_761 }),
     /字节数无效/,
   )
-  await assert.rejects(
-    storage.createPresignedDownload({ objectKey, expiresInSeconds: 0 }),
-    /有效期无效/,
-  )
+  await assert.rejects(storage.createPresignedDownload({ objectKey, expiresInSeconds: 0 }), /有效期无效/)
 })

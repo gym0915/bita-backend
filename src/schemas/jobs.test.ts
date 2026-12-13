@@ -7,12 +7,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  MAX_RECIPE_SOURCE_TEXT_LENGTH,
   createRecipeGenerateJobSchema,
   jobDetailResponseSchema,
   jobIdParamSchema,
   listJobsQuerySchema,
   listJobsResponseSchema,
+  MAX_RECIPE_SOURCE_TEXT_LENGTH,
 } from './jobs.js'
 
 const id = '6de95bd2-5877-4d97-973e-21c9a96072a2'
@@ -47,7 +47,8 @@ test('任务列表解析单状态、多状态、去重与分页边界', () => {
   assert.deepEqual(listJobsQuerySchema.parse({}), { limit: 20 })
   assert.deepEqual(listJobsQuerySchema.parse({ status: 'queued' }), { status: ['queued'], limit: 20 })
   assert.deepEqual(listJobsQuerySchema.parse({ status: 'queued, processing,queued', limit: '50' }), {
-    status: ['queued', 'processing'], limit: 50,
+    status: ['queued', 'processing'],
+    limit: 50,
   })
   assert.deepEqual(listJobsQuerySchema.parse({ limit: '1' }), { limit: 1 })
 })

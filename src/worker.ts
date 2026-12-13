@@ -49,19 +49,28 @@ const { generateRecipe, generateMeal } = (() => {
   return {
     generateRecipe: createDeepSeekRecipeGenerator({
       routeModel: (context) => routeModel({ ...context, jobType: QUEUE_NAMES.RECIPE_GENERATE }),
-      instructions, idleTimeoutMs, totalTimeoutMs,
+      instructions,
+      idleTimeoutMs,
+      totalTimeoutMs,
     }),
     generateMeal: createResponsesAiGenerator(routeModel),
   }
 })()
 const repository = createWorkerJobRepository(db)
 const recipeWorker = createRecipeJobWorker(repository, generateRecipe)
-const mealWorker = createAiJobWorker(repository, generateMeal, prompts,
-  settings.storage && createS3ObjectStorage(settings.storage))
+const mealWorker = createAiJobWorker(
+  repository,
+  generateMeal,
+  prompts,
+  settings.storage && createS3ObjectStorage(settings.storage),
+)
 
 const consumedQueues = [
-  QUEUE_NAMES.RECIPE_GENERATE, QUEUE_NAMES.MEAL_IMAGE_ANALYSIS,
-  QUEUE_NAMES.PLATING_RECOGNITION, QUEUE_NAMES.RECIPE_NUTRITION, QUEUE_NAMES.MEAL_EDIT,
+  QUEUE_NAMES.RECIPE_GENERATE,
+  QUEUE_NAMES.MEAL_IMAGE_ANALYSIS,
+  QUEUE_NAMES.PLATING_RECOGNITION,
+  QUEUE_NAMES.RECIPE_NUTRITION,
+  QUEUE_NAMES.MEAL_EDIT,
 ] as const
 
 let closing = false
@@ -112,7 +121,9 @@ async function shutdown() {
 }
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(signal, () => { void shutdown() })
+  process.on(signal, () => {
+    void shutdown()
+  })
 }
 
-if (!await startup) await shutdown()
+if (!(await startup)) await shutdown()

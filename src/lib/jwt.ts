@@ -8,12 +8,14 @@ import { compactVerify, SignJWT } from 'jose'
 import { z } from 'zod'
 import { AppError } from './errors.js'
 
-const claimsSchema = z.strictObject({
-  sub: z.uuid(),
-  sid: z.uuid(),
-  iat: z.number().nonnegative(),
-  exp: z.number().positive(),
-}).refine(({ iat, exp }) => exp > iat)
+const claimsSchema = z
+  .strictObject({
+    sub: z.uuid(),
+    sid: z.uuid(),
+    iat: z.number().nonnegative(),
+    exp: z.number().positive(),
+  })
+  .refine(({ iat, exp }) => exp > iat)
 
 export function createAccessTokens(secret: string, ttl: number) {
   const key = new TextEncoder().encode(secret)

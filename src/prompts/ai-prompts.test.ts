@@ -8,11 +8,17 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import {
-  loadAiPrompts, renderMealEditPrompt, renderPlatingPrompt, renderRecipeNutritionPrompt,
-  MEAL_EDIT_PROMPT_VERSION, MEAL_IMAGE_PROMPT_VERSION, PLATING_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION,
+  loadAiPrompts,
+  MEAL_EDIT_PROMPT_VERSION,
+  MEAL_IMAGE_PROMPT_VERSION,
+  PLATING_PROMPT_VERSION,
+  RECIPE_NUTRITION_PROMPT_VERSION,
+  renderMealEditPrompt,
+  renderPlatingPrompt,
+  renderRecipeNutritionPrompt,
 } from './ai-prompts.js'
 
 test('加载提示词并原样渲染语言和冻结输入', async () => {
@@ -24,7 +30,9 @@ test('加载提示词并原样渲染语言和冻结输入', async () => {
   assert.ok(recipeNutrition.includes('{{meal_snapshot}}'))
   const food = { sourceKind: 'recipe' as const, name: '$& $1', ingredients: [], steps: [] }
   const input = { foods: [food] } satisfies Parameters<typeof renderRecipeNutritionPrompt>[1]
-  const reordered = { foods: [{ steps: [], ingredients: [], name: food.name, sourceKind: food.sourceKind }] } satisfies typeof input
+  const reordered = {
+    foods: [{ steps: [], ingredients: [], name: food.name, sourceKind: food.sourceKind }],
+  } satisfies typeof input
   const rendered = renderRecipeNutritionPrompt('{{meal_snapshot}}', input)
   assert.deepEqual(JSON.parse(rendered), input)
   assert.equal(renderRecipeNutritionPrompt('{{meal_snapshot}}', reordered), rendered)
@@ -60,28 +68,66 @@ test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的�
   const followUp = { previousMessage: '上轮 {{snapshot}}', question: '还有吗？' }
   const nutrition = { energyKcal: 100, proteinG: 9, fatG: 1, carbsG: 12, fiberG: null }
   const item = {
-    id: 'ab000000-0000-4000-8000-000000000001', name: '{{message}}', category: null, emoji: null,
-    estimatedEatenGrams: 50, eaten: true, isDeleted: false, nutrition, assumption: null,
+    id: 'ab000000-0000-4000-8000-000000000001',
+    name: '{{message}}',
+    category: null,
+    emoji: null,
+    estimatedEatenGrams: 50,
+    eaten: true,
+    isDeleted: false,
+    nutrition,
+    assumption: null,
   }
   const snapshot = {
-    name: '午餐', summary: '', foods: [{
-      ...item, quantityText: '半碗', estimatedGrams: 100, ingredients: [{
-        ...item, id: 'ab000000-0000-4000-8000-000000000002', estimatedRetainedGrams: 100, role: 'main' as const,
-      }],
-    }],
+    name: '午餐',
+    summary: '',
+    foods: [
+      {
+        ...item,
+        quantityText: '半碗',
+        estimatedGrams: 100,
+        ingredients: [
+          {
+            ...item,
+            id: 'ab000000-0000-4000-8000-000000000002',
+            estimatedRetainedGrams: 100,
+            role: 'main' as const,
+          },
+        ],
+      },
+    ],
   }
   const rendered = renderMealEditPrompt('{{snapshot}}\n{{message}}\n{{follow_up}}', { snapshot, message, followUp })
   const [json, messageJson, followUpJson] = rendered.split('\n')
   const common = {
-    id: item.id, name: item.name, category: null, emoji: null, estimated_eaten_grams: 50, eaten: true,
-    is_deleted: false, nutrition: { energy_kcal: 100, protein_g: 9, fat_g: 1, carbs_g: 12, fiber_g: null }, assumption: null,
+    id: item.id,
+    name: item.name,
+    category: null,
+    emoji: null,
+    estimated_eaten_grams: 50,
+    eaten: true,
+    is_deleted: false,
+    nutrition: { energy_kcal: 100, protein_g: 9, fat_g: 1, carbs_g: 12, fiber_g: null },
+    assumption: null,
   }
   assert.deepEqual(JSON.parse(json), {
-    name: snapshot.name, summary: '', foods: [{
-      ...common, quantity_text: '半碗', estimated_grams: 100, ingredients: [{
-        ...common, id: snapshot.foods[0].ingredients[0].id, estimated_retained_grams: 100, role: 'main',
-      }],
-    }],
+    name: snapshot.name,
+    summary: '',
+    foods: [
+      {
+        ...common,
+        quantity_text: '半碗',
+        estimated_grams: 100,
+        ingredients: [
+          {
+            ...common,
+            id: snapshot.foods[0].ingredients[0].id,
+            estimated_retained_grams: 100,
+            role: 'main',
+          },
+        ],
+      },
+    ],
   })
   assert.equal(JSON.parse(messageJson), message)
   assert.deepEqual(JSON.parse(followUpJson), followUp)
