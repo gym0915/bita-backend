@@ -7,7 +7,7 @@
 import { Hono } from 'hono'
 import type { ZodType } from 'zod'
 import { AppError } from '../lib/errors.js'
-import { createAuthMiddleware, type AuthEnv } from '../middleware/auth-middleware.js'
+import { type AuthEnv, createAuthMiddleware } from '../middleware/auth-middleware.js'
 import { syncPullQuerySchema, syncPushRequestSchema } from '../schemas/sync.js'
 import type { AuthService } from '../services/auth-service.js'
 import type { createSyncService } from '../services/sync-service.js'

@@ -8,11 +8,11 @@ import { and, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import { aiJobs, meals, mediaAssets, promptInvocations, recipes } from '../db/schema.js'
 import { AppError, errors } from '../lib/errors.js'
-import { JOB_TYPES, type AiJobType, type MealAiJobType } from '../schemas/jobs.js'
+import { type AiJobType, JOB_TYPES, type MealAiJobType } from '../schemas/jobs.js'
 import type { PlatingRecognition } from '../schemas/meal.js'
 import type { MealNutritionSnapshot } from '../schemas/meal-nutrition.js'
-import { createMealRepository } from './meal-repository.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
+import { createMealRepository } from './meal-repository.js'
 import { allocateNextSyncSeq, lockUserForSync } from './sync-repository.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
@@ -23,22 +23,37 @@ type ClaimResult =
 
 type Attempt = { jobId: string; userId: string; attemptNumber: number; jobType: MealAiJobType }
 type InitialRecognition = {
-  mealId: string; name: string; summary: string; snapshot: MealNutritionSnapshot | null
-  provider: string; modelName: string; promptVersion: string
+  mealId: string
+  name: string
+  summary: string
+  snapshot: MealNutritionSnapshot | null
+  provider: string
+  modelName: string
+  promptVersion: string
 }
 type MealJobOutput =
-  | { jobType: 'meal_edit'; value: Omit<Parameters<ReturnType<typeof createMealRepository>['applyMealEditResultInTransaction']>[1],
-    'userId' | 'jobId'> }
+  | {
+      jobType: 'meal_edit'
+      value: Omit<
+        Parameters<ReturnType<typeof createMealRepository>['applyMealEditResultInTransaction']>[1],
+        'userId' | 'jobId'
+      >
+    }
   | { jobType: 'meal_image_analysis' | 'recipe_nutrition'; value: InitialRecognition }
   | {
-    jobType: 'plating_recognition'
-    value: { targetType: 'meal' | 'recipe'; targetId: string; imageAssetId: string; recognition: PlatingRecognition }
-    foregroundRole: 'foreground' | 'plating_foreground' | null
-  }
+      jobType: 'plating_recognition'
+      value: { targetType: 'meal' | 'recipe'; targetId: string; imageAssetId: string; recognition: PlatingRecognition }
+      foregroundRole: 'foreground' | 'plating_foreground' | null
+    }
 
 function currentAttempt(attempt: Attempt) {
-  return and(eq(aiJobs.id, attempt.jobId), eq(aiJobs.userId, attempt.userId), eq(aiJobs.jobType, attempt.jobType),
-    eq(aiJobs.status, 'processing'), eq(aiJobs.attemptCount, attempt.attemptNumber))
+  return and(
+    eq(aiJobs.id, attempt.jobId),
+    eq(aiJobs.userId, attempt.userId),
+    eq(aiJobs.jobType, attempt.jobType),
+    eq(aiJobs.status, 'processing'),
+    eq(aiJobs.attemptCount, attempt.attemptNumber),
+  )
 }
 
 const [recipeGenerate] = JOB_TYPES
@@ -55,18 +70,32 @@ export function createWorkerJobRepository(db: Database) {
   const mealRepository = createMealRepository(db)
 
   async function claimAiJob(jobId: string, expectedJobType: AiJobType, attemptNumber?: number) {
-    const [job] = await db.update(aiJobs).set({
-      status: 'processing', startedAt: sql`now()`,
-      attemptCount: attemptNumber ?? sql`${aiJobs.attemptCount} + 1`, updatedAt: sql`now()`,
-    }).where(and(
-      eq(aiJobs.id, jobId), eq(aiJobs.jobType, expectedJobType), inArray(aiJobs.status, ['queued', 'processing']),
-      attemptNumber === undefined ? undefined : and(
-        lt(aiJobs.attemptCount, attemptNumber), sql`${aiJobs.maxAttempts} >= ${attemptNumber}`,
-      ),
-    )).returning({
-      userId: aiJobs.userId, inputPayload: aiJobs.inputPayload, attemptCount: aiJobs.attemptCount,
-      maxAttempts: aiJobs.maxAttempts, targetEntityType: aiJobs.targetEntityType, targetEntityId: aiJobs.targetEntityId,
-    })
+    const [job] = await db
+      .update(aiJobs)
+      .set({
+        status: 'processing',
+        startedAt: sql`now()`,
+        attemptCount: attemptNumber ?? sql`${aiJobs.attemptCount} + 1`,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(aiJobs.id, jobId),
+          eq(aiJobs.jobType, expectedJobType),
+          inArray(aiJobs.status, ['queued', 'processing']),
+          attemptNumber === undefined
+            ? undefined
+            : and(lt(aiJobs.attemptCount, attemptNumber), sql`${aiJobs.maxAttempts} >= ${attemptNumber}`),
+        ),
+      )
+      .returning({
+        userId: aiJobs.userId,
+        inputPayload: aiJobs.inputPayload,
+        attemptCount: aiJobs.attemptCount,
+        maxAttempts: aiJobs.maxAttempts,
+        targetEntityType: aiJobs.targetEntityType,
+        targetEntityId: aiJobs.targetEntityId,
+      })
     return job
   }
 
@@ -75,16 +104,21 @@ export function createWorkerJobRepository(db: Database) {
       const job = await claimAiJob(jobId, recipeGenerate)
 
       if (!job) {
-        const [existing] = await db.select({ id: aiJobs.id, status: aiJobs.status })
-          .from(aiJobs).where(recipeJob(jobId))
+        const [existing] = await db
+          .select({ id: aiJobs.id, status: aiJobs.status })
+          .from(aiJobs)
+          .where(recipeJob(jobId))
         return { kind: existing ? 'already_terminal' : 'not_found' }
       }
 
       const { inputPayload, userId, attemptCount, maxAttempts } = job
-      const sourceText = typeof inputPayload === 'object' && inputPayload !== null
-        && 'sourceText' in inputPayload && typeof inputPayload.sourceText === 'string'
-        ? inputPayload.sourceText
-        : null
+      const sourceText =
+        typeof inputPayload === 'object' &&
+        inputPayload !== null &&
+        'sourceText' in inputPayload &&
+        typeof inputPayload.sourceText === 'string'
+          ? inputPayload.sourceText
+          : null
       return { kind: 'claimed', userId, attemptCount, maxAttempts, sourceText }
     },
 
@@ -92,17 +126,29 @@ export function createWorkerJobRepository(db: Database) {
     findMealEditContext: mealRepository.findMealEditContext,
 
     async findReadyImage(userId: string, assetId: string) {
-      const [asset] = await db.select().from(mediaAssets).where(and(
-        eq(mediaAssets.id, assetId), eq(mediaAssets.userId, userId), isNull(mediaAssets.deletedAt), eq(mediaAssets.status, 'ready'),
-      ))
+      const [asset] = await db
+        .select()
+        .from(mediaAssets)
+        .where(
+          and(
+            eq(mediaAssets.id, assetId),
+            eq(mediaAssets.userId, userId),
+            isNull(mediaAssets.deletedAt),
+            eq(mediaAssets.status, 'ready'),
+          ),
+        )
       return asset
     },
 
-    async recordInvocation(input: Omit<typeof promptInvocations.$inferInsert, 'id' | 'jobType' | 'createdAt'>
-      & { jobType?: AiJobType }) {
-      await db.insert(promptInvocations).values({ ...input, jobType: input.jobType ?? recipeGenerate }).onConflictDoNothing({
-        target: [promptInvocations.jobId, promptInvocations.attemptNumber],
-      })
+    async recordInvocation(
+      input: Omit<typeof promptInvocations.$inferInsert, 'id' | 'jobType' | 'createdAt'> & { jobType?: AiJobType },
+    ) {
+      await db
+        .insert(promptInvocations)
+        .values({ ...input, jobType: input.jobType ?? recipeGenerate })
+        .onConflictDoNothing({
+          target: [promptInvocations.jobId, promptInvocations.attemptNumber],
+        })
     },
 
     completeMealJob(attempt: Attempt, output: MealJobOutput) {
@@ -113,17 +159,27 @@ export function createWorkerJobRepository(db: Database) {
         if (!job) return
 
         const { userId, jobId } = attempt
-        let resultPayload
+        let resultPayload: Record<string, unknown>
         if (output.jobType === 'meal_edit') {
           try {
-            resultPayload = await mealRepository.applyMealEditResultInTransaction(tx, { ...output.value, userId, jobId })
+            resultPayload = await mealRepository.applyMealEditResultInTransaction(tx, {
+              ...output.value,
+              userId,
+              jobId,
+            })
           } catch (error) {
             if (!(error instanceof AppError) || error.code !== 'MEAL_SNAPSHOT_CONFLICT') throw error
             const errorCode = error.code
-            await tx.update(aiJobs).set({
-              status: 'failed', errorCode, errorMessage: errors[errorCode].message,
-              completedAt: sql`now()`, updatedAt: sql`now()`,
-            }).where(active)
+            await tx
+              .update(aiJobs)
+              .set({
+                status: 'failed',
+                errorCode,
+                errorMessage: errors[errorCode].message,
+                completedAt: sql`now()`,
+                updatedAt: sql`now()`,
+              })
+              .where(active)
             await mealRepository.markMealEditFailedInTransaction(tx, { userId, jobId, errorCode })
             return errorCode
           }
@@ -131,24 +187,38 @@ export function createWorkerJobRepository(db: Database) {
           const plating = output.value
           if (plating.targetType === 'meal') {
             await mealRepository.mergePlatingRecognitionInTransaction(tx, {
-              userId, mealId: plating.targetId, imageAssetId: plating.imageAssetId,
-              foregroundRole: output.foregroundRole, recognition: plating.recognition,
+              userId,
+              mealId: plating.targetId,
+              imageAssetId: plating.imageAssetId,
+              foregroundRole: output.foregroundRole,
+              recognition: plating.recognition,
             })
           }
           resultPayload = plating
         } else {
           const { mealId, name: title, summary, snapshot, provider, modelName, promptVersion } = output.value
-          const [meal] = await tx.select().from(meals).where(and(
-            eq(meals.id, mealId), eq(meals.userId, userId), isNull(meals.deletedAt),
-          ))
-          const conflict = !meal ? 'MEAL_NOT_FOUND'
-            : meal.currentSnapshotId || meal.imageRecognitionStatus === 'succeeded' ? 'MEAL_ALREADY_ANALYZED'
-            : output.jobType === 'recipe_nutrition' && meal.sourceKind !== 'recipe' ? 'MEAL_SOURCE_MISMATCH' : null
+          const [meal] = await tx
+            .select()
+            .from(meals)
+            .where(and(eq(meals.id, mealId), eq(meals.userId, userId), isNull(meals.deletedAt)))
+          const conflict = !meal
+            ? 'MEAL_NOT_FOUND'
+            : meal.currentSnapshotId || meal.imageRecognitionStatus === 'succeeded'
+              ? 'MEAL_ALREADY_ANALYZED'
+              : output.jobType === 'recipe_nutrition' && meal.sourceKind !== 'recipe'
+                ? 'MEAL_SOURCE_MISMATCH'
+                : null
           if (conflict) {
-            await tx.update(aiJobs).set({
-              status: 'failed', errorCode: conflict, errorMessage: errors[conflict].message,
-              completedAt: sql`now()`, updatedAt: sql`now()`,
-            }).where(active)
+            await tx
+              .update(aiJobs)
+              .set({
+                status: 'failed',
+                errorCode: conflict,
+                errorMessage: errors[conflict].message,
+                completedAt: sql`now()`,
+                updatedAt: sql`now()`,
+              })
+              .where(active)
             if (conflict === 'MEAL_SOURCE_MISMATCH') {
               await mealRepository.markInitialRecognitionFailedInTransaction(tx, { userId, mealId })
             }
@@ -158,32 +228,57 @@ export function createWorkerJobRepository(db: Database) {
           let snapshotId: string | null = null
           if (snapshot) {
             const result = await mealRepository.saveInitialNutritionSnapshotInTransaction(tx, {
-              userId, mealId, snapshot, sourceJobId: jobId, provider, modelName, promptVersion,
+              userId,
+              mealId,
+              snapshot,
+              sourceJobId: jobId,
+              provider,
+              modelName,
+              promptVersion,
             })
             snapshotId = result.snapshot.id
           } else {
             await mealRepository.saveInedibleRecognitionInTransaction(tx, { userId, mealId, title, summary })
           }
           resultPayload = {
-            mealId, snapshotId, title, summary,
+            mealId,
+            snapshotId,
+            title,
+            summary,
             ...(output.jobType === 'meal_image_analysis' ? { edible: snapshot !== null } : {}),
           }
         }
-        await tx.update(aiJobs).set({
-          status: 'succeeded', resultPayload, errorCode: null, errorMessage: null,
-          completedAt: sql`now()`, updatedAt: sql`now()`,
-        }).where(active)
+        await tx
+          .update(aiJobs)
+          .set({
+            status: 'succeeded',
+            resultPayload,
+            errorCode: null,
+            errorMessage: null,
+            completedAt: sql`now()`,
+            updatedAt: sql`now()`,
+          })
+          .where(active)
       })
     },
 
     markMealJobFailed(attempt: Attempt, { errorCode, errorMessage }: { errorCode: string; errorMessage: string }) {
       return db.transaction(async (tx) => {
         await lockUserForSync(tx, attempt.userId)
-        const [job] = await tx.update(aiJobs).set({
-          status: 'failed', errorCode, errorMessage, completedAt: sql`now()`, updatedAt: sql`now()`,
-        }).where(currentAttempt(attempt)).returning({
-          type: aiJobs.targetEntityType, id: aiJobs.targetEntityId,
-        })
+        const [job] = await tx
+          .update(aiJobs)
+          .set({
+            status: 'failed',
+            errorCode,
+            errorMessage,
+            completedAt: sql`now()`,
+            updatedAt: sql`now()`,
+          })
+          .where(currentAttempt(attempt))
+          .returning({
+            type: aiJobs.targetEntityType,
+            id: aiJobs.targetEntityId,
+          })
         if (!job) return
         if (attempt.jobType === 'meal_edit') {
           await mealRepository.markMealEditFailedInTransaction(tx, { ...attempt, errorCode })
@@ -191,72 +286,108 @@ export function createWorkerJobRepository(db: Database) {
         }
         if (attempt.jobType === 'plating_recognition' || job.type !== 'meal' || !job.id) return
 
-        const [otherAnalysis] = await tx.select({ id: aiJobs.id }).from(aiJobs).where(and(
-          ne(aiJobs.id, attempt.jobId), eq(aiJobs.userId, attempt.userId),
-          eq(aiJobs.targetEntityType, 'meal'), eq(aiJobs.targetEntityId, job.id),
-          inArray(aiJobs.jobType, ['meal_image_analysis', 'recipe_nutrition']),
-          inArray(aiJobs.status, ['queued', 'processing']),
-        )).limit(1)
+        const [otherAnalysis] = await tx
+          .select({ id: aiJobs.id })
+          .from(aiJobs)
+          .where(
+            and(
+              ne(aiJobs.id, attempt.jobId),
+              eq(aiJobs.userId, attempt.userId),
+              eq(aiJobs.targetEntityType, 'meal'),
+              eq(aiJobs.targetEntityId, job.id),
+              inArray(aiJobs.jobType, ['meal_image_analysis', 'recipe_nutrition']),
+              inArray(aiJobs.status, ['queued', 'processing']),
+            ),
+          )
+          .limit(1)
         if (!otherAnalysis) {
           await mealRepository.markInitialRecognitionFailedInTransaction(tx, { userId: attempt.userId, mealId: job.id })
         }
       })
     },
 
-    completeJob({ jobId, userId, sourceText, content }: {
+    completeJob({
+      jobId,
+      userId,
+      sourceText,
+      content,
+    }: {
       jobId: string
       userId: string
       sourceText: string
       content: RecipeContent
     }) {
-      return db.transaction(async (tx) => {
-        const ownerId = await lockUserForSync(tx, userId)
-        const [existing] = await tx.select({ id: recipes.id, userId: recipes.userId })
-          .from(recipes).where(eq(recipes.sourceJobId, jobId))
-        const ownedJob = and(recipeJob(jobId), eq(aiJobs.userId, ownerId))
-        const [job] = await tx.select({ id: aiJobs.id }).from(aiJobs).where(ownedJob)
-        if (!job || (existing && existing.userId !== ownerId)) throw new Error('当前账号的来源任务或食谱无效')
+      return db.transaction(
+        async (tx) => {
+          const ownerId = await lockUserForSync(tx, userId)
+          const [existing] = await tx
+            .select({ id: recipes.id, userId: recipes.userId })
+            .from(recipes)
+            .where(eq(recipes.sourceJobId, jobId))
+          const ownedJob = and(recipeJob(jobId), eq(aiJobs.userId, ownerId))
+          const [job] = await tx.select({ id: aiJobs.id }).from(aiJobs).where(ownedJob)
+          if (!job || (existing && existing.userId !== ownerId)) throw new Error('当前账号的来源任务或食谱无效')
 
-        let recipeId = existing?.id
-        if (!recipeId) {
-          const syncSeq = await allocateNextSyncSeq(tx, ownerId)
-          const [inserted] = await tx.insert(recipes).values({
-            userId: ownerId,
-            sourceJobId: jobId,
-            title: content.name,
-            sourceText,
-            schemaVersion: RECIPE_SCHEMA_VERSION,
-            contentJson: content,
-            syncSeq,
-            plateSeedId: null,
-          }).returning({ id: recipes.id })
-          recipeId = inserted.id
-        }
+          let recipeId = existing?.id
+          if (!recipeId) {
+            const syncSeq = await allocateNextSyncSeq(tx, ownerId)
+            const [inserted] = await tx
+              .insert(recipes)
+              .values({
+                userId: ownerId,
+                sourceJobId: jobId,
+                title: content.name,
+                sourceText,
+                schemaVersion: RECIPE_SCHEMA_VERSION,
+                contentJson: content,
+                syncSeq,
+                plateSeedId: null,
+              })
+              .returning({ id: recipes.id })
+            recipeId = inserted.id
+          }
 
-        await tx.update(aiJobs).set({
-          status: 'succeeded',
-          resultRecipeId: recipeId,
-          errorCode: null,
-          errorMessage: null,
-          completedAt: sql`now()`,
-          updatedAt: sql`now()`,
-        }).where(and(ownedJob, or(ne(aiJobs.status, 'succeeded'), sql`${aiJobs.resultRecipeId} IS DISTINCT FROM ${recipeId}`)))
-        return recipeId
-      }, { isolationLevel: 'read committed' })
+          await tx
+            .update(aiJobs)
+            .set({
+              status: 'succeeded',
+              resultRecipeId: recipeId,
+              errorCode: null,
+              errorMessage: null,
+              completedAt: sql`now()`,
+              updatedAt: sql`now()`,
+            })
+            .where(
+              and(
+                ownedJob,
+                or(ne(aiJobs.status, 'succeeded'), sql`${aiJobs.resultRecipeId} IS DISTINCT FROM ${recipeId}`),
+              ),
+            )
+          return recipeId
+        },
+        { isolationLevel: 'read committed' },
+      )
     },
 
-    async markJobFailed({ jobId, errorCode, errorMessage }: {
+    async markJobFailed({
+      jobId,
+      errorCode,
+      errorMessage,
+    }: {
       jobId: string
       errorCode: string
       errorMessage: string
     }) {
-      await db.update(aiJobs).set({
-        status: 'failed',
-        errorCode,
-        errorMessage,
-        completedAt: sql`now()`,
-        updatedAt: sql`now()`,
-      }).where(activeRecipeJob(jobId))
+      await db
+        .update(aiJobs)
+        .set({
+          status: 'failed',
+          errorCode,
+          errorMessage,
+          completedAt: sql`now()`,
+          updatedAt: sql`now()`,
+        })
+        .where(activeRecipeJob(jobId))
     },
   }
 }

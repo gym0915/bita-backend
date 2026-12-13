@@ -8,7 +8,13 @@ import { z } from 'zod'
 
 export const MEDIA_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/heic'] as const
 export const MEDIA_PURPOSES = [
-  'display', 'original', 'foreground', 'plating_foreground', 'edible', 'crop', 'vision_sticker',
+  'display',
+  'original',
+  'foreground',
+  'plating_foreground',
+  'edible',
+  'crop',
+  'vision_sticker',
 ] as const
 export const MEDIA_ASSET_STATUSES = ['pending', 'ready', 'deleted'] as const
 export const MEDIA_ENTITY_TYPES = ['meal', 'recipe'] as const
@@ -37,7 +43,7 @@ export function createMediaUploadRequestSchema(maxBytes: number) {
 export type MediaMimeType = z.infer<typeof mediaMimeTypeSchema>
 export type MediaPurpose = z.infer<typeof mediaPurposeSchema>
 export type MediaEntityType = z.infer<typeof mediaEntityTypeSchema>
-export type MediaAssetStatus = typeof MEDIA_ASSET_STATUSES[number]
+export type MediaAssetStatus = (typeof MEDIA_ASSET_STATUSES)[number]
 export type MediaUploadRequest = z.infer<ReturnType<typeof createMediaUploadRequestSchema>>
 
 export type MediaAssetDto = {

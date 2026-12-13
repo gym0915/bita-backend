@@ -8,16 +8,26 @@ import type { getStorageConfig } from '../config.js'
 import { AppError } from '../lib/errors.js'
 import type { ObjectStorage } from '../lib/object-storage.js'
 import type { createMediaRepository } from '../repositories/media-repository.js'
-import { mediaMimeTypeSchema, type MediaAssetDto, type MediaUploadRequest } from '../schemas/media.js'
+import { type MediaAssetDto, type MediaUploadRequest, mediaMimeTypeSchema } from '../schemas/media.js'
 
 type MediaRepository = ReturnType<typeof createMediaRepository>
 type MediaAsset = NonNullable<Awaited<ReturnType<MediaRepository['findAssetByIdForUser']>>>
-type MediaConfig = Pick<ReturnType<typeof getStorageConfig>, 'uploadUrlTtlSeconds' | 'downloadUrlTtlSeconds' | 'maxBytes'>
+type MediaConfig = Pick<
+  ReturnType<typeof getStorageConfig>,
+  'uploadUrlTtlSeconds' | 'downloadUrlTtlSeconds' | 'maxBytes'
+>
 
 function toDto(asset: MediaAsset): MediaAssetDto {
   const { id, sha256, mimeType, byteSize, width, height, purpose, status, verifiedAt, createdAt } = asset
   return {
-    id, sha256, mimeType, byteSize, width, height, purpose, status,
+    id,
+    sha256,
+    mimeType,
+    byteSize,
+    width,
+    height,
+    purpose,
+    status,
     verifiedAt: verifiedAt?.toISOString() ?? null,
     createdAt: createdAt.toISOString(),
   }
@@ -60,8 +70,11 @@ export function createMediaService(repo: MediaRepository, storage: ObjectStorage
       const head = await storage.headObject(asset.objectKey)
       if (!head) throw new AppError('MEDIA_OBJECT_MISSING')
       const contentType = head.contentType?.split(';', 1)[0]?.trim().toLowerCase()
-      if (!(head.contentLength > 0 && head.contentLength <= config.maxBytes && head.contentLength === asset.byteSize)
-        || !mediaMimeTypeSchema.safeParse(contentType).success || contentType !== asset.mimeType) {
+      if (
+        !(head.contentLength > 0 && head.contentLength <= config.maxBytes && head.contentLength === asset.byteSize) ||
+        !mediaMimeTypeSchema.safeParse(contentType).success ||
+        contentType !== asset.mimeType
+      ) {
         throw new AppError('MEDIA_VERIFICATION_FAILED')
       }
 
@@ -75,17 +88,19 @@ export function createMediaService(repo: MediaRepository, storage: ObjectStorage
       const uniqueIds = [...new Set(assetIds.map((id) => id.toLowerCase()))]
       const assets = await repo.findReadyAssetsByIdsForUser(userId, uniqueIds)
       const assetsById = new Map(assets.map((asset) => [asset.id, asset]))
-      const items = await Promise.all(uniqueIds.map(async (assetId) => {
-        const asset = assetsById.get(assetId)
-        if (!asset) return { assetId, status: 'unavailable' as const }
+      const items = await Promise.all(
+        uniqueIds.map(async (assetId) => {
+          const asset = assetsById.get(assetId)
+          if (!asset) return { assetId, status: 'unavailable' as const }
 
-        const { url, expiresAt } = await storage.createPresignedDownload({
-          objectKey: asset.objectKey,
-          expiresInSeconds: config.downloadUrlTtlSeconds,
-        })
-        const { mimeType, byteSize, width, height, sha256 } = asset
-        return { assetId, status: 'ok' as const, url, expiresAt, mimeType, byteSize, width, height, sha256 }
-      }))
+          const { url, expiresAt } = await storage.createPresignedDownload({
+            objectKey: asset.objectKey,
+            expiresInSeconds: config.downloadUrlTtlSeconds,
+          })
+          const { mimeType, byteSize, width, height, sha256 } = asset
+          return { assetId, status: 'ok' as const, url, expiresAt, mimeType, byteSize, width, height, sha256 }
+        }),
+      )
       return { items }
     },
 

@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { after, before, test, type TestContext } from 'node:test'
+import { after, before, type TestContext, test } from 'node:test'
 import { DrizzleQueryError, eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createDatabase } from '../db/client.js'
@@ -36,16 +36,26 @@ after(async () => {
 
 async function createUser(t: TestContext) {
   const [{ id }] = await db.insert(users).values({ displayName: '媒体测试账号' }).returning({ id: users.id })
-  t.after(() => db.transaction(async (tx) => {
-    await tx.delete(mediaReferences).where(eq(mediaReferences.userId, id))
-    await tx.delete(mediaAssets).where(eq(mediaAssets.userId, id))
-    await tx.delete(users).where(eq(users.id, id))
-  }))
+  t.after(() =>
+    db.transaction(async (tx) => {
+      await tx.delete(mediaReferences).where(eq(mediaReferences.userId, id))
+      await tx.delete(mediaAssets).where(eq(mediaAssets.userId, id))
+      await tx.delete(users).where(eq(users.id, id))
+    }),
+  )
   return id
 }
 
 function pending(userId: string, sha256 = createHash('sha256').update(randomUUID()).digest('hex')) {
-  return repository.createPendingAsset({ userId, sha256, mimeType: 'image/png', byteSize: 200, width: 20, height: 10, purpose: 'original' })
+  return repository.createPendingAsset({
+    userId,
+    sha256,
+    mimeType: 'image/png',
+    byteSize: 200,
+    width: 20,
+    height: 10,
+    purpose: 'original',
+  })
 }
 
 async function ready(userId: string, sha256?: string) {
@@ -109,7 +119,10 @@ test('引用按角色更新，仍有引用时保留共享资产，归零后按�
   const userId = await createUser(t)
   const otherUser = await createUser(t)
   const [shared, replacement, notReady, foreign] = await Promise.all([
-    ready(userId), ready(userId), pending(userId), ready(otherUser),
+    ready(userId),
+    ready(userId),
+    pending(userId),
+    ready(otherUser),
   ])
   const meal = { userId, entityType: 'meal', entityId: randomUUID() } as const
   const recipe = { userId, entityType: 'recipe', entityId: randomUUID() } as const
@@ -117,35 +130,55 @@ test('引用按角色更新，仍有引用时保留共享资产，归零后按�
 
   await db.transaction(async (tx) => {
     for (const entity of [meal, recipe]) {
-      assert.deepEqual(await repository.replaceEntityReferences(tx, { ...entity, references: [display] }),
-        { ok: true, unboundAssetIds: [] })
+      assert.deepEqual(await repository.replaceEntityReferences(tx, { ...entity, references: [display] }), {
+        ok: true,
+        unboundAssetIds: [],
+      })
     }
   })
   const [mealDisplay] = await db.select().from(mediaReferences).where(eq(mediaReferences.entityId, meal.entityId))
   await assert.rejects(db.insert(mediaReferences).values({ ...meal, ...display }), (error: unknown) => {
     assert.ok(error instanceof DrizzleQueryError)
     const cause = error.cause
-    return cause && 'code' in cause && 'constraint' in cause
-      && cause.code === '23505' && cause.constraint === 'media_references_user_entity_role_idx'
+    return (
+      cause &&
+      'code' in cause &&
+      'constraint' in cause &&
+      cause.code === '23505' &&
+      cause.constraint === 'media_references_user_entity_role_idx'
+    )
   })
 
-  const invalid = await db.transaction((tx) => repository.replaceEntityReferences(tx, {
-    ...meal, references: [{ role: 'display', mediaAssetId: notReady.id }, { role: 'original', mediaAssetId: foreign.id }],
-  }))
+  const invalid = await db.transaction((tx) =>
+    repository.replaceEntityReferences(tx, {
+      ...meal,
+      references: [
+        { role: 'display', mediaAssetId: notReady.id },
+        { role: 'original', mediaAssetId: foreign.id },
+      ],
+    }),
+  )
   assert.deepEqual(invalid, { ok: false, invalidAssetIds: [notReady.id, foreign.id] })
-  assert.deepEqual(await db.select().from(mediaReferences).where(eq(mediaReferences.entityId, meal.entityId)), [mealDisplay])
+  assert.deepEqual(await db.select().from(mediaReferences).where(eq(mediaReferences.entityId, meal.entityId)), [
+    mealDisplay,
+  ])
 
   await db.transaction(async (tx) => {
-    assert.deepEqual(await repository.replaceEntityReferences(tx, {
-      ...meal, references: [display, { role: 'original', mediaAssetId: replacement.id }],
-    }), { ok: true, unboundAssetIds: [] })
+    assert.deepEqual(
+      await repository.replaceEntityReferences(tx, {
+        ...meal,
+        references: [display, { role: 'original', mediaAssetId: replacement.id }],
+      }),
+      { ok: true, unboundAssetIds: [] },
+    )
   })
   const [preserved] = await db.select().from(mediaReferences).where(eq(mediaReferences.id, mealDisplay.id))
   assert.deepEqual(preserved, mealDisplay)
 
   const retained = await db.transaction(async (tx) => {
     const updated = await repository.replaceEntityReferences(tx, {
-      ...meal, references: [{ ...display, mediaAssetId: replacement.id }],
+      ...meal,
+      references: [{ ...display, mediaAssetId: replacement.id }],
     })
     assert.ok(updated.ok)
     assert.deepEqual(updated.unboundAssetIds.sort(), [shared.id, replacement.id].sort())
@@ -162,8 +195,10 @@ test('引用按角色更新，仍有引用时保留共享资产，归零后按�
   assert.deepEqual(deleted, { deletedAssets: [{ id: shared.id, objectKey: shared.objectKey }], retainedAssetIds: [] })
   assert.equal((await repository.findAssetByIdForUser(userId, shared.id))?.status, 'deleted')
   assert.equal((await repository.findAssetByIdForUser(otherUser, foreign.id))?.status, 'ready')
-  assert.deepEqual(await db.transaction((tx) => repository.replaceEntityReferences(tx, { ...recipe, references: [display] })),
-    { ok: false, invalidAssetIds: [shared.id] })
+  assert.deepEqual(
+    await db.transaction((tx) => repository.replaceEntityReferences(tx, { ...recipe, references: [display] })),
+    { ok: false, invalidAssetIds: [shared.id] },
+  )
 })
 
 test('清理在引用提交后复查资产，仍有引用时保留', async (t) => {
@@ -171,7 +206,10 @@ test('清理在引用提交后复查资产，仍有引用时保留', async (t) =
   const asset = await ready(userId)
   const { cleanup } = await db.transaction(async (tx) => {
     const result = await repository.replaceEntityReferences(tx, {
-      userId, entityType: 'meal', entityId: randomUUID(), references: [{ role: 'display', mediaAssetId: asset.id }],
+      userId,
+      entityType: 'meal',
+      entityId: randomUUID(),
+      references: [{ role: 'display', mediaAssetId: asset.id }],
     })
     assert.ok(result.ok)
     return { cleanup: db.transaction((tx) => repository.markUnreferencedAssetsDeleted(tx, userId, [asset.id])) }
@@ -183,10 +221,19 @@ test('清理扫描仅返回在截止时间之前创建的 pending 资产', async
   const userId = await createUser(t)
   const beforeUploads = new Date(Date.now() - 60_000)
   const [old, fresh, confirmed] = await Promise.all([pending(userId), pending(userId), ready(userId)])
-  await db.update(mediaAssets).set({ createdAt: new Date(0) }).where(eq(mediaAssets.id, old.id))
-  await db.update(mediaAssets).set({ createdAt: new Date(0) }).where(eq(mediaAssets.id, confirmed.id))
+  await db
+    .update(mediaAssets)
+    .set({ createdAt: new Date(0) })
+    .where(eq(mediaAssets.id, old.id))
+  await db
+    .update(mediaAssets)
+    .set({ createdAt: new Date(0) })
+    .where(eq(mediaAssets.id, confirmed.id))
   const candidates = await repository.listOrphanPendingAssets(beforeUploads, 100)
-  assert.deepEqual(candidates.filter((asset) => asset.userId === userId).map(({ id }) => id), [old.id])
+  assert.deepEqual(
+    candidates.filter((asset) => asset.userId === userId).map(({ id }) => id),
+    [old.id],
+  )
   assert.equal((await repository.listOrphanPendingAssets(beforeUploads, 0)).length, 0)
   assert.equal((await repository.findAssetByIdForUser(userId, fresh.id))?.status, 'pending')
 })

@@ -37,10 +37,12 @@ export async function startQueue(boss: PgBoss) {
   for (const queue of Object.values(QUEUE_NAMES)) await boss.createQueue(queue, DEFAULT_QUEUE_OPTIONS)
 }
 
-type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES]
+type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES]
 
 export async function enqueueAiJob(
-  boss: PgBoss, tx: Transaction, { queueName, jobId, retryLimit }: { queueName: QueueName; jobId: string; retryLimit: number },
+  boss: PgBoss,
+  tx: Transaction,
+  { queueName, jobId, retryLimit }: { queueName: QueueName; jobId: string; retryLimit: number },
 ) {
   const queueJobId = await boss.send(queueName, { jobId }, { retryLimit, db: fromDrizzle(tx, sql) })
   if (queueJobId === null) throw new Error('AI 任务入队失败')
@@ -48,7 +50,9 @@ export async function enqueueAiJob(
 }
 
 export function enqueueRecipeGenerateJob(
-  boss: PgBoss, tx: Transaction, payload: { jobId: string; retryLimit: number },
+  boss: PgBoss,
+  tx: Transaction,
+  payload: { jobId: string; retryLimit: number },
 ) {
   return enqueueAiJob(boss, tx, { ...payload, queueName: QUEUE_NAMES.RECIPE_GENERATE })
 }

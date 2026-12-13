@@ -5,38 +5,47 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
-import { mediaMimeTypeSchema, mediaSha256Schema } from './media.js'
 import { MEAL_RECOGNITION_STATUSES, mealSyncedEditSchema, mealSyncedNutritionAnalysisSchema } from './meal-nutrition.js'
+import { mediaMimeTypeSchema, mediaSha256Schema } from './media.js'
 
 export const MEAL_SOURCE_KINDS = ['image', 'recipe'] as const
 export const MEAL_RECOGNITION_INPUT_ROLES = ['original', 'foreground'] as const
-export const MEAL_IMAGE_ROLES = [
-  'display', 'original', 'foreground', 'plating_foreground', 'edible', 'crop',
-] as const
+export const MEAL_IMAGE_ROLES = ['display', 'original', 'foreground', 'plating_foreground', 'edible', 'crop'] as const
 export const DEFAULT_MEAL_TIMEZONE = 'Asia/Shanghai'
 
 const dateTime = z.iso.datetime({ offset: true })
 const localDateFormat = /^\d{4}-\d{2}-\d{2}$/
 
-export const mealLocalDateSchema = z.string().regex(localDateFormat).refine((value) => {
-  const date = new Date(`${value}T00:00:00.000Z`)
-  return !value.startsWith('0000') && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
-}, 'mealLocalDate 必须是有效的公历日期')
+export const mealLocalDateSchema = z
+  .string()
+  .regex(localDateFormat)
+  .refine((value) => {
+    const date = new Date(`${value}T00:00:00.000Z`)
+    return !value.startsWith('0000') && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+  }, 'mealLocalDate 必须是有效的公历日期')
 
-export const mealTimezoneSchema = z.string().min(1).refine((timeZone) => {
-  // Intl 也接受固定偏移量。食记保留含夏令时规则的时区标识。
-  if (/^[+-]/.test(timeZone)) return false
-  try {
-    new Intl.DateTimeFormat(undefined, { timeZone })
-    return true
-  } catch {
-    return false
-  }
-}, 'mealTimezone 必须是有效的 IANA 时区')
+export const mealTimezoneSchema = z
+  .string()
+  .min(1)
+  .refine((timeZone) => {
+    // Intl 也接受固定偏移量。食记保留含夏令时规则的时区标识。
+    if (/^[+-]/.test(timeZone)) return false
+    try {
+      new Intl.DateTimeFormat(undefined, { timeZone })
+      return true
+    } catch {
+      return false
+    }
+  }, 'mealTimezone 必须是有效的 IANA 时区')
 
 export function formatLocalDateInTimezone(date: Date, timeZone: string): string {
   const formatter = new Intl.DateTimeFormat('en', {
-    timeZone, calendar: 'gregory', numberingSystem: 'latn', year: 'numeric', month: '2-digit', day: '2-digit',
+    timeZone,
+    calendar: 'gregory',
+    numberingSystem: 'latn',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
   })
   const parts = formatter.formatToParts(date)
   const year = parts.find(({ type }) => type === 'year')!.value.padStart(4, '0')
@@ -79,36 +88,41 @@ const recipeMealFoodSchema = z.strictObject({
   steps: z.array(recipeMealStepSchema),
 })
 
-export const mealInitialInputSchema = z.strictObject({
-  foods: z.tuple([recipeMealFoodSchema]),
-}).superRefine((input, ctx) => {
-  const ingredients = input.foods[0].ingredients
-  const ingredientIds = new Set<string>()
-  const amountIds = new Set<string>()
-  for (const [ingredientIndex, ingredient] of ingredients.entries()) {
-    const id = ingredient.id.toLowerCase()
-    if (ingredientIds.has(id)) {
-      ctx.addIssue({
-        code: 'custom', path: ['foods', 0, 'ingredients', ingredientIndex, 'id'], message: '食材 ID 重复',
-      })
-    }
-    ingredientIds.add(id)
-    for (const [amountIndex, amount] of ingredient.amounts.entries()) {
-      const amountId = amount.id?.toLowerCase()
-      if (!amountId) continue
-      if (amountIds.has(amountId)) {
+export const mealInitialInputSchema = z
+  .strictObject({
+    foods: z.tuple([recipeMealFoodSchema]),
+  })
+  .superRefine((input, ctx) => {
+    const ingredients = input.foods[0].ingredients
+    const ingredientIds = new Set<string>()
+    const amountIds = new Set<string>()
+    for (const [ingredientIndex, ingredient] of ingredients.entries()) {
+      const id = ingredient.id.toLowerCase()
+      if (ingredientIds.has(id)) {
         ctx.addIssue({
-          code: 'custom', path: ['foods', 0, 'ingredients', ingredientIndex, 'amounts', amountIndex, 'id'],
-          message: '食材用量 ID 重复',
+          code: 'custom',
+          path: ['foods', 0, 'ingredients', ingredientIndex, 'id'],
+          message: '食材 ID 重复',
         })
       }
-      amountIds.add(amountId)
+      ingredientIds.add(id)
+      for (const [amountIndex, amount] of ingredient.amounts.entries()) {
+        const amountId = amount.id?.toLowerCase()
+        if (!amountId) continue
+        if (amountIds.has(amountId)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['foods', 0, 'ingredients', ingredientIndex, 'amounts', amountIndex, 'id'],
+            message: '食材用量 ID 重复',
+          })
+        }
+        amountIds.add(amountId)
+      }
     }
-  }
-  if (Buffer.byteLength(JSON.stringify(input), 'utf8') > maximumInitialInputBytes) {
-    ctx.addIssue({ code: 'custom', message: '食谱冻结输入不能超过 64 KiB' })
-  }
-})
+    if (Buffer.byteLength(JSON.stringify(input), 'utf8') > maximumInitialInputBytes) {
+      ctx.addIssue({ code: 'custom', message: '食谱冻结输入不能超过 64 KiB' })
+    }
+  })
 
 export type MealInitialInput = z.infer<typeof mealInitialInputSchema>
 
@@ -152,8 +166,8 @@ export const normalizedRectSchema = z.object({
   height: normalizedCoordinate,
 })
 
-export type MealSourceKind = typeof MEAL_SOURCE_KINDS[number]
-export type MealRecognitionInputRole = typeof MEAL_RECOGNITION_INPUT_ROLES[number]
+export type MealSourceKind = (typeof MEAL_SOURCE_KINDS)[number]
+export type MealRecognitionInputRole = (typeof MEAL_RECOGNITION_INPUT_ROLES)[number]
 export type Point2D = z.infer<typeof point2DSchema>
 export type PlatePlacement = z.infer<typeof platePlacementSchema>
 export type ForegroundCoordinates = z.infer<typeof foregroundCoordinatesSchema>
@@ -161,7 +175,7 @@ export type PlatingRecognition = z.infer<typeof platingRecognitionSchema>
 export type MealPlatingState = z.infer<typeof mealPlatingStateSchema>
 export type NormalizedRect = z.infer<typeof normalizedRectSchema>
 
-export type MealImageRole = typeof MEAL_IMAGE_ROLES[number]
+export type MealImageRole = (typeof MEAL_IMAGE_ROLES)[number]
 export const mealImageBindingSchema = z.strictObject({
   role: z.enum(MEAL_IMAGE_ROLES),
   assetId: z.uuid('assetId 必须是有效的 UUID'),
@@ -197,15 +211,17 @@ export const mealSyncServerDataSchema = z.strictObject({
   edits: z.array(mealSyncedEditSchema),
 })
 
-export const mealSyncPayloadSchema = z.strictObject({
-  ...mealSyncFields,
-  mealLocalDate: mealLocalDateSchema.optional(),
-  mealTimezone: mealTimezoneSchema.optional(),
-  photoTakenAt: dateTime.nullable().optional(),
-  initialInput: mealInitialInputSchema.nullable().optional(),
-  title: z.string().max(200).nullable().optional(),
-  images: z.array(mealImageBindingSchema).max(MEAL_IMAGE_ROLES.length),
-}).partial({ recognitionInputRole: true, plating: true, pendingStickerBounds: true })
+export const mealSyncPayloadSchema = z
+  .strictObject({
+    ...mealSyncFields,
+    mealLocalDate: mealLocalDateSchema.optional(),
+    mealTimezone: mealTimezoneSchema.optional(),
+    photoTakenAt: dateTime.nullable().optional(),
+    initialInput: mealInitialInputSchema.nullable().optional(),
+    title: z.string().max(200).nullable().optional(),
+    images: z.array(mealImageBindingSchema).max(MEAL_IMAGE_ROLES.length),
+  })
+  .partial({ recognitionInputRole: true, plating: true, pendingStickerBounds: true })
   .superRefine(({ images, plating, sourceKind, initialInput }, ctx) => {
     if (initialInput && sourceKind !== 'recipe') {
       ctx.addIssue({ code: 'custom', path: ['initialInput'], message: '仅食谱来源的食记可以提交冻结输入' })

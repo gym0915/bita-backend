@@ -16,21 +16,19 @@ export function getDatabaseUrl(settings = env()): string {
   if (!value) throw new Error('缺少 DATABASE_URL')
   try {
     const url = new URL(value)
-    if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname || !url.pathname || url.pathname === '/') throw new Error()
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname || !url.pathname || url.pathname === '/')
+      throw new Error()
   } catch {
     throw new Error('DATABASE_URL 格式无效')
   }
   return value
 }
 
-const positiveSeconds = z.string().regex(/^\d+$/).transform(Number).pipe(
-  z.number().int().min(1).max(2147483647),
-)
+const positiveSeconds = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(2147483647))
 const nodeEnvironment = z.enum(['development', 'test', 'production']).default('production')
 const integer = (min: number, max: number) =>
   z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(min).max(max))
-const envNumber = (schema: z.ZodNumber) =>
-  z.string().trim().min(1).transform(Number).pipe(schema)
+const envNumber = (schema: z.ZodNumber) => z.string().trim().min(1).transform(Number).pipe(schema)
 
 const authConfig = z.object({
   NODE_ENV: nodeEnvironment,
@@ -146,20 +144,19 @@ const mockConfig = z.object({
   MOCK_FAIL_ENABLED: z.enum(['true', 'false']).default('false'),
 })
 
-const llmConfig = z.object({
-  DEEPSEEK_API_KEY: z.string().trim().min(1),
-  DEEPSEEK_BASE_URL: z.url({ protocol: /^https?$/, hostname: /.+/ }).default('https://api.deepseek.com'),
-  DEEPSEEK_MODEL: z.string().trim().min(1).default('deepseek-flash'),
-  DEEPSEEK_REASONING_EFFORT: z.enum(['none', 'low', 'high', 'max']).default('high'),
-  DEEPSEEK_TEMPERATURE: envNumber(z.number().min(0).max(2)).prefault('0.2'),
-  DEEPSEEK_TOP_P: envNumber(z.number().gt(0).max(1)).prefault('1'),
-  DEEPSEEK_MAX_OUTPUT_TOKENS: integer(1024, 65536).prefault('32768'),
-  AI_STREAM_IDLE_TIMEOUT_MS: integer(5000, 180_000).prefault('60000'),
-  AI_TOTAL_TIMEOUT_MS: integer(10_000, 480_000).prefault('360000'),
-}).refine(
-  (data) => data.AI_TOTAL_TIMEOUT_MS >= data.AI_STREAM_IDLE_TIMEOUT_MS,
-  { path: ['AI_TOTAL_TIMEOUT_MS'] },
-)
+const llmConfig = z
+  .object({
+    DEEPSEEK_API_KEY: z.string().trim().min(1),
+    DEEPSEEK_BASE_URL: z.url({ protocol: /^https?$/, hostname: /.+/ }).default('https://api.deepseek.com'),
+    DEEPSEEK_MODEL: z.string().trim().min(1).default('deepseek-flash'),
+    DEEPSEEK_REASONING_EFFORT: z.enum(['none', 'low', 'high', 'max']).default('high'),
+    DEEPSEEK_TEMPERATURE: envNumber(z.number().min(0).max(2)).prefault('0.2'),
+    DEEPSEEK_TOP_P: envNumber(z.number().gt(0).max(1)).prefault('1'),
+    DEEPSEEK_MAX_OUTPUT_TOKENS: integer(1024, 65536).prefault('32768'),
+    AI_STREAM_IDLE_TIMEOUT_MS: integer(5000, 180_000).prefault('60000'),
+    AI_TOTAL_TIMEOUT_MS: integer(10_000, 480_000).prefault('360000'),
+  })
+  .refine((data) => data.AI_TOTAL_TIMEOUT_MS >= data.AI_STREAM_IDLE_TIMEOUT_MS, { path: ['AI_TOTAL_TIMEOUT_MS'] })
 
 function parseWorkerEnv<T>(schema: z.ZodType<T>, settings: ReturnType<typeof env>): T {
   const result = schema.safeParse(settings)
@@ -172,8 +169,10 @@ function parseWorkerEnv<T>(schema: z.ZodType<T>, settings: ReturnType<typeof env
 
 export function getWorkerConfig(settings = env(), { enableMealJobs = false } = {}) {
   const databaseUrl = getDatabaseUrl(settings)
-  const worker = parseWorkerEnv(workerConfig, settings.AI_GENERATOR_MODE === undefined
-    ? settings : { ...settings, RECIPE_GENERATOR_MODE: undefined })
+  const worker = parseWorkerEnv(
+    workerConfig,
+    settings.AI_GENERATOR_MODE === undefined ? settings : { ...settings, RECIPE_GENERATOR_MODE: undefined },
+  )
   const common = { databaseUrl, workerConcurrency: worker.WORKER_CONCURRENCY }
   const mode = worker.AI_GENERATOR_MODE ?? worker.RECIPE_GENERATOR_MODE
 
@@ -181,7 +180,8 @@ export function getWorkerConfig(settings = env(), { enableMealJobs = false } = {
     if (worker.NODE_ENV === 'production') throw new Error('Worker 配置无效：AI_GENERATOR_MODE / RECIPE_GENERATOR_MODE')
     const mock = parseWorkerEnv(mockConfig, settings)
     return {
-      ...common, mode,
+      ...common,
+      mode,
       ...(enableMealJobs && settings.S3_BUCKET !== undefined ? { storage: getStorageConfig(settings) } : {}),
       mockDelayMs: mock.MOCK_JOB_DELAY_MS,
       mockFailEnabled: mock.MOCK_FAIL_ENABLED === 'true',
@@ -190,7 +190,8 @@ export function getWorkerConfig(settings = env(), { enableMealJobs = false } = {
 
   const llm = parseWorkerEnv(llmConfig, settings)
   return {
-    ...common, mode,
+    ...common,
+    mode,
     ...(enableMealJobs ? { storage: getStorageConfig(settings), mealRoutes: getMealModelOverrides(settings) } : {}),
     route: {
       provider: 'deepseek',
@@ -221,9 +222,18 @@ const mealModelSettings = z.object({
 function getMealModelOverrides(settings: ReturnType<typeof env>) {
   const data = parseWorkerEnv(mealModelSettings, settings)
   return {
-    meal_image_analysis: { model: data.DEEPSEEK_MEAL_IMAGE_MODEL, reasoningEffort: data.DEEPSEEK_MEAL_IMAGE_REASONING_EFFORT },
-    plating_recognition: { model: data.DEEPSEEK_PLATING_MODEL, reasoningEffort: data.DEEPSEEK_PLATING_REASONING_EFFORT },
-    recipe_nutrition: { model: data.DEEPSEEK_RECIPE_NUTRITION_MODEL, reasoningEffort: data.DEEPSEEK_RECIPE_NUTRITION_REASONING_EFFORT },
+    meal_image_analysis: {
+      model: data.DEEPSEEK_MEAL_IMAGE_MODEL,
+      reasoningEffort: data.DEEPSEEK_MEAL_IMAGE_REASONING_EFFORT,
+    },
+    plating_recognition: {
+      model: data.DEEPSEEK_PLATING_MODEL,
+      reasoningEffort: data.DEEPSEEK_PLATING_REASONING_EFFORT,
+    },
+    recipe_nutrition: {
+      model: data.DEEPSEEK_RECIPE_NUTRITION_MODEL,
+      reasoningEffort: data.DEEPSEEK_RECIPE_NUTRITION_REASONING_EFFORT,
+    },
     meal_edit: { model: data.DEEPSEEK_MEAL_EDIT_MODEL, reasoningEffort: data.DEEPSEEK_MEAL_EDIT_REASONING_EFFORT },
   }
 }

@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { after, before, test, type TestContext } from 'node:test'
+import { after, before, type TestContext, test } from 'node:test'
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
@@ -72,7 +72,9 @@ before(async () => {
     db,
     settings: { ...settings, storage: storageConfig },
     objectStorage: injectedStorage,
-    async enqueueRecipeJob() { throw new Error('媒体接口无需入队') },
+    async enqueueRecipeJob() {
+      throw new Error('媒体接口无需入队')
+    },
   })
   s3 = new S3Client({
     endpoint: storageConfig.internalEndpoint,
@@ -99,12 +101,15 @@ async function createAccount(t: TestContext): Promise<Account> {
       await tx.delete(users).where(eq(users.id, id))
     })
   })
-  const [{ sessionId }] = await db.insert(refreshSessions).values({
-    userId: id,
-    installationId: randomUUID(),
-    refreshTokenHash: randomUUID(),
-    expiresAt: new Date(Date.now() + settings.refreshTokenTtl * 1000),
-  }).returning({ sessionId: refreshSessions.id })
+  const [{ sessionId }] = await db
+    .insert(refreshSessions)
+    .values({
+      userId: id,
+      installationId: randomUUID(),
+      refreshTokenHash: randomUUID(),
+      expiresAt: new Date(Date.now() + settings.refreshTokenTtl * 1000),
+    })
+    .returning({ sessionId: refreshSessions.id })
   return { id, sessionId, token: await accessTokens.sign(id, sessionId) }
 }
 
@@ -164,7 +169,11 @@ async function prepare(account: Account, input = uploadInput(Buffer.from(randomU
 }
 
 async function put(upload: PresignedUpload, bytes: Buffer, expectedStatus = 200) {
-  const response = await fetch(upload.url, { method: upload.method, headers: upload.headers, body: new Uint8Array(bytes) })
+  const response = await fetch(upload.url, {
+    method: upload.method,
+    headers: upload.headers,
+    body: new Uint8Array(bytes),
+  })
   await response.body?.cancel()
   assert.equal(response.status, expectedStatus)
 }
@@ -180,13 +189,26 @@ async function createReady(account: Account, bytes = Buffer.from(randomUUID())) 
 
 test('SeaweedFS 签名直传、重传保护、核验和下载返回原始字节', async (t) => {
   const account = await createAccount(t)
-  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFioAAAAASUVORK5CYII=', 'base64')
+  const bytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFioAAAAASUVORK5CYII=',
+    'base64',
+  )
   const input = { ...uploadInput(bytes), width: 1, height: 1 }
   const { asset, upload } = await prepare(account, input)
   const pending = await assetRow(account, asset.id)
-  assert.deepEqual(asset, { ...input, id: pending.id, status: 'pending', verifiedAt: null, createdAt: pending.createdAt.toISOString() })
+  assert.deepEqual(asset, {
+    ...input,
+    id: pending.id,
+    status: 'pending',
+    verifiedAt: null,
+    createdAt: pending.createdAt.toISOString(),
+  })
   assert.equal(upload.method, 'PUT')
-  assert.deepEqual(upload.headers, { 'Content-Type': 'image/png', 'Content-Length': String(bytes.length), 'If-None-Match': '*' })
+  assert.deepEqual(upload.headers, {
+    'Content-Type': 'image/png',
+    'Content-Length': String(bytes.length),
+    'If-None-Match': '*',
+  })
   assert.equal(new URL(upload.url).searchParams.get('X-Amz-Expires'), String(uploadUrlTtlSeconds))
   assert.ok(Date.parse(upload.expiresAt) > Date.now())
   await put(upload, bytes)
@@ -196,14 +218,27 @@ test('SeaweedFS 签名直传、重传保护、核验和下载返回原始字节'
   const ready = await assetRow(account, asset.id)
   assert.ok(ready.verifiedAt)
   assert.equal(ready.status, 'ready')
-  assert.deepEqual(result, { asset: { ...asset, status: 'ready', verifiedAt: ready.verifiedAt.toISOString() }, deduplicated: false })
+  assert.deepEqual(result, {
+    asset: { ...asset, status: 'ready', verifiedAt: ready.verifiedAt.toISOString() },
+    deduplicated: false,
+  })
 
-  const { items: [item] } = await readJson<DownloadUrls>(
-    await request(account, 'POST', downloadsPath, { assetIds: [asset.id] }), 200,
-  )
+  const {
+    items: [item],
+  } = await readJson<DownloadUrls>(await request(account, 'POST', downloadsPath, { assetIds: [asset.id] }), 200)
   assert.equal(item?.status, 'ok')
   const { mimeType, byteSize, width, height, sha256 } = input
-  assert.deepEqual(item, { assetId: asset.id, status: 'ok', url: item.url, expiresAt: item.expiresAt, mimeType, byteSize, width, height, sha256 })
+  assert.deepEqual(item, {
+    assetId: asset.id,
+    status: 'ok',
+    url: item.url,
+    expiresAt: item.expiresAt,
+    mimeType,
+    byteSize,
+    width,
+    height,
+    sha256,
+  })
   assert.equal(new URL(item.url).searchParams.get('X-Amz-Expires'), String(downloadUrlTtlSeconds))
   assert.ok(Date.parse(item.expiresAt) > Date.now())
   const received = await fetch(item.url)
@@ -219,9 +254,14 @@ test('上传核验拦截缺失、空文件、大小异常和 MIME 异常', async
   assert.equal((await assetRow(account, asset.id)).status, 'pending')
 
   async function storeObject(body: Buffer, contentType: string) {
-    await s3.send(new PutObjectCommand({
-      Bucket: storageConfig.bucket, Key: objectKey, Body: body, ContentType: contentType,
-    }))
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: storageConfig.bucket,
+        Key: objectKey,
+        Body: body,
+        ContentType: contentType,
+      }),
+    )
   }
 
   for (const [body, contentType] of [
@@ -247,15 +287,29 @@ test('媒体请求校验大小、哈希、用途、尺寸和 UUID 批次边界',
   const account = await createAccount(t)
   const input = uploadInput(Buffer.from('尺寸边界'))
   for (const override of [
-    { byteSize: maxBytes + 1 }, { byteSize: 0 }, { byteSize: 1.5 },
-    { mimeType: 'text/plain' }, { sha256: 'A'.repeat(64) }, { sha256: 'ab' },
-    { width: 0 }, { width: 16385 }, { height: -1 }, { height: 16385 }, { height: 1.5 }, { purpose: 'invalid' },
+    { byteSize: maxBytes + 1 },
+    { byteSize: 0 },
+    { byteSize: 1.5 },
+    { mimeType: 'text/plain' },
+    { sha256: 'A'.repeat(64) },
+    { sha256: 'ab' },
+    { width: 0 },
+    { width: 16385 },
+    { height: -1 },
+    { height: 16385 },
+    { height: 1.5 },
+    { purpose: 'invalid' },
   ]) {
     await expectError(await request(account, 'POST', uploadsPath, { ...input, ...override }), 'VALIDATION_ERROR')
   }
-  await expectError(await app.request(uploadsPath, {
-    method: 'POST', headers: { Authorization: `Bearer ${account.token}`, 'Content-Type': 'application/json' }, body: '{',
-  }), 'VALIDATION_ERROR')
+  await expectError(
+    await app.request(uploadsPath, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${account.token}`, 'Content-Type': 'application/json' },
+      body: '{',
+    }),
+    'VALIDATION_ERROR',
+  )
   for (const assetIds of [[], Array<string>(51).fill(randomUUID()), ['invalid']]) {
     await expectError(await request(account, 'POST', downloadsPath, { assetIds }), 'VALIDATION_ERROR')
   }
@@ -273,8 +327,9 @@ test('同账号并发确认收敛，重复确认和哈希复用跳过对象核�
   const [first, second] = await Promise.all([prepare(account, input), prepare(account, input)])
   assert.notEqual(first.asset.id, second.asset.id)
   await Promise.all([put(first.upload, bytes), put(second.upload, bytes)])
-  const results = await Promise.all([first, second].map(async ({ asset }) =>
-    readJson<CompletedUpload>(await complete(account, asset.id), 200)))
+  const results = await Promise.all(
+    [first, second].map(async ({ asset }) => readJson<CompletedUpload>(await complete(account, asset.id), 200)),
+  )
   const [left, right] = results
   assert.equal(left.asset.id, right.asset.id)
   assert.notEqual(left.deduplicated, right.deduplicated)
@@ -291,8 +346,11 @@ test('同账号并发确认收敛，重复确认和哈希复用跳过对象核�
   const ready = left.asset
   assert.deepEqual(await readJson(await complete(account, ready.id), 200), { asset: ready, deduplicated: false })
   await expectError(await complete(account, redundant.id), 'MEDIA_DELETED')
-  assert.deepEqual(await readJson(await request(account, 'POST', uploadsPath, { ...input, purpose: 'edible' }), 200),
-    { status: 'reused', asset: ready, upload: null })
+  assert.deepEqual(await readJson(await request(account, 'POST', uploadsPath, { ...input, purpose: 'edible' }), 200), {
+    status: 'reused',
+    asset: ready,
+    upload: null,
+  })
   assert.equal(head.mock.callCount(), 0)
   assert.equal(sign.mock.callCount(), 0)
   assert.equal((await listAssets(account.id)).length, 2)
@@ -321,28 +379,43 @@ test('批量下载按请求顺序归一化，跨账号、撤销会话和登出�
   assert.equal((await assetRow(owner, foreign.id)).status, 'ready')
   assert.ok(await storage.headObject(foreign.objectKey))
 
-  const { items } = await readJson<DownloadUrls>(await request(account, 'POST', downloadsPath, {
-    assetIds: [foreign.id, own.id.toUpperCase(), pending.id, missingId, own.id, deleted.id, foreign.id.toUpperCase()],
-  }), 200)
+  const { items } = await readJson<DownloadUrls>(
+    await request(account, 'POST', downloadsPath, {
+      assetIds: [foreign.id, own.id.toUpperCase(), pending.id, missingId, own.id, deleted.id, foreign.id.toUpperCase()],
+    }),
+    200,
+  )
   const ok = items[1]
   assert.equal(ok?.status, 'ok')
   assert.equal(ok.assetId, own.id)
   assert.ok(ok.url)
   assert.deepEqual(items, [
-    { assetId: foreign.id, status: 'unavailable' }, ok, { assetId: pending.id, status: 'unavailable' },
-    { assetId: missingId, status: 'unavailable' }, { assetId: deleted.id, status: 'unavailable' },
+    { assetId: foreign.id, status: 'unavailable' },
+    ok,
+    { assetId: pending.id, status: 'unavailable' },
+    { assetId: missingId, status: 'unavailable' },
+    { assetId: deleted.id, status: 'unavailable' },
   ])
-  assert.deepEqual(await readJson(await request(account, 'POST', downloadsPath, { assetIds: [foreign.id] }), 200),
-    { items: [{ assetId: foreign.id, status: 'unavailable' }] })
+  assert.deepEqual(await readJson(await request(account, 'POST', downloadsPath, { assetIds: [foreign.id] }), 200), {
+    items: [{ assetId: foreign.id, status: 'unavailable' }],
+  })
   assert.equal(signDownload.mock.callCount(), 1)
   signDownload.mock.resetCalls()
 
-  await db.update(refreshSessions).set({ revokedAt: new Date(), revokedReason: 'takeover' })
+  await db
+    .update(refreshSessions)
+    .set({ revokedAt: new Date(), revokedReason: 'takeover' })
     .where(eq(refreshSessions.id, account.sessionId))
   await readJson(await request(owner, 'POST', '/api/v1/auth/logout'), 200)
-  for (const [session, readyId] of [[account, own.id], [owner, foreign.id]] as const) {
+  for (const [session, readyId] of [
+    [account, own.id],
+    [owner, foreign.id],
+  ] as const) {
     const beforeRequests = await listAssets(session.id)
-    await expectError(await request(session, 'POST', uploadsPath, uploadInput(Buffer.from('已撤销'))), 'SESSION_REVOKED')
+    await expectError(
+      await request(session, 'POST', uploadsPath, uploadInput(Buffer.from('已撤销'))),
+      'SESSION_REVOKED',
+    )
     await expectError(await complete(session, readyId), 'SESSION_REVOKED')
     await expectError(await request(session, 'POST', downloadsPath, { assetIds: [readyId] }), 'SESSION_REVOKED')
     await expectError(await remove(session, readyId), 'SESSION_REVOKED')
@@ -360,7 +433,8 @@ test('共享食记图片按活跃引用保护，引用清零后仅清理目标�
   const displayRef = { role: 'display', mediaAssetId: display.id } as const
   await db.transaction(async (tx) => {
     const first = await repo.replaceEntityReferences(tx, {
-      ...firstMeal, references: [displayRef, { role: 'edible', mediaAssetId: edible.id }],
+      ...firstMeal,
+      references: [displayRef, { role: 'edible', mediaAssetId: edible.id }],
     })
     const second = await repo.replaceEntityReferences(tx, { ...secondMeal, references: [displayRef] })
     assert.ok(first.ok && second.ok)
@@ -374,7 +448,8 @@ test('共享食记图片按活跃引用保护，引用清零后仅清理目标�
 
   await db.transaction(async (tx) => {
     const next = await repo.replaceEntityReferences(tx, {
-      ...firstMeal, references: [{ role: 'edible', mediaAssetId: edible.id }],
+      ...firstMeal,
+      references: [{ role: 'edible', mediaAssetId: edible.id }],
     })
     assert.deepEqual(next, { ok: true, unboundAssetIds: [display.id] })
   })
@@ -402,9 +477,17 @@ test('日志和错误响应脱敏，物理删除失败后按幂等删除重试',
   await readJson(await request(account, 'POST', downloadsPath, { assetIds: [asset.id] }), 200)
   const { objectKey } = await assetRow(account, asset.id)
   const sensitive = [
-    upload.url, 'X-Amz-Signature', 'X-Amz-Credential', storageConfig.accessKey, storageConfig.secretKey, account.token, objectKey,
+    upload.url,
+    'X-Amz-Signature',
+    'X-Amz-Credential',
+    storageConfig.accessKey,
+    storageConfig.secretKey,
+    account.token,
+    objectKey,
   ]
-  const failStorage = () => { throw new Error(sensitive.join(' ')) }
+  const failStorage = () => {
+    throw new Error(sensitive.join(' '))
+  }
   const sign = t.mock.method(injectedStorage, 'createPresignedDownload', failStorage, { times: 1 })
   let storageUnavailable = true
   const deleteObject = t.mock.method(injectedStorage, 'deleteObject', async (key: string) => {
@@ -413,7 +496,10 @@ test('日志和错误响应脱敏，物理删除失败后按幂等删除重试',
   })
   const invalid = await request(account, 'POST', uploadsPath + '?X-Amz-Signature=private', { sha256: upload.url })
   const failed = await request(account, 'POST', downloadsPath, { assetIds: [asset.id] })
-  for (const [response, code] of [[invalid, 'VALIDATION_ERROR'], [failed, 'INTERNAL_ERROR']] as const) {
+  for (const [response, code] of [
+    [invalid, 'VALIDATION_ERROR'],
+    [failed, 'INTERNAL_ERROR'],
+  ] as const) {
     const errorText = await response.clone().text()
     for (const secret of sensitive) assert.equal(errorText.includes(secret), false)
     await expectError(response, code)
@@ -430,9 +516,18 @@ test('日志和错误响应脱敏，物理删除失败后按幂等删除重试',
   assert.ok((await assetRow(account, asset.id)).storageDeletedAt)
   assert.equal(await storage.headObject(objectKey), null)
 
-  assert.deepEqual(errorsLog.mock.calls.map(({ arguments: args }) => args), [['请求处理失败']])
-  assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args), [['媒体对象存储清理延迟，待补偿重试']])
-  const logText = logs.mock.calls.concat(errorsLog.mock.calls, warnings.mock.calls).map((call) => call.arguments.join(' ')).join('\n')
+  assert.deepEqual(
+    errorsLog.mock.calls.map(({ arguments: args }) => args),
+    [['请求处理失败']],
+  )
+  assert.deepEqual(
+    warnings.mock.calls.map(({ arguments: args }) => args),
+    [['媒体对象存储清理延迟，待补偿重试']],
+  )
+  const logText = logs.mock.calls
+    .concat(errorsLog.mock.calls, warnings.mock.calls)
+    .map((call) => call.arguments.join(' '))
+    .join('\n')
   for (const secret of sensitive) assert.equal(logText.includes(secret), false)
   assert.match(logText, /POST \/api\/v1\/media\/:id\/complete 200 \d+ms/)
 })

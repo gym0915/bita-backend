@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { after, afterEach, before, beforeEach, test, type TestContext } from 'node:test'
+import { after, afterEach, before, beforeEach, type TestContext, test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
@@ -14,13 +14,23 @@ import { createApp } from '../app.js'
 import { getStorageConfig } from '../config.js'
 import { createDatabase } from '../db/client.js'
 import { createQueue, enqueueAiJob, enqueueRecipeGenerateJob, QUEUE_NAMES, startQueue } from '../db/queue.js'
-import { aiJobs, meals, mealNutritionAnalyses, mediaAssets, mediaReferences, promptInvocations, recipes, refreshSessions, users } from '../db/schema.js'
+import {
+  aiJobs,
+  mealNutritionAnalyses,
+  meals,
+  mediaAssets,
+  mediaReferences,
+  promptInvocations,
+  recipes,
+  refreshSessions,
+  users,
+} from '../db/schema.js'
 import { errors } from '../lib/errors.js'
 import { createAccessTokens } from '../lib/jwt.js'
 import { buildMediaObjectKey, createS3ObjectStorage } from '../lib/object-storage.js'
 import { loadAiPrompts } from '../prompts/ai-prompts.js'
-import { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import { allocateNextSyncSeq } from '../repositories/sync-repository.js'
+import { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import { jobDetailResponseSchema, listJobsResponseSchema } from '../schemas/jobs.js'
 import type { MealPlatingState } from '../schemas/meal.js'
 import { recipeContentSchema } from '../schemas/recipe.js'
@@ -69,15 +79,19 @@ before(async () => {
   const url = getTestDatabaseUrl()
   database = createDatabase(url)
   db = database.db
-  const { rows } = await database.pool.query<{ name: string }>('SELECT current_database() AS name')
-    .catch(() => { throw new Error('无法连接 bita_test，请检查测试数据库配置') })
+  const { rows } = await database.pool.query<{ name: string }>('SELECT current_database() AS name').catch(() => {
+    throw new Error('无法连接 bita_test，请检查测试数据库配置')
+  })
   if (rows[0]?.name !== 'bita_test') throw new Error('集成测试只连接 bita_test')
   await migrate(db, { migrationsFolder: './drizzle' })
   const queue = createQueue(url)
   boss = queue
-  await startQueue(queue).catch(() => { throw new Error('无法启动 bita_test 队列') })
+  await startQueue(queue).catch(() => {
+    throw new Error('无法启动 bita_test 队列')
+  })
   app = createApp({
-    db, settings,
+    db,
+    settings,
     enqueueRecipeJob: (tx, payload) => enqueueRecipeGenerateJob(queue, tx, payload),
     enqueueAiJob: (tx, payload) => enqueueAiJob(queue, tx, payload),
   })
@@ -94,7 +108,10 @@ afterEach(async () => {
   await db.transaction(async (tx) => {
     const jobs = await tx.select({ id: aiJobs.id }).from(aiJobs).where(inArray(aiJobs.userId, accountIds))
     if (jobs.length) {
-      const jobIds = sql.join(jobs.map(({ id }) => sql`${id}`), sql`, `)
+      const jobIds = sql.join(
+        jobs.map(({ id }) => sql`${id}`),
+        sql`, `,
+      )
       await tx.execute(sql`
         DELETE FROM pgboss.job
         WHERE data->>'jobId' IN (${jobIds})
@@ -122,12 +139,15 @@ after(async () => {
 async function createAccount(): Promise<Account> {
   const [{ id }] = await db.insert(users).values({ displayName: '测试账号' }).returning({ id: users.id })
   accountIds.push(id)
-  const [{ sessionId }] = await db.insert(refreshSessions).values({
-    userId: id,
-    installationId: randomUUID(),
-    refreshTokenHash: randomUUID(),
-    expiresAt: new Date(Date.now() + settings.refreshTokenTtl * 1000),
-  }).returning({ sessionId: refreshSessions.id })
+  const [{ sessionId }] = await db
+    .insert(refreshSessions)
+    .values({
+      userId: id,
+      installationId: randomUUID(),
+      refreshTokenHash: randomUUID(),
+      expiresAt: new Date(Date.now() + settings.refreshTokenTtl * 1000),
+    })
+    .returning({ sessionId: refreshSessions.id })
   return { id, token: await createAccessTokens(settings.jwtSecret, settings.accessTokenTtl).sign(id, sessionId) }
 }
 
@@ -168,19 +188,27 @@ async function queueJobs(jobId: string) {
 }
 
 function findJobs(userId: string, clientRequestId: string) {
-  return db.select().from(aiJobs).where(and(eq(aiJobs.userId, userId), eq(aiJobs.clientRequestId, clientRequestId)))
+  return db
+    .select()
+    .from(aiJobs)
+    .where(and(eq(aiJobs.userId, userId), eq(aiJobs.clientRequestId, clientRequestId)))
 }
 
-type JobFixture = Partial<Pick<typeof aiJobs.$inferInsert, 'status' | 'jobType' | 'errorCode' | 'errorMessage' | 'createdAt'>>
+type JobFixture = Partial<
+  Pick<typeof aiJobs.$inferInsert, 'status' | 'jobType' | 'errorCode' | 'errorMessage' | 'createdAt'>
+>
 
 async function seedJob(account: Account, fields: JobFixture = {}) {
-  const [{ id }] = await db.insert(aiJobs).values({
-    userId: account.id,
-    jobType: 'recipe_generate',
-    clientRequestId: randomUUID(),
-    inputPayload: { sourceText },
-    ...fields,
-  }).returning({ id: aiJobs.id })
+  const [{ id }] = await db
+    .insert(aiJobs)
+    .values({
+      userId: account.id,
+      jobType: 'recipe_generate',
+      clientRequestId: randomUUID(),
+      inputPayload: { sourceText },
+      ...fields,
+    })
+    .returning({ id: aiJobs.id })
   return id
 }
 
@@ -270,7 +298,10 @@ test('入队后抛错返回 500，业务行和队列行都回滚', async () => {
 test('串行和并发重复请求每组只创建一条任务和队列记录', async () => {
   const serialInput = jobInput()
   const first = await readJobResponse(await submit(accountA, serialInput), 202)
-  const duplicate = await readJobResponse(await submit(accountA, { ...serialInput, sourceText: ` ${sourceText} ` }), 200)
+  const duplicate = await readJobResponse(
+    await submit(accountA, { ...serialInput, sourceText: ` ${sourceText} ` }),
+    200,
+  )
   assert.deepEqual(duplicate, first)
 
   const concurrentInput = jobInput()
@@ -281,7 +312,10 @@ test('串行和并发重复请求每组只创建一条任务和队列记录', as
 
   for (const job of [first, concurrentFirst]) {
     const rows = await findJobs(accountA.id, job.clientRequestId)
-    assert.deepEqual(rows.map(({ id }) => id), [job.id])
+    assert.deepEqual(
+      rows.map(({ id }) => id),
+      [job.id],
+    )
     assert.deepEqual(await queueJobs(job.id), [{ data: { jobId: job.id } }])
   }
 })
@@ -336,25 +370,50 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
   const content = recipeContentSchema.parse({
     name: sourceText,
     servings: { stated: null, estimated_people: 1 },
-    ingredients: [{
-      name: '鲈鱼', category: 'seafood', role: 'main', emoji: null, is_estimated: false, substitutes: [],
-      uses: [{ at: '蒸鱼', anchor: null, quantity_value: 1, quantity_modifier: null, unit: '条' }],
-    }],
+    ingredients: [
+      {
+        name: '鲈鱼',
+        category: 'seafood',
+        role: 'main',
+        emoji: null,
+        is_estimated: false,
+        substitutes: [],
+        uses: [{ at: '蒸鱼', anchor: null, quantity_value: 1, quantity_modifier: null, unit: '条' }],
+      },
+    ],
     preparation: [],
     steps: [{ step: '蒸鱼', order: 1, details: '蒸 8 分钟', highlights: [], timers: [], tips: [] }],
     tips: [],
     time: {
-      stated: null, prep_active_minutes: null, prep_wait_minutes: null,
-      steps_active_minutes: null, steps_wait_minutes: 8, basis: '食谱原文',
+      stated: null,
+      prep_active_minutes: null,
+      prep_wait_minutes: null,
+      steps_active_minutes: null,
+      steps_wait_minutes: 8,
+      basis: '食谱原文',
     },
-    equipment: [], tools: [], cuisine_tags: [], category: 'seafood', emoji: null,
-    season: [], cooking_methods: ['steam'], difficulty: '简单', flavor: { taste: null, mouthfeel: null },
+    equipment: [],
+    tools: [],
+    cuisine_tags: [],
+    category: 'seafood',
+    emoji: null,
+    season: [],
+    cooking_methods: ['steam'],
+    difficulty: '简单',
+    flavor: { taste: null, mouthfeel: null },
   })
   const [recipe] = await db.transaction(async (tx) => {
     const syncSeq = await allocateNextSyncSeq(tx, accountA.id)
-    return tx.insert(recipes).values({
-      userId: accountA.id, sourceJobId: succeeded, title: sourceText, contentJson: content, syncSeq,
-    }).returning()
+    return tx
+      .insert(recipes)
+      .values({
+        userId: accountA.id,
+        sourceJobId: succeeded,
+        title: sourceText,
+        contentJson: content,
+        syncSeq,
+      })
+      .returning()
   })
   await db.update(aiJobs).set({ resultRecipeId: recipe.id }).where(eq(aiJobs.id, succeeded))
 
@@ -371,12 +430,21 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
   assert.equal(detail.job.status, 'succeeded')
   assert.equal(detail.job.resultRecipeId, recipe.id)
   assert.deepEqual(detail.recipe, {
-    id: recipe.id, title: sourceText, schemaVersion: 'v1', content, revision: 1,
-    createdAt: recipe.createdAt.toISOString(), updatedAt: recipe.updatedAt.toISOString(),
+    id: recipe.id,
+    title: sourceText,
+    schemaVersion: 'v1',
+    content,
+    revision: 1,
+    createdAt: recipe.createdAt.toISOString(),
+    updatedAt: recipe.updatedAt.toISOString(),
   })
-  const repeat = await readJobResponse(await submit(accountA, {
-    sourceText, clientRequestId: detail.job.clientRequestId,
-  }), 200)
+  const repeat = await readJobResponse(
+    await submit(accountA, {
+      sourceText,
+      clientRequestId: detail.job.clientRequestId,
+    }),
+    200,
+  )
   assert.equal(repeat.resultRecipeId, recipe.id)
 
   await db.update(recipes).set({ deletedAt: new Date() }).where(eq(recipes.id, recipe.id))
@@ -389,12 +457,19 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
     jobType: 'recipe_generate' as const,
     clientRequestId: randomUUID(),
     inputPayload: { sourceText },
-    status: i % 2 ? 'processing' as const : 'queued' as const,
+    status: i % 2 ? ('processing' as const) : ('queued' as const),
     createdAt: sameTime,
   }))
   const inserted = await db.insert(aiJobs).values(fixtures).returning({ id: aiJobs.id, status: aiJobs.status })
-  const expected = inserted.map(({ id }) => id).sort().reverse()
-  const processing = inserted.filter(({ status }) => status === 'processing').map(({ id }) => id).sort().reverse()
+  const expected = inserted
+    .map(({ id }) => id)
+    .sort()
+    .reverse()
+  const processing = inserted
+    .filter(({ status }) => status === 'processing')
+    .map(({ id }) => id)
+    .sort()
+    .reverse()
   for (const [query, ids] of [
     ['', expected.slice(0, 20)],
     ['?status=queued,processing,queued&limit=3', expected.slice(0, 3)],
@@ -406,7 +481,10 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
     const raw = await listResponse.text()
     assert.ok(!raw.includes(sourceText))
     const { jobs } = listJobsResponseSchema.parse(JSON.parse(raw))
-    assert.deepEqual(jobs.map(({ id }) => id), ids)
+    assert.deepEqual(
+      jobs.map(({ id }) => id),
+      ids,
+    )
   }
 })
 
@@ -415,9 +493,15 @@ test('查询返回本账号的全部任务类型并支持类型筛选', async ()
   const recipeJob = await seedJob(accountA)
   const list = await request(basePath, accountA)
   assert.equal(list.status, 200)
-  assert.deepEqual(new Set(listJobsResponseSchema.parse(await list.json()).jobs.map(({ id }) => id)), new Set([recipeJob, mealJob]))
+  assert.deepEqual(
+    new Set(listJobsResponseSchema.parse(await list.json()).jobs.map(({ id }) => id)),
+    new Set([recipeJob, mealJob]),
+  )
   const filtered = await request(basePath + '?type=meal_image_analysis', accountA)
-  assert.deepEqual(listJobsResponseSchema.parse(await filtered.json()).jobs.map(({ id }) => id), [mealJob])
+  assert.deepEqual(
+    listJobsResponseSchema.parse(await filtered.json()).jobs.map(({ id }) => id),
+    [mealJob],
+  )
   await readJobResponse(await request(`${basePath}/${mealJob}`, accountA), 200)
 })
 
@@ -428,10 +512,14 @@ test('跨账号只返回各自任务，退出后的令牌无法调用三个接�
   await expectError(await request(`${basePath}/${randomUUID()}`, accountA), 'JOB_NOT_FOUND')
   const list = await request(basePath, accountB)
   assert.equal(list.status, 200)
-  assert.deepEqual(listJobsResponseSchema.parse(await list.json()).jobs.map(({ id }) => id), [b])
+  assert.deepEqual(
+    listJobsResponseSchema.parse(await list.json()).jobs.map(({ id }) => id),
+    [b],
+  )
 
   const logout = await app.request('/api/v1/auth/logout', {
-    method: 'POST', headers: { Authorization: `Bearer ${accountA.token}` },
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accountA.token}` },
   })
   assert.equal(logout.status, 200)
   await expectError(await submit(accountA, jobInput()), 'SESSION_REVOKED')
@@ -453,66 +541,119 @@ test('非法请求返回预设中文提示，日志只记录路由模板', async
   }
 
   const log = t.mock.method(console, 'log', () => {})
-  await expectError(await request(`${basePath}/raw-path?status=raw-query`, accountA),
-    'VALIDATION_ERROR', '任务 ID 必须是有效的 UUID')
+  await expectError(
+    await request(`${basePath}/raw-path?status=raw-query`, accountA),
+    'VALIDATION_ERROR',
+    '任务 ID 必须是有效的 UUID',
+  )
   assert.equal(log.mock.callCount(), 1)
   assert.match(String(log.mock.calls[0].arguments[0]), /^GET \/api\/v1\/jobs\/:id 400 \d+ms$/)
 
   for (const status of ['', 'queued,invalid']) {
-    await expectError(await request(`${basePath}?status=${status}`, accountA),
-      'VALIDATION_ERROR', 'status 仅支持 queued、processing、succeeded、failed')
+    await expectError(
+      await request(`${basePath}?status=${status}`, accountA),
+      'VALIDATION_ERROR',
+      'status 仅支持 queued、processing、succeeded、failed',
+    )
   }
   for (const limit of ['0', '51', '1.5', 'invalid']) {
-    await expectError(await request(`${basePath}?limit=${limit}`, accountA),
-      'VALIDATION_ERROR', 'limit 必须是 1 到 50 之间的整数')
+    await expectError(
+      await request(`${basePath}?limit=${limit}`, accountA),
+      'VALIDATION_ERROR',
+      'limit 必须是 1 到 50 之间的整数',
+    )
   }
 })
 
 async function makeMeal(account = accountA, sourceKind: 'image' | 'recipe' = 'image', platingJson?: MealPlatingState) {
-  const [meal] = await db.transaction(async (tx) => tx.insert(meals).values({
-    userId: account.id, sourceKind, platingJson, mealDate: new Date(), mealLocalDate: '2026-12-11',
-    mealTimezone: 'Asia/Shanghai', syncSeq: await allocateNextSyncSeq(tx, account.id), title: '原始标题',
-  }).returning())
+  const [meal] = await db.transaction(async (tx) =>
+    tx
+      .insert(meals)
+      .values({
+        userId: account.id,
+        sourceKind,
+        platingJson,
+        mealDate: new Date(),
+        mealLocalDate: '2026-12-11',
+        mealTimezone: 'Asia/Shanghai',
+        syncSeq: await allocateNextSyncSeq(tx, account.id),
+        title: '原始标题',
+      })
+      .returning(),
+  )
   return meal
 }
 
 async function makeAsset(account = accountA, status: 'ready' | 'pending' = 'ready', bytes = Buffer.from(randomUUID())) {
   const assetId = randomUUID()
-  const [asset] = await db.insert(mediaAssets).values({
-    id: assetId, userId: account.id, status, mimeType: 'image/png',
-    objectKey: buildMediaObjectKey(account.id, assetId, 'image/png'), byteSize: bytes.length,
-    sha256: createHash('sha256').update(bytes).digest('hex'), purpose: 'foreground', width: 320, height: 240,
-  }).returning()
+  const [asset] = await db
+    .insert(mediaAssets)
+    .values({
+      id: assetId,
+      userId: account.id,
+      status,
+      mimeType: 'image/png',
+      objectKey: buildMediaObjectKey(account.id, assetId, 'image/png'),
+      byteSize: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      purpose: 'foreground',
+      width: 320,
+      height: 240,
+    })
+    .returning()
   return asset
 }
 
 function postMealJob(path: string, body: unknown, account = accountA, target = app) {
   return target.request(basePath + '/' + path, {
-    method: 'POST', headers: { Authorization: 'Bearer ' + account.token, 'Content-Type': 'application/json' },
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + account.token, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
 }
 
-const attemptMetrics = { input_tokens: 31, output_tokens: 21, output_tokens_details: { reasoning_tokens: 5 }, total_tokens: 52 }
+const attemptMetrics = {
+  input_tokens: 31,
+  output_tokens: 21,
+  output_tokens_details: { reasoning_tokens: 5 },
+  total_tokens: 52,
+}
 function modelStream(content: unknown) {
-  return new Response([
-    { type: 'response.output_text.delta', delta: '模型返回 ' + JSON.stringify(content) },
-    { type: 'response.completed', response: { usage: attemptMetrics } },
-  ].map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''), {
-    headers: { 'x-request-id': 'mock-provider-request' },
-  })
+  return new Response(
+    [
+      { type: 'response.output_text.delta', delta: '模型返回 ' + JSON.stringify(content) },
+      { type: 'response.completed', response: { usage: attemptMetrics } },
+    ]
+      .map((event) => 'data: ' + JSON.stringify(event) + '\n\n')
+      .join(''),
+    {
+      headers: { 'x-request-id': 'mock-provider-request' },
+    },
+  )
 }
 
 function mockedResponses(fetchImpl: typeof fetch) {
-  return createResponsesAiGenerator(createAiModelRouter({
-    model: 'fixture', provider: 'deepseek', baseUrl: 'https://provider.example/v1', apiKey: 'test-only-key',
-    reasoningEffort: 'high', temperature: 0.2, topP: 1, maxOutputTokens: 32768,
-    idleTimeoutMs: 20, totalTimeoutMs: 2000,
-  }), fetchImpl)
+  return createResponsesAiGenerator(
+    createAiModelRouter({
+      model: 'fixture',
+      provider: 'deepseek',
+      baseUrl: 'https://provider.example/v1',
+      apiKey: 'test-only-key',
+      reasoningEffort: 'high',
+      temperature: 0.2,
+      topP: 1,
+      maxOutputTokens: 32768,
+      idleTimeoutMs: 20,
+      totalTimeoutMs: 2000,
+    }),
+    fetchImpl,
+  )
 }
 
-const newWorker = async (generate: MealAiGenerator = createMockAiGenerator(), storage?: ReturnType<typeof createS3ObjectStorage>) =>
-  createAiJobWorker(createWorkerJobRepository(db), generate, await loadAiPrompts(), storage)
+const newWorker = async (
+  generate: MealAiGenerator = createMockAiGenerator(),
+  storage?: ReturnType<typeof createS3ObjectStorage>,
+) => createAiJobWorker(createWorkerJobRepository(db), generate, await loadAiPrompts(), storage)
 
 async function getMeal(mealId: string) {
   const [meal] = await db.select().from(meals).where(eq(meals.id, mealId))
@@ -520,7 +661,11 @@ async function getMeal(mealId: string) {
 }
 
 function getAttempts(jobId: string) {
-  return db.select().from(promptInvocations).where(eq(promptInvocations.jobId, jobId)).orderBy(asc(promptInvocations.attemptNumber))
+  return db
+    .select()
+    .from(promptInvocations)
+    .where(eq(promptInvocations.jobId, jobId))
+    .orderBy(asc(promptInvocations.attemptNumber))
 }
 
 async function detailFor(jobId: string) {
@@ -536,29 +681,45 @@ test('识图提交与读图消费复用真实队列和 S3，结果可同步且�
   const asset = await makeAsset(accountA, 'ready', bytes)
   t.after(() => storage.deleteObject(asset.objectKey))
   const upload = await storage.createPresignedUpload({
-    objectKey: asset.objectKey, contentType: asset.mimeType, contentLength: bytes.length,
+    objectKey: asset.objectKey,
+    contentType: asset.mimeType,
+    contentLength: bytes.length,
   })
   assert.equal((await fetch(upload.url, { method: upload.method, headers: upload.headers, body: bytes })).ok, true)
   const meal = await makeMeal()
   const input = { mealId: meal.id, imageAssetId: asset.id, clientRequestId: randomUUID() }
 
   await expectError(await postMealJob('meal-image-analysis', input, accountB), 'MEAL_NOT_FOUND')
-  await expectError(await postMealJob('meal-image-analysis', { ...input, imageAssetId: (await makeAsset(accountB)).id }), 'MEDIA_NOT_FOUND')
-  await expectError(await postMealJob('meal-image-analysis', { ...input, imageAssetId: (await makeAsset(accountA, 'pending')).id }), 'MEDIA_NOT_READY')
+  await expectError(
+    await postMealJob('meal-image-analysis', { ...input, imageAssetId: (await makeAsset(accountB)).id }),
+    'MEDIA_NOT_FOUND',
+  )
+  await expectError(
+    await postMealJob('meal-image-analysis', { ...input, imageAssetId: (await makeAsset(accountA, 'pending')).id }),
+    'MEDIA_NOT_READY',
+  )
   const failingApp = createApp({
-    db, settings, async enqueueRecipeJob() {},
-    async enqueueAiJob() { throw new Error('模拟入队失败') },
+    db,
+    settings,
+    async enqueueRecipeJob() {},
+    async enqueueAiJob() {
+      throw new Error('模拟入队失败')
+    },
   })
   await expectError(await postMealJob('meal-image-analysis', input, accountA, failingApp), 'INTERNAL_ERROR')
   assert.deepEqual(await getMeal(meal.id), meal)
   const responses = await Promise.all([
-    postMealJob('meal-image-analysis', input), postMealJob('meal-image-analysis', input),
+    postMealJob('meal-image-analysis', input),
+    postMealJob('meal-image-analysis', input),
   ])
   responses.sort((left, right) => right.status - left.status)
   const job = await readJobResponse(responses[0], 202)
   assert.deepEqual(await readJobResponse(responses[1], 200), job)
   const analyzing = await getMeal(meal.id)
-  assert.deepEqual([analyzing.imageRecognitionStatus, analyzing.revision, analyzing.syncSeq], ['analyzing', meal.revision, meal.syncSeq])
+  assert.deepEqual(
+    [analyzing.imageRecognitionStatus, analyzing.revision, analyzing.syncSeq],
+    ['analyzing', meal.revision, meal.syncSeq],
+  )
 
   let modelCalls = 0
   const generate = mockedResponses(async (url, options) => {
@@ -573,18 +734,25 @@ test('识图提交与读图消费复用真实队列和 S3，结果可同步且�
     assert.deepEqual(body.text, { format: { type: 'json_object' } })
     assert.equal(body.max_output_tokens, 16384)
     const mock = await createMockAiGenerator()({
-      jobType: 'meal_image_analysis', jobId: job.id, userId: accountA.id, payload: input,
-      instructions: '', input: '', promptVersion: 'fixture',
+      jobType: 'meal_image_analysis',
+      jobId: job.id,
+      userId: accountA.id,
+      payload: input,
+      instructions: '',
+      input: '',
+      promptVersion: 'fixture',
     })
     return modelStream(mock.content)
   })
   const worker = await newWorker(generate, storage)
   const handlerId = await boss!.work<{ jobId: string }>(
-    QUEUE_NAMES.MEAL_IMAGE_ANALYSIS, { includeMetadata: true, pollingIntervalSeconds: 0.5 },
+    QUEUE_NAMES.MEAL_IMAGE_ANALYSIS,
+    { includeMetadata: true, pollingIntervalSeconds: 0.5 },
     async (items) => {
-      for (const item of items) if (item.data.jobId === job.id) {
-        await worker.processJob(item.data.jobId, 'meal_image_analysis', item.retryCount + 1)
-      }
+      for (const item of items)
+        if (item.data.jobId === job.id) {
+          await worker.processJob(item.data.jobId, 'meal_image_analysis', item.retryCount + 1)
+        }
     },
   )
   t.after(() => boss!.offWork(QUEUE_NAMES.MEAL_IMAGE_ANALYSIS, { id: handlerId, wait: true }))
@@ -596,23 +764,37 @@ test('识图提交与读图消费复用真实队列和 S3，结果可同步且�
   }
   assert.equal(detail.job.status, 'succeeded')
   const synced = await getMeal(meal.id)
-  assert.deepEqual([synced.imageRecognitionStatus, synced.revision, synced.syncSeq, synced.edible], ['succeeded', 2, 2, true])
+  assert.deepEqual(
+    [synced.imageRecognitionStatus, synced.revision, synced.syncSeq, synced.edible],
+    ['succeeded', 2, 2, true],
+  )
   assert.equal(detail.result && 'snapshotId' in detail.result && detail.result.snapshotId, synced.currentSnapshotId)
   const [analysis] = await db.select().from(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.mealId, meal.id))
   assert.deepEqual([analysis.version, analysis.energyKcal, analysis.sourceJobId], [1, 130, job.id])
   const pull = await request('/api/v1/sync/pull?cursor=' + meal.syncSeq, accountA)
-  const { changes } = await pull.json() as { changes: { entityId: string; data: { currentSnapshotId: string } }[] }
+  const { changes } = (await pull.json()) as { changes: { entityId: string; data: { currentSnapshotId: string } }[] }
   assert.equal(changes.find(({ entityId }) => entityId === meal.id)?.data.currentSnapshotId, analysis.id)
 
   const rows = await getAttempts(job.id)
-  assert.deepEqual(rows.map((row) => [row.jobType, row.attemptNumber, row.inputTokens, row.outputTokens, row.reasoningTokens, row.totalTokens]), [
-    ['meal_image_analysis', 1, 31, 21, 5, 52],
-  ])
+  assert.deepEqual(
+    rows.map((row) => [
+      row.jobType,
+      row.attemptNumber,
+      row.inputTokens,
+      row.outputTokens,
+      row.reasoningTokens,
+      row.totalTokens,
+    ]),
+    [['meal_image_analysis', 1, 31, 21, 5, 52]],
+  )
   assert.equal(modelCalls, 1)
   assert.equal((await readJobResponse(await postMealJob('meal-image-analysis', input), 200)).id, job.id)
   await worker.processJob(job.id, 'meal_image_analysis', 1)
   assert.equal(modelCalls, 1)
-  await expectError(await postMealJob('meal-image-analysis', { ...input, clientRequestId: randomUUID() }), 'MEAL_ALREADY_ANALYZED')
+  await expectError(
+    await postMealJob('meal-image-analysis', { ...input, clientRequestId: randomUUID() }),
+    'MEAL_ALREADY_ANALYZED',
+  )
   await expectError(await request(basePath + '/' + job.id, accountB), 'JOB_NOT_FOUND')
 })
 
@@ -626,15 +808,27 @@ test('不可食识图保留图片和摘要，重试失败保护原食记', async
   await assert.rejects(timeout.processJob(first.id, 'meal_image_analysis', 1), /AI_TIMEOUT/)
   await timeout.processJob(first.id, 'meal_image_analysis', 2)
   assert.equal((await detailFor(first.id)).job.errorCode, 'AI_TIMEOUT')
-  assert.deepEqual((await getAttempts(first.id)).map(({ attemptNumber, errorCode }) => [attemptNumber, errorCode]), [
-    [1, 'AI_TIMEOUT'], [2, 'AI_TIMEOUT'],
-  ])
+  assert.deepEqual(
+    (await getAttempts(first.id)).map(({ attemptNumber, errorCode }) => [attemptNumber, errorCode]),
+    [
+      [1, 'AI_TIMEOUT'],
+      [2, 'AI_TIMEOUT'],
+    ],
+  )
   const failed = await getMeal(meal.id)
-  assert.deepEqual([failed.title, failed.imageRecognitionStatus, failed.revision, failed.syncSeq], [meal.title, 'failed', 2, 2])
+  assert.deepEqual(
+    [failed.title, failed.imageRecognitionStatus, failed.revision, failed.syncSeq],
+    [meal.title, 'failed', 2, 2],
+  )
 
-  const retried = await readJobResponse(await postMealJob('meal-image-analysis', {
-    ...input, clientRequestId: randomUUID(), retryOfJobId: first.id,
-  }), 202)
+  const retried = await readJobResponse(
+    await postMealJob('meal-image-analysis', {
+      ...input,
+      clientRequestId: randomUUID(),
+      retryOfJobId: first.id,
+    }),
+    202,
+  )
   const inedible = await newWorker(createMockAiGenerator({ faultFor: () => 'inedible' }))
   await inedible.processJob(retried.id, 'meal_image_analysis', 1)
   const { result } = await detailFor(retried.id)
@@ -650,50 +844,90 @@ test('摆盘同步保留容器和位置，换图或关闭后只保存任务结�
   const replacement = await makeAsset()
   const placement = { foodScale: 1.1, offsetX: 10, offsetY: 20, plateAngle: 15 }
   const original = {
-    disabled: false, vesselId: 'bowl', placement, foregroundAssetId: asset.id,
-    foregroundRole: 'foreground', recognition: null,
+    disabled: false,
+    vesselId: 'bowl',
+    placement,
+    foregroundAssetId: asset.id,
+    foregroundRole: 'foreground',
+    recognition: null,
   } satisfies MealPlatingState
   const worker = await newWorker()
   for (const variant of ['matching', 'changed', 'disabled'] as const) {
     const meal = await makeMeal(accountA, 'image', original)
-    const input = { targetType: 'meal', targetId: meal.id, imageAssetId: asset.id, language: 'en-US', clientRequestId: randomUUID() }
+    const input = {
+      targetType: 'meal',
+      targetId: meal.id,
+      imageAssetId: asset.id,
+      language: 'en-US',
+      clientRequestId: randomUUID(),
+    }
     const job = await readJobResponse(await postMealJob('plating-recognition', input), 202)
-    const plating = { ...original, disabled: variant === 'disabled', foregroundAssetId: variant === 'changed' ? replacement.id : asset.id }
+    const plating = {
+      ...original,
+      disabled: variant === 'disabled',
+      foregroundAssetId: variant === 'changed' ? replacement.id : asset.id,
+    }
     await db.update(meals).set({ platingJson: plating }).where(eq(meals.id, meal.id))
     await worker.processJob(job.id, 'plating_recognition', 1)
     const detail = await detailFor(job.id)
     const result = detail.result
     assert.ok(result && 'recognition' in result)
     assert.equal(result.recognition.language, 'en-US')
-    assert.deepEqual(result.recognition.foregroundCoordinates?.subjectPoints, [{ x: 51, y: 43 }, { x: 259, y: 196 }])
+    assert.deepEqual(result.recognition.foregroundCoordinates?.subjectPoints, [
+      { x: 51, y: 43 },
+      { x: 259, y: 196 },
+    ])
     assert.deepEqual(result.recognition.negativePoints, [{ x: 610 / 999, y: 800 / 999 }])
     const updated = await getMeal(meal.id)
-    assert.deepEqual(updated.platingJson, variant === 'matching' ? { ...original, recognition: result.recognition } : plating)
+    assert.deepEqual(
+      updated.platingJson,
+      variant === 'matching' ? { ...original, recognition: result.recognition } : plating,
+    )
     assert.equal(updated.revision, variant === 'matching' ? meal.revision + 1 : meal.revision)
   }
 
   const generate = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false })
   const content = (await generate({ jobId: randomUUID(), userId: accountA.id, sourceText })).content
-  const [recipe] = await db.transaction(async (tx) => tx.insert(recipes).values({
-    userId: accountA.id, title: content.name, contentJson: content,
-    syncSeq: await allocateNextSyncSeq(tx, accountA.id),
-  }).returning())
+  const [recipe] = await db.transaction(async (tx) =>
+    tx
+      .insert(recipes)
+      .values({
+        userId: accountA.id,
+        title: content.name,
+        contentJson: content,
+        syncSeq: await allocateNextSyncSeq(tx, accountA.id),
+      })
+      .returning(),
+  )
   const input = { targetType: 'recipe', targetId: recipe.id, imageAssetId: asset.id, clientRequestId: randomUUID() }
   await expectError(await postMealJob('plating-recognition', input, accountB), 'RECIPE_NOT_FOUND')
   const job = await readJobResponse(await postMealJob('plating-recognition', input), 202)
   await worker.processJob(job.id, 'plating_recognition', 1)
   const result = (await detailFor(job.id)).result
   assert.ok(result && 'targetType' in result && result.targetType === 'recipe')
-  const list = await request(basePath + '?type=plating_recognition&targetEntityType=recipe&targetEntityId=' + recipe.id, accountA)
+  const list = await request(
+    basePath + '?type=plating_recognition&targetEntityType=recipe&targetEntityId=' + recipe.id,
+    accountA,
+  )
   const jobs = listJobsResponseSchema.parse(await list.json()).jobs
-  assert.deepEqual(jobs.map(({ id, result }) => ({ id, result })), [{ id: job.id, result }])
+  assert.deepEqual(
+    jobs.map(({ id, result }) => ({ id, result })),
+    [{ id: job.id, result }],
+  )
   assert.deepEqual((await db.select().from(recipes).where(eq(recipes.id, recipe.id)))[0], recipe)
 })
 
 function recipeSnapshot() {
-  return { foods: [{ name: '番茄鸡蛋汤', sourceKind: 'recipe' as const, ingredients: [
-    { id: randomUUID(), name: '鸡蛋', category: 'eggs', amounts: [{ id: randomUUID() }] },
-  ], steps: [] }] as const }
+  return {
+    foods: [
+      {
+        name: '番茄鸡蛋汤',
+        sourceKind: 'recipe' as const,
+        ingredients: [{ id: randomUUID(), name: '鸡蛋', category: 'eggs', amounts: [{ id: randomUUID() }] }],
+        steps: [],
+      },
+    ] as const,
+  }
 }
 
 test('食谱营养冻结输入，食材 ID 错误有限重试，成功结果不重复落库', async () => {
@@ -715,9 +949,13 @@ test('食谱营养冻结输入，食材 ID 错误有限重试，成功结果不�
   await assert.rejects(wrongId.processJob(job.id, 'recipe_nutrition', 1), /AI_OUTPUT_INVALID/)
   await wrongId.processJob(job.id, 'recipe_nutrition', 2)
   assert.equal((await detailFor(job.id)).job.errorCode, 'AI_OUTPUT_INVALID')
-  assert.deepEqual((await getAttempts(job.id)).map(({ jobType, errorCode }) => [jobType, errorCode]), [
-    ['recipe_nutrition', 'AI_OUTPUT_INVALID'], ['recipe_nutrition', 'AI_OUTPUT_INVALID'],
-  ])
+  assert.deepEqual(
+    (await getAttempts(job.id)).map(({ jobType, errorCode }) => [jobType, errorCode]),
+    [
+      ['recipe_nutrition', 'AI_OUTPUT_INVALID'],
+      ['recipe_nutrition', 'AI_OUTPUT_INVALID'],
+    ],
+  )
 
   const retry = { ...input, clientRequestId: randomUUID(), retryOfJobId: job.id }
   const retryJob = await readJobResponse(await postMealJob('recipe-nutrition', retry), 202)
@@ -740,13 +978,21 @@ test('食谱生成与食记共用各自的独立并发桶', async () => {
   await seedJob(accountA, { jobType: 'meal_edit' })
   const meal = await makeMeal()
   const asset = await makeAsset()
-  const items = await Promise.all(Array.from({ length: 4 }, () => postMealJob('plating-recognition', {
-    targetType: 'meal', targetId: meal.id, imageAssetId: asset.id, clientRequestId: randomUUID(),
-  })))
+  const items = await Promise.all(
+    Array.from({ length: 4 }, () =>
+      postMealJob('plating-recognition', {
+        targetType: 'meal',
+        targetId: meal.id,
+        imageAssetId: asset.id,
+        clientRequestId: randomUUID(),
+      }),
+    ),
+  )
   assert.deepEqual(items.map(({ status }) => status).sort(), [202, 202, 429, 429])
-  await db.update(aiJobs).set({ status: 'failed' }).where(and(
-    eq(aiJobs.userId, accountA.id), eq(aiJobs.jobType, 'recipe_generate'),
-  ))
+  await db
+    .update(aiJobs)
+    .set({ status: 'failed' })
+    .where(and(eq(aiJobs.userId, accountA.id), eq(aiJobs.jobType, 'recipe_generate')))
   await readJobResponse(await submit(accountA, jobInput()), 202)
 })
 
@@ -754,22 +1000,39 @@ test('摆盘坐标越界与非法 JSON 有限重试，模型 401 和 400 直接�
   const meal = await makeMeal()
   const asset = await makeAsset()
   const requestBody = { targetType: 'meal', targetId: meal.id, imageAssetId: asset.id }
-  for (const [status, errorCode] of [[401, 'AI_AUTH_FAILED'], [400, 'AI_BAD_REQUEST'], [200, 'AI_OUTPUT_INVALID']] as const) {
-    const job = await readJobResponse(await postMealJob('plating-recognition', {
-      ...requestBody, clientRequestId: randomUUID(),
-    }), 202)
+  for (const [status, errorCode] of [
+    [401, 'AI_AUTH_FAILED'],
+    [400, 'AI_BAD_REQUEST'],
+    [200, 'AI_OUTPUT_INVALID'],
+  ] as const) {
+    const job = await readJobResponse(
+      await postMealJob('plating-recognition', {
+        ...requestBody,
+        clientRequestId: randomUUID(),
+      }),
+      202,
+    )
     let calls = 0
-    const worker = await newWorker(mockedResponses(async (_url, options) => {
-      const { text, reasoning, max_output_tokens: maxOutputTokens } = JSON.parse(String(options?.body))
-      assert.deepEqual([text.format.type, text.format.strict, reasoning.effort, maxOutputTokens],
-        ['json_schema', true, 'none', 2048])
-      calls += 1
-      if (status !== 200) return new Response('上游原始错误', { status })
-      if (calls === 1) return modelStream({
-        name: '鸡蛋', edible: true, is_platable: true, subject_points: [0, 0, 1000, 999], negative_points: [],
-      })
-      return new Response('data: {非法 JSON}\n\n')
-    }))
+    const worker = await newWorker(
+      mockedResponses(async (_url, options) => {
+        const { text, reasoning, max_output_tokens: maxOutputTokens } = JSON.parse(String(options?.body))
+        assert.deepEqual(
+          [text.format.type, text.format.strict, reasoning.effort, maxOutputTokens],
+          ['json_schema', true, 'none', 2048],
+        )
+        calls += 1
+        if (status !== 200) return new Response('上游原始错误', { status })
+        if (calls === 1)
+          return modelStream({
+            name: '鸡蛋',
+            edible: true,
+            is_platable: true,
+            subject_points: [0, 0, 1000, 999],
+            negative_points: [],
+          })
+        return new Response('data: {非法 JSON}\n\n')
+      }),
+    )
     if (status === 200) {
       await assert.rejects(worker.processJob(job.id, 'plating_recognition', 1), /AI_OUTPUT_INVALID/)
       await worker.processJob(job.id, 'plating_recognition', 2)
@@ -780,9 +1043,15 @@ test('摆盘坐标越界与非法 JSON 有限重试，模型 401 和 400 直接�
     assert.deepEqual([detail.job.status, detail.job.errorCode, detail.result], ['failed', errorCode, undefined])
     assert.ok(!detail.job.errorMessage?.includes('上游原始错误'))
     const records = await getAttempts(job.id)
-    assert.deepEqual(records.map((record) => [record.jobType, record.errorCode, record.totalTokens]), status === 200
-      ? [['plating_recognition', errorCode, 52], ['plating_recognition', errorCode, null]]
-      : [['plating_recognition', errorCode, null]])
+    assert.deepEqual(
+      records.map((record) => [record.jobType, record.errorCode, record.totalTokens]),
+      status === 200
+        ? [
+            ['plating_recognition', errorCode, 52],
+            ['plating_recognition', errorCode, null],
+          ]
+        : [['plating_recognition', errorCode, null]],
+    )
   }
   assert.deepEqual(await getMeal(meal.id), meal)
 })

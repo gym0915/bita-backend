@@ -17,7 +17,10 @@ function activeUser(user: { status: string; deletedAt: Date | null }) {
 
 export function createAuthService(
   repository: ReturnType<typeof createAuthRepository>,
-  config: Pick<ReturnType<typeof getConfig>, 'devAuthEnabled' | 'jwtSecret' | 'accessTokenTtl' | 'refreshTokenTtl' | 'takeoverTokenTtl'>,
+  config: Pick<
+    ReturnType<typeof getConfig>,
+    'devAuthEnabled' | 'jwtSecret' | 'accessTokenTtl' | 'refreshTokenTtl' | 'takeoverTokenTtl'
+  >,
 ) {
   const jwt = createAccessTokens(config.jwtSecret, config.accessTokenTtl)
   const refreshExpiry = (now: Date) => new Date(now.getTime() + config.refreshTokenTtl * 1000)
@@ -29,12 +32,7 @@ export function createAuthService(
     }
   }
 
-  async function createSession(
-    locked: LockedSession,
-    installationId: string,
-    account: string | null,
-    now: Date,
-  ) {
+  async function createSession(locked: LockedSession, installationId: string, account: string | null, now: Date) {
     const sessionId = randomUUID()
     const refreshToken = createOpaqueToken()
     await locked.createSession({
@@ -56,11 +54,27 @@ export function createAuthService(
   }
 
   return {
-    async createDevUser({ account, password, displayName }: { account: string; password: string; displayName: string }) {
+    async createDevUser({
+      account,
+      password,
+      displayName,
+    }: {
+      account: string
+      password: string
+      displayName: string
+    }) {
       if (!config.devAuthEnabled) throw new AppError('NOT_FOUND')
       return repository.createDevUser(account, displayName, await hashPassword(password))
     },
-    async devLogin({ account, password, installationId }: { account: string; password: string; installationId: string }) {
+    async devLogin({
+      account,
+      password,
+      installationId,
+    }: {
+      account: string
+      password: string
+      installationId: string
+    }) {
       if (!config.devAuthEnabled) throw new AppError('NOT_FOUND')
       const identity = await repository.findDevIdentity(account)
       const passwordHash = identity && activeUser(identity.user) ? identity.passwordHash : null
@@ -75,13 +89,16 @@ export function createAuthService(
         if (session && session.expiresAt > now && session.installationId !== installationId) {
           const takeoverToken = createOpaqueToken()
           const expiresIn = config.takeoverTokenTtl
-          await locked.replaceTakeover({
-            installationId,
-            targetSessionId: session.id,
-            expectedSessionVersion: user.sessionVersion,
-            tokenHash: digestOpaqueToken(takeoverToken),
-            expiresAt: new Date(now.getTime() + expiresIn * 1000),
-          }, now)
+          await locked.replaceTakeover(
+            {
+              installationId,
+              targetSessionId: session.id,
+              expectedSessionVersion: user.sessionVersion,
+              tokenHash: digestOpaqueToken(takeoverToken),
+              expiresAt: new Date(now.getTime() + expiresIn * 1000),
+            },
+            now,
+          )
           return {
             code: 'TAKEOVER_REQUIRED' as const,
             message: '继续登录后，其他设备将退出登录',
@@ -104,11 +121,20 @@ export function createAuthService(
         if (!user || !activeUser(user)) throw new AppError('TAKEOVER_TOKEN_INVALID')
         const takeover = await locked.lockTakeover(tokenHash)
         const now = new Date()
-        if (!takeover || takeover.consumedAt || takeover.expiresAt <= now || takeover.installationId !== installationId) {
+        if (
+          !takeover ||
+          takeover.consumedAt ||
+          takeover.expiresAt <= now ||
+          takeover.installationId !== installationId
+        ) {
           throw new AppError('TAKEOVER_TOKEN_INVALID')
         }
-        if (!session || session.id !== takeover.targetSessionId || session.expiresAt <= now
-          || user.sessionVersion !== takeover.expectedSessionVersion) {
+        if (
+          !session ||
+          session.id !== takeover.targetSessionId ||
+          session.expiresAt <= now ||
+          user.sessionVersion !== takeover.expectedSessionVersion
+        ) {
           await locked.consumeTakeover(takeover.id, now)
           return 'TAKEOVER_CONFLICT' as const
         }
@@ -123,19 +149,29 @@ export function createAuthService(
       const claims = await jwt.verify(accessToken)
       const record = await repository.findSession(claims.sid)
       const now = Date.now()
-      if (!record || record.user.id !== claims.sub || !activeUser(record.user)
-        || record.session.revokedAt || record.session.expiresAt.getTime() <= now) {
+      if (
+        !record ||
+        record.user.id !== claims.sub ||
+        !activeUser(record.user) ||
+        record.session.revokedAt ||
+        record.session.expiresAt.getTime() <= now
+      ) {
         throw new AppError('SESSION_REVOKED')
       }
       if (claims.exp <= now / 1000) throw new AppError('TOKEN_EXPIRED')
-      return { userId: record.user.id, account: record.account, displayName: record.user.displayName, sessionId: claims.sid }
+      return {
+        userId: record.user.id,
+        account: record.account,
+        displayName: record.user.displayName,
+        sessionId: claims.sid,
+      }
     },
     async refresh(refreshToken: string) {
       const result = await repository.withRefreshLock(digestOpaqueToken(refreshToken), async (locked) => {
         const { record } = locked
         if (!record) {
           // 事务提交后再返回 401，确保重放撤销生效。
-          return await locked.revokeReusedToken() ? 'SESSION_REVOKED' : 'INVALID_REFRESH_TOKEN'
+          return (await locked.revokeReusedToken()) ? 'SESSION_REVOKED' : 'INVALID_REFRESH_TOKEN'
         }
         const now = new Date()
         const { session, user } = record

@@ -5,8 +5,8 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { readFile } from 'node:fs/promises'
-import type { MealEditFollowUpContext, MealNutritionSnapshot, MealNutritionTotals } from '../schemas/meal-nutrition.js'
 import type { MealInitialInput } from '../schemas/meal.js'
+import type { MealEditFollowUpContext, MealNutritionSnapshot, MealNutritionTotals } from '../schemas/meal-nutrition.js'
 
 export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v1.2.0'
 export const PLATING_PROMPT_VERSION = 'object-recognition-and-plating-prompt-v1.1.0'
@@ -56,7 +56,9 @@ function toPromptNutrition(values: MealNutritionTotals) {
   }
 }
 
-type NutritionItem = MealNutritionSnapshot['foods'][number] | MealNutritionSnapshot['foods'][number]['ingredients'][number]
+type NutritionItem =
+  | MealNutritionSnapshot['foods'][number]
+  | MealNutritionSnapshot['foods'][number]['ingredients'][number]
 
 function toPromptItem(item: NutritionItem) {
   return {
@@ -89,15 +91,24 @@ export function toMealEditPromptSnapshot(snapshot: MealNutritionSnapshot) {
   }
 }
 
-export function renderMealEditPrompt(template: string, { snapshot, message, followUp }: {
-  snapshot: MealNutritionSnapshot
-  message: string
-  followUp?: MealEditFollowUpContext | null
-}) {
+export function renderMealEditPrompt(
+  template: string,
+  {
+    snapshot,
+    message,
+    followUp,
+  }: {
+    snapshot: MealNutritionSnapshot
+    message: string
+    followUp?: MealEditFollowUpContext | null
+  },
+) {
   const values = {
     '{{snapshot}}': JSON.stringify(toMealEditPromptSnapshot(snapshot)),
     '{{message}}': JSON.stringify(message),
-    '{{follow_up}}': JSON.stringify(followUp ? { previousMessage: followUp.previousMessage, question: followUp.question } : null),
+    '{{follow_up}}': JSON.stringify(
+      followUp ? { previousMessage: followUp.previousMessage, question: followUp.question } : null,
+    ),
   }
   return template.replace(/{{snapshot}}|{{message}}|{{follow_up}}/g, (key) => values[key as keyof typeof values])
 }

@@ -15,8 +15,8 @@ export const SYNC_PULL_DEFAULT_LIMIT = 100
 export const SYNC_PULL_MAX_LIMIT = 200
 export const SYNC_REJECTION_REASONS = ['not_found', 'entity_ownership_conflict', 'invalid_media_reference'] as const
 
-export type SyncEntityType = typeof SYNC_ENTITY_TYPES[number]
-export type SyncOperation = typeof SYNC_OPERATIONS[number]
+export type SyncEntityType = (typeof SYNC_ENTITY_TYPES)[number]
+export type SyncOperation = (typeof SYNC_OPERATIONS)[number]
 
 const mutationIdentity = {
   clientMutationId: z.uuid('clientMutationId 必须是有效的 UUID'),
@@ -38,33 +38,52 @@ const deleteMutationSchema = mutationBase.extend({
   payload: z.null('delete 的 payload 必须省略或为 null').optional(),
 })
 
-const recipeMutation = z.discriminatedUnion('operation', [
-  upsertMutationSchema.extend({ entityType: z.literal('recipe') }),
-  deleteMutationSchema.extend({ entityType: z.literal('recipe') }),
-], 'operation 仅支持 upsert、delete')
-const mealMutation = z.discriminatedUnion('operation', [
-  mutationBase.extend({ entityType: z.literal('meal'), operation: z.literal('upsert'), payload: mealSyncPayloadSchema }).strict(),
-  deleteMutationSchema.extend({ entityType: z.literal('meal') }).strict(),
-], 'operation 仅支持 upsert、delete')
+const recipeMutation = z.discriminatedUnion(
+  'operation',
+  [
+    upsertMutationSchema.extend({ entityType: z.literal('recipe') }),
+    deleteMutationSchema.extend({ entityType: z.literal('recipe') }),
+  ],
+  'operation 仅支持 upsert、delete',
+)
+const mealMutation = z.discriminatedUnion(
+  'operation',
+  [
+    mutationBase
+      .extend({ entityType: z.literal('meal'), operation: z.literal('upsert'), payload: mealSyncPayloadSchema })
+      .strict(),
+    deleteMutationSchema.extend({ entityType: z.literal('meal') }).strict(),
+  ],
+  'operation 仅支持 upsert、delete',
+)
 
-export const syncMutationSchema = z.discriminatedUnion('entityType', [recipeMutation, mealMutation],
-  'entityType 仅支持 recipe、meal')
+export const syncMutationSchema = z.discriminatedUnion(
+  'entityType',
+  [recipeMutation, mealMutation],
+  'entityType 仅支持 recipe、meal',
+)
 
-export const syncPushRequestSchema = z.object({
-  mutations: z.array(syncMutationSchema, 'mutations 必须是数组')
-    .min(1, 'mutations 至少需要 1 条变更')
-    .max(SYNC_PUSH_MAX_BATCH_SIZE, `mutations 不能超过 ${SYNC_PUSH_MAX_BATCH_SIZE} 条变更`),
-}, '请求体必须是 JSON 对象')
+export const syncPushRequestSchema = z.object(
+  {
+    mutations: z
+      .array(syncMutationSchema, 'mutations 必须是数组')
+      .min(1, 'mutations 至少需要 1 条变更')
+      .max(SYNC_PUSH_MAX_BATCH_SIZE, `mutations 不能超过 ${SYNC_PUSH_MAX_BATCH_SIZE} 条变更`),
+  },
+  '请求体必须是 JSON 对象',
+)
 
 const invalidCursor = 'cursor 必须是非负安全整数'
 const invalidLimit = `limit 必须是 1 到 ${SYNC_PULL_MAX_LIMIT} 之间的整数`
 const decimalQueryNumber = z.string().regex(/^\d+$/).transform(Number)
 
 export const syncPullQuerySchema = z.object({
-  cursor: z.union([decimalQueryNumber, z.number()], invalidCursor)
+  cursor: z
+    .union([decimalQueryNumber, z.number()], invalidCursor)
     .pipe(z.number(invalidCursor).int(invalidCursor).nonnegative(invalidCursor))
     .default(0),
-  limit: z.union([decimalQueryNumber, z.number()], invalidLimit)
+  limit: z
+    .union([decimalQueryNumber, z.number()], invalidLimit)
     .pipe(z.number(invalidLimit).int(invalidLimit).min(1, invalidLimit).max(SYNC_PULL_MAX_LIMIT, invalidLimit))
     .default(SYNC_PULL_DEFAULT_LIMIT),
 })
@@ -72,25 +91,42 @@ export const syncPullQuerySchema = z.object({
 const version = { revision: z.int().positive(), syncSeq: z.int().positive() }
 const dateTime = z.iso.datetime({ offset: true })
 
-export const syncRecipeServerRecordSchema = z.strictObject({
-  ...version,
-  updatedAt: dateTime,
-  deletedAt: dateTime.nullable(),
-  plateSeedId: z.uuid().nullable(),
-  data: recipeContentSchema.nullable(),
-}).refine(({ deletedAt, plateSeedId, data }) => (
-  deletedAt === null ? data !== null : plateSeedId === null && data === null
-))
+export const syncRecipeServerRecordSchema = z
+  .strictObject({
+    ...version,
+    updatedAt: dateTime,
+    deletedAt: dateTime.nullable(),
+    plateSeedId: z.uuid().nullable(),
+    data: recipeContentSchema.nullable(),
+  })
+  .refine(({ deletedAt, plateSeedId, data }) =>
+    deletedAt === null ? data !== null : plateSeedId === null && data === null,
+  )
 
-export const syncMealServerRecordSchema = z.strictObject({
-  ...version, updatedAt: dateTime, deletedAt: dateTime.nullable(), data: mealSyncServerDataSchema.nullable(),
-}).refine(({ deletedAt, data }) => deletedAt === null ? data !== null : data === null)
+export const syncMealServerRecordSchema = z
+  .strictObject({
+    ...version,
+    updatedAt: dateTime,
+    deletedAt: dateTime.nullable(),
+    data: mealSyncServerDataSchema.nullable(),
+  })
+  .refine(({ deletedAt, data }) => (deletedAt === null ? data !== null : data === null))
 
 export const syncPushResultItemSchema = z.discriminatedUnion('status', [
   z.strictObject({ ...mutationIdentity, status: z.literal('applied'), ...version }),
   z.discriminatedUnion('entityType', [
-    z.strictObject({ ...mutationIdentity, entityType: z.literal('recipe'), status: z.literal('conflict'), serverRecord: syncRecipeServerRecordSchema }),
-    z.strictObject({ ...mutationIdentity, entityType: z.literal('meal'), status: z.literal('conflict'), serverRecord: syncMealServerRecordSchema }),
+    z.strictObject({
+      ...mutationIdentity,
+      entityType: z.literal('recipe'),
+      status: z.literal('conflict'),
+      serverRecord: syncRecipeServerRecordSchema,
+    }),
+    z.strictObject({
+      ...mutationIdentity,
+      entityType: z.literal('meal'),
+      status: z.literal('conflict'),
+      serverRecord: syncMealServerRecordSchema,
+    }),
   ]),
   z.strictObject({ ...mutationIdentity, status: z.literal('rejected'), reason: z.enum(SYNC_REJECTION_REASONS) }),
 ])

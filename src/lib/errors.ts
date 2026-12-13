@@ -37,7 +37,11 @@ export const errors = {
 } as const
 
 export class AppError extends Error {
-  constructor(readonly code: keyof typeof errors, message?: string, readonly details?: Record<string, unknown>) {
+  constructor(
+    readonly code: keyof typeof errors,
+    message?: string,
+    readonly details?: Record<string, unknown>,
+  ) {
     super(message ?? errors[code].message)
   }
 }

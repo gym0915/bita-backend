@@ -5,13 +5,16 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { setTimeout } from 'node:timers/promises'
-import type { RecipeContent } from '../schemas/recipe.js'
 import { RECIPE_PROMPT_VERSION } from '../prompts/recipe-prompt.js'
+import type { RecipeContent } from '../schemas/recipe.js'
 import { RecipeGenerationError, type RecipeGenerator, type RecipeInvocationMetrics } from './recipe-generator.js'
 
 const mockFailMarker = '[MOCK_FAIL]'
 
-export function createMockRecipeGenerator({ delayMs, mockFailEnabled }: {
+export function createMockRecipeGenerator({
+  delayMs,
+  mockFailEnabled,
+}: {
   delayMs: number
   mockFailEnabled: boolean
 }): RecipeGenerator {
@@ -33,7 +36,11 @@ export function createMockRecipeGenerator({ delayMs, mockFailEnabled }: {
       throw RecipeGenerationError.fromCode('AI_UPSTREAM_ERROR', metrics())
     }
 
-    const firstLine = sourceText.split(/\r\n|[\r\n]/).map((line) => line.trim()).find(Boolean) ?? ''
+    const firstLine =
+      sourceText
+        .split(/\r\n|[\r\n]/)
+        .map((line) => line.trim())
+        .find(Boolean) ?? ''
     const snippet = Array.from(firstLine.replaceAll(mockFailMarker, '').trim()).slice(0, 12).join('')
     const prepare = '准备食材'
     const steam = '蒸番茄鸡蛋羹'
@@ -45,41 +52,61 @@ export function createMockRecipeGenerator({ delayMs, mockFailEnabled }: {
       servings: { stated: null, estimated_people: 2 },
       ingredients: [
         {
-          name: '鸡蛋', category: 'eggs', role: 'main', emoji: '🥚',
-          is_estimated: false, substitutes: [],
+          name: '鸡蛋',
+          category: 'eggs',
+          role: 'main',
+          emoji: '🥚',
+          is_estimated: false,
+          substitutes: [],
           uses: [{ at: prepare, quantity_value: 2, unit: '个', quantity_modifier: null, anchor: '鸡蛋' }],
         },
         {
-          name: '番茄', category: 'vegetables', role: 'supporting', emoji: '🍅',
-          is_estimated: false, substitutes: ['小番茄'],
+          name: '番茄',
+          category: 'vegetables',
+          role: 'supporting',
+          emoji: '🍅',
+          is_estimated: false,
+          substitutes: ['小番茄'],
           uses: [{ at: prepare, quantity_value: 1, unit: '个', quantity_modifier: null, anchor: '番茄' }],
         },
         {
-          name: '盐', category: 'seasonings_spices', role: 'seasoning', emoji: '🧂',
-          is_estimated: false, substitutes: [],
+          name: '盐',
+          category: 'seasonings_spices',
+          role: 'seasoning',
+          emoji: '🧂',
+          is_estimated: false,
+          substitutes: [],
           uses: [{ at: steam, quantity_value: 1, unit: 'g', quantity_modifier: null, anchor: '盐' }],
         },
         {
-          name: '温水', category: 'water', role: 'seasoning', emoji: '💧',
-          is_estimated: false, substitutes: [],
+          name: '温水',
+          category: 'water',
+          role: 'seasoning',
+          emoji: '💧',
+          is_estimated: false,
+          substitutes: [],
           uses: [{ at: steam, quantity_value: 150, unit: 'ml', quantity_modifier: null, anchor: '温水' }],
         },
       ],
-      preparation: [{
-        step: prepare,
-        details: '将鸡蛋打入碗中，用筷子搅匀。用刀将番茄切丁。',
-        highlights: [],
-        timers: [],
-        tips: [],
-      }],
-      steps: [{
-        order: 1,
-        step: steam,
-        details: '在蛋液中加温水、番茄丁和盐，搅匀后盖上耐热盘。水开后放入蒸锅，蒸8分钟。',
-        highlights: ['水开后放入蒸锅'],
-        timers: [{ label: '蒸鸡蛋羹', seconds: 480, text: '蒸8分钟' }],
-        tips: [tip],
-      }],
+      preparation: [
+        {
+          step: prepare,
+          details: '将鸡蛋打入碗中，用筷子搅匀。用刀将番茄切丁。',
+          highlights: [],
+          timers: [],
+          tips: [],
+        },
+      ],
+      steps: [
+        {
+          order: 1,
+          step: steam,
+          details: '在蛋液中加温水、番茄丁和盐，搅匀后盖上耐热盘。水开后放入蒸锅，蒸8分钟。',
+          highlights: ['水开后放入蒸锅'],
+          timers: [{ label: '蒸鸡蛋羹', seconds: 480, text: '蒸8分钟' }],
+          tips: [tip],
+        },
+      ],
       tips: [tip],
       review: [{ step: steam, type: '提醒', note: '出锅时用隔热手套取碗。' }],
       time: {
@@ -90,13 +117,29 @@ export function createMockRecipeGenerator({ delayMs, mockFailEnabled }: {
         steps_wait_minutes: 8,
         basis: '部分估算',
       },
-      equipment: [{
-        name: '蒸锅', required: false, substitute: '带蒸架的汤锅',
-        uses: [{ at: steam, anchor: '蒸锅' }],
-      }],
+      equipment: [
+        {
+          name: '蒸锅',
+          required: false,
+          substitute: '带蒸架的汤锅',
+          uses: [{ at: steam, anchor: '蒸锅' }],
+        },
+      ],
       tools: [
-        { name: '碗', uses: [{ at: prepare, anchor: '碗' }, { at: steam, anchor: null }] },
-        { name: '筷子', uses: [{ at: prepare, anchor: '筷子' }, { at: steam, anchor: null }] },
+        {
+          name: '碗',
+          uses: [
+            { at: prepare, anchor: '碗' },
+            { at: steam, anchor: null },
+          ],
+        },
+        {
+          name: '筷子',
+          uses: [
+            { at: prepare, anchor: '筷子' },
+            { at: steam, anchor: null },
+          ],
+        },
         { name: '刀', uses: [{ at: prepare, anchor: '刀' }] },
         { name: '耐热盘', uses: [{ at: steam, anchor: '耐热盘' }] },
       ],

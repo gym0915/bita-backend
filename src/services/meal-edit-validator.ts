@@ -7,8 +7,11 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
-  MEAL_INGREDIENT_ROLES, mealEditChangeSchema, mealNutritionSnapshotSchema,
-  type MealEditResponsePayload, type MealNutritionSnapshot,
+  MEAL_INGREDIENT_ROLES,
+  type MealEditResponsePayload,
+  type MealNutritionSnapshot,
+  mealEditChangeSchema,
+  mealNutritionSnapshotSchema,
 } from '../schemas/meal-nutrition.js'
 import type { OutputValidationDiagnostic } from './recipe-generator.js'
 
@@ -49,10 +52,18 @@ const rawFood = rawItem.extend({
 const { before, after, status, foodId, ingredientId, displayText } = mealEditChangeSchema.shape
 const rawOutput = z.object({
   snapshot: z.object({ name: z.string().trim().min(1), foods: z.array(rawFood), summary: z.string() }).nullable(),
-  changes: z.array(z.object({
-    food_id: foodId, ingredient_id: ingredientId,
-    before: before.default(null), after, display_text: displayText, status,
-  })).refine((changes) => changes.every((change) => change.status === 'add' || change.before !== null)),
+  changes: z
+    .array(
+      z.object({
+        food_id: foodId,
+        ingredient_id: ingredientId,
+        before: before.default(null),
+        after,
+        display_text: displayText,
+        status,
+      }),
+    )
+    .refine((changes) => changes.every((change) => change.status === 'add' || change.before !== null)),
   unresolved: z.array(z.string().trim()).transform((items) => items.filter(Boolean)),
   summary: z.string().trim().min(1),
 })
@@ -73,8 +84,10 @@ function requireValid(condition: unknown, rule: string, fieldPath?: string): ass
 function schemaFailure(rule: string, error: z.ZodError): never {
   const issue = error.issues[0]
   // 只记录 Schema 规定的路径、数组索引和类型码。
-  throw new MealEditValidationError(`${rule}_${issue?.code.toUpperCase() ?? 'INVALID'}`,
-    issue?.path.join('.') || undefined)
+  throw new MealEditValidationError(
+    `${rule}_${issue?.code.toUpperCase() ?? 'INVALID'}`,
+    issue?.path.join('.') || undefined,
+  )
 }
 
 function byId<T extends { id: string }>(items: T[]) {
@@ -101,15 +114,25 @@ function withoutIntake<T extends Pick<Food, 'eaten' | 'estimatedEatenGrams' | 'n
 function mapItem(item: z.infer<typeof rawItem>, canonicalId: (id: string) => string, forceUneaten = false) {
   const { energy_kcal, protein_g, fat_g, carbs_g, fiber_g } = item.nutrition
   const mapped = {
-    id: canonicalId(item.id), name: item.name, category: item.category, emoji: item.emoji,
-    estimatedEatenGrams: item.estimated_eaten_grams, eaten: item.eaten, isDeleted: item.is_deleted,
+    id: canonicalId(item.id),
+    name: item.name,
+    category: item.category,
+    emoji: item.emoji,
+    estimatedEatenGrams: item.estimated_eaten_grams,
+    eaten: item.eaten,
+    isDeleted: item.is_deleted,
     nutrition: { energyKcal: energy_kcal, proteinG: protein_g, fatG: fat_g, carbsG: carbs_g, fiberG: fiber_g },
     assumption: item.assumption,
   }
   return !mapped.eaten || forceUneaten ? withoutIntake(mapped) : mapped
 }
 
-function mapFood(raw: z.infer<typeof rawFood>, base: Food | undefined, canonicalId: (id: string) => string, path: string): Food {
+function mapFood(
+  raw: z.infer<typeof rawFood>,
+  base: Food | undefined,
+  canonicalId: (id: string) => string,
+  path: string,
+): Food {
   const baseIngredients = byId(base?.ingredients ?? [])
   const ingredients = raw.ingredients.map((item, index): Ingredient => {
     const isDeleted = raw.is_deleted || item.is_deleted
@@ -117,11 +140,16 @@ function mapFood(raw: z.infer<typeof rawFood>, base: Food | undefined, canonical
     requireValid(role, 'MISSING_INGREDIENT_ROLE', `${path}.ingredients.${index}.role`)
     return {
       ...mapItem(item, canonicalId, !raw.eaten && !isDeleted),
-      estimatedRetainedGrams: item.estimated_retained_grams, isDeleted, role,
+      estimatedRetainedGrams: item.estimated_retained_grams,
+      isDeleted,
+      role,
     }
   })
   return {
-    ...mapItem(raw, canonicalId), quantityText: raw.quantity_text, estimatedGrams: raw.estimated_grams, ingredients,
+    ...mapItem(raw, canonicalId),
+    quantityText: raw.quantity_text,
+    estimatedGrams: raw.estimated_grams,
+    ingredients,
   }
 }
 
@@ -131,9 +159,13 @@ function normalizeFood(food: Food, base: Food | undefined, changes: ChangeGroup 
   if ((foodChange === 'add' || foodChange === 'modify') && quantityText?.trimEnd().endsWith(food.name)) {
     quantityText = quantityText.trimEnd().slice(0, -food.name.length).trim() || null
   }
-  if (estimatedGrams === null && base && !food.isDeleted && changes && [...changes.values()].some(
-    (change) => change.ingredientId !== null && change.status !== 'keep',
-  )) {
+  if (
+    estimatedGrams === null &&
+    base &&
+    !food.isDeleted &&
+    changes &&
+    [...changes.values()].some((change) => change.ingredientId !== null && change.status !== 'keep')
+  ) {
     estimatedGrams = base.estimatedGrams
   }
   return { ...food, quantityText, estimatedGrams }
@@ -150,8 +182,11 @@ function auditChange<T extends SnapshotItem>(base: T | undefined, next: T, chang
       requireValid(base && !base.isDeleted && next.isDeleted, 'DELETE_DECLARATION_MISMATCH', path)
       break
     case 'modify':
-      requireValid(base && !base.isDeleted && !next.isDeleted && !isDeepStrictEqual(base, next),
-        'MODIFY_DECLARATION_MISMATCH', path)
+      requireValid(
+        base && !base.isDeleted && !next.isDeleted && !isDeepStrictEqual(base, next),
+        'MODIFY_DECLARATION_MISMATCH',
+        path,
+      )
       break
     default:
       requireValid(isDeepStrictEqual(base, next), 'UNDECLARED_OR_KEEP_CHANGE', path)
@@ -162,30 +197,48 @@ function auditFood(base: Food | undefined, next: Food, changes: ChangeGroup | un
   const foodChange = changes?.get(null)
   const nextIngredients = byId(next.ingredients)
   const baseIngredients = byId(base?.ingredients ?? [])
-  for (const id of baseIngredients.keys()) requireValid(nextIngredients.has(id), 'MISSING_ORIGINAL_INGREDIENT', `${path}.ingredients`)
-  for (const id of changes?.keys() ?? []) requireValid(id === null || nextIngredients.has(id), 'UNKNOWN_INGREDIENT_CHANGE_TARGET', `${path}.ingredients`)
+  for (const id of baseIngredients.keys())
+    requireValid(nextIngredients.has(id), 'MISSING_ORIGINAL_INGREDIENT', `${path}.ingredients`)
+  for (const id of changes?.keys() ?? [])
+    requireValid(id === null || nextIngredients.has(id), 'UNKNOWN_INGREDIENT_CHANGE_TARGET', `${path}.ingredients`)
 
   if (!base) {
     auditChange(base, next, foodChange, path)
-    requireValid(next.ingredients.every((item) => !item.isDeleted), 'ADDED_FOOD_HAS_DELETED_INGREDIENT', path)
+    requireValid(
+      next.ingredients.every((item) => !item.isDeleted),
+      'ADDED_FOOD_HAS_DELETED_INGREDIENT',
+      path,
+    )
   } else if (foodChange?.status === 'delete') {
     auditChange(base, next, foodChange, path)
-    requireValid(isDeepStrictEqual(
-      { ...base, isDeleted: true, ingredients: base.ingredients.map((item) => ({ ...item, isDeleted: true })) }, next,
-    ), 'DELETED_FOOD_FIELDS_CHANGED', path)
+    requireValid(
+      isDeepStrictEqual(
+        { ...base, isDeleted: true, ingredients: base.ingredients.map((item) => ({ ...item, isDeleted: true })) },
+        next,
+      ),
+      'DELETED_FOOD_FIELDS_CHANGED',
+      path,
+    )
   } else {
     const { ingredients, ...baseFields } = base
     const { ingredients: updated, ...nextFields } = next
     if (foodChange) {
       auditChange(base, next, foodChange, path)
       if (foodChange.status === 'modify') {
-        requireValid(!isDeepStrictEqual(baseFields, nextFields) || !isDeepStrictEqual(baseIngredients, nextIngredients),
-          'MODIFY_FOOD_WITHOUT_EFFECT', path)
+        requireValid(
+          !isDeepStrictEqual(baseFields, nextFields) || !isDeepStrictEqual(baseIngredients, nextIngredients),
+          'MODIFY_FOOD_WITHOUT_EFFECT',
+          path,
+        )
       }
     } else {
       requireValid(isDeepStrictEqual(baseFields, nextFields), 'UNDECLARED_FOOD_CHANGE', path)
-      if (![...changes?.values() ?? []].some(({ status }) => status !== 'keep')) {
-        requireValid(isDeepStrictEqual(ingredients, updated), 'UNDECLARED_INGREDIENT_LIST_CHANGE', `${path}.ingredients`)
+      if (![...(changes?.values() ?? [])].some(({ status }) => status !== 'keep')) {
+        requireValid(
+          isDeepStrictEqual(ingredients, updated),
+          'UNDECLARED_INGREDIENT_LIST_CHANGE',
+          `${path}.ingredients`,
+        )
       }
     }
   }
@@ -213,7 +266,10 @@ function auditFood(base: Food | undefined, next: Food, changes: ChangeGroup | un
   return { ...next, ingredients }
 }
 
-export function validateMealEditOutput(raw: unknown, baseSnapshot: MealNutritionSnapshot): {
+export function validateMealEditOutput(
+  raw: unknown,
+  baseSnapshot: MealNutritionSnapshot,
+): {
   snapshot: MealNutritionSnapshot | null
   response: MealEditResponsePayload
 } {
@@ -221,35 +277,51 @@ export function validateMealEditOutput(raw: unknown, baseSnapshot: MealNutrition
   if (!parsed.success) schemaFailure('OUTPUT_SCHEMA', parsed.error)
   const { snapshot, summary, unresolved } = parsed.data
   const baseFoods = byId(baseSnapshot.foods)
-  const baseIds = new Map(baseSnapshot.foods.flatMap((food) => [food, ...food.ingredients])
-    .map(({ id }) => [id.toLowerCase(), id]))
+  const baseIds = new Map(
+    baseSnapshot.foods.flatMap((food) => [food, ...food.ingredients]).map(({ id }) => [id.toLowerCase(), id]),
+  )
   const canonicalId = (id: string) => baseIds.get(id.toLowerCase()) ?? id.toLowerCase()
-  let changes = parsed.data.changes.map((change): Change => ({
-    foodId: canonicalId(change.food_id), ingredientId: change.ingredient_id === null ? null : canonicalId(change.ingredient_id),
-    before: change.before, after: change.after, displayText: change.display_text, status: change.status,
-  }))
+  let changes = parsed.data.changes.map(
+    (change): Change => ({
+      foodId: canonicalId(change.food_id),
+      ingredientId: change.ingredient_id === null ? null : canonicalId(change.ingredient_id),
+      before: change.before,
+      after: change.after,
+      displayText: change.display_text,
+      status: change.status,
+    }),
+  )
   const groups = groupChanges(changes)
 
   if (snapshot === null) {
     for (const [index, change] of changes.entries()) {
       const food = baseFoods.get(change.foodId)
-      requireValid(change.status === 'keep' && food &&
-        (change.ingredientId === null || food.ingredients.some(({ id }) => id === change.ingredientId)),
-      'CHANGES_WITHOUT_SNAPSHOT', `changes.${index}`)
+      requireValid(
+        change.status === 'keep' &&
+          food &&
+          (change.ingredientId === null || food.ingredients.some(({ id }) => id === change.ingredientId)),
+        'CHANGES_WITHOUT_SNAPSHOT',
+        `changes.${index}`,
+      )
     }
     return { snapshot: null, response: { changes, summary, unresolved } }
   }
 
   const foods = snapshot.foods.map((food, index) =>
-    mapFood(food, baseFoods.get(canonicalId(food.id)), canonicalId, `snapshot.foods.${index}`))
+    mapFood(food, baseFoods.get(canonicalId(food.id)), canonicalId, `snapshot.foods.${index}`),
+  )
 
   // 餐名独立于食物。去掉模型为餐名附加的虚构食物变更。
   if (snapshot.name !== baseSnapshot.name) {
     const mappedFoods = byId(foods)
     changes = changes.filter((change) => {
       const base = baseFoods.get(change.foodId)
-      const isRename = change.status === 'modify' && change.ingredientId === null &&
-        change.before === baseSnapshot.name && change.after === snapshot.name && base &&
+      const isRename =
+        change.status === 'modify' &&
+        change.ingredientId === null &&
+        change.before === baseSnapshot.name &&
+        change.after === snapshot.name &&
+        base &&
         isDeepStrictEqual(base, mappedFoods.get(change.foodId))
       if (!isRename) return true
       const group = groups.get(change.foodId)
@@ -260,19 +332,26 @@ export function validateMealEditOutput(raw: unknown, baseSnapshot: MealNutrition
   }
 
   const checked = mealNutritionSnapshotSchema.safeParse({
-    ...snapshot, foods: foods.map((food) => normalizeFood(food, baseFoods.get(food.id), groups.get(food.id))),
+    ...snapshot,
+    foods: foods.map((food) => normalizeFood(food, baseFoods.get(food.id), groups.get(food.id))),
   })
   if (!checked.success) schemaFailure('SNAPSHOT_SCHEMA', checked.error)
   const validated = checked.data
-  requireValid(isDeepStrictEqual(
-    validated.foods.filter(({ id }) => baseFoods.has(id)).map(({ id }) => id), [...baseFoods.keys()],
-  ), 'ORIGINAL_FOOD_ORDER_OR_IDS_CHANGED', 'snapshot.foods')
+  requireValid(
+    isDeepStrictEqual(
+      validated.foods.filter(({ id }) => baseFoods.has(id)).map(({ id }) => id),
+      [...baseFoods.keys()],
+    ),
+    'ORIGINAL_FOOD_ORDER_OR_IDS_CHANGED',
+    'snapshot.foods',
+  )
   const nextFoods = byId(validated.foods)
   for (const id of groups.keys()) requireValid(nextFoods.has(id), 'UNKNOWN_FOOD_CHANGE_TARGET', 'changes')
   const next = {
     ...validated,
     foods: validated.foods.map((food, index) =>
-      auditFood(baseFoods.get(food.id), food, groups.get(food.id), `snapshot.foods.${index}`)),
+      auditFood(baseFoods.get(food.id), food, groups.get(food.id), `snapshot.foods.${index}`),
+    ),
   }
 
   const response = { changes, summary, unresolved }

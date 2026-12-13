@@ -4,10 +4,11 @@
  * [POS]: HTTP 入口为各业务服务注入仓储。日志只记录注册路径、状态码和耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+
+import { sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { routePath } from 'hono/route'
-import { sql } from 'drizzle-orm'
-import { MEDIA_STORAGE_DEFAULTS, type getStorageConfig } from './config.js'
+import { type getStorageConfig, MEDIA_STORAGE_DEFAULTS } from './config.js'
 import type { createDatabase } from './db/client.js'
 import { createS3ObjectStorage, type ObjectStorage } from './lib/object-storage.js'
 import { errorResponse, handleError } from './middleware/error-handler.js'
@@ -27,10 +28,16 @@ import { createMealService } from './services/meal-service.js'
 import { createMediaObjectCleanup, createMediaService } from './services/media-service.js'
 import { createSyncService } from './services/sync-service.js'
 
-export function createApp({ db, settings, enqueueRecipeJob, enqueueAiJob, objectStorage }: {
+export function createApp({
+  db,
+  settings,
+  enqueueRecipeJob,
+  enqueueAiJob,
+  objectStorage,
+}: {
   db: ReturnType<typeof createDatabase>['db']
-  settings: Parameters<typeof createAuthService>[1] & Parameters<typeof createJobService>[1]
-    & { storage?: ReturnType<typeof getStorageConfig> }
+  settings: Parameters<typeof createAuthService>[1] &
+    Parameters<typeof createJobService>[1] & { storage?: ReturnType<typeof getStorageConfig> }
   enqueueRecipeJob: EnqueueRecipeJob
   enqueueAiJob?: EnqueueAiJob
   objectStorage?: ObjectStorage
@@ -39,7 +46,10 @@ export function createApp({ db, settings, enqueueRecipeJob, enqueueAiJob, object
   const jobs = createJobService(createJobRepository(db, enqueueRecipeJob, enqueueAiJob), settings)
   const storage = objectStorage ?? (settings.storage && createS3ObjectStorage(settings.storage))
   const mediaRepo = createMediaRepository(db)
-  const sync = createSyncService(createSyncRepository(db, mediaRepo), storage && createMediaObjectCleanup(mediaRepo, storage))
+  const sync = createSyncService(
+    createSyncRepository(db, mediaRepo),
+    storage && createMediaObjectCleanup(mediaRepo, storage),
+  )
   const app = new Hono()
   app.onError(handleError)
   app.notFound((c) => errorResponse(c, 'NOT_FOUND'))

@@ -12,8 +12,7 @@ type Database = ReturnType<typeof createDatabase>['db']
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 
 export async function lockUserForSync(tx: Transaction, userId: string) {
-  const [user] = await tx.select({ id: users.id }).from(users)
-    .where(eq(users.id, userId)).for('update')
+  const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update')
   if (!user) throw new Error('同步账号不存在')
   return user.id
 }

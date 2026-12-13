@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-ci:
+    name: Backend CI
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16-trixie
+        env:
+          POSTGRES_DB: bita_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bita_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/bita_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/bita_test
+      AI_GENERATOR_MODE: mock
+      S3_INTERNAL_ENDPOINT: http://127.0.0.1:8333
+      S3_REGION: us-east-1
+      S3_BUCKET: bita-test
+      S3_ACCESS_KEY: test-access
+      S3_SECRET_KEY: test-secret
+      S3_FORCE_PATH_STYLE: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Start SeaweedFS test storage
+        run: |
+          docker run -d --rm --name seaweedfs \
+            -p 127.0.0.1:8333:8333 \
+            -e AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" \
+            -e AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
+            -e S3_BUCKET="$S3_BUCKET" \
+            chrislusf/seaweedfs:4.55 mini -dir=/data
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8333/ >/dev/null 2>&1 || [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/)" != "000" ]; then
+              break
+            fi
+            sleep 1
+          done
+
+      - name: Run database migrations
+        run: pnpm db:migrate
+
+      - name: Run CI checks
+        run: pnpm ci
+
+      - name: Audit production dependencies (warning only)
+        run: pnpm audit --prod --audit-level high
+        continue-on-error: true
