@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用多实体同步仓储、响应契约及可选媒体清理回调。
- * [OUTPUT]: 顺序应用推送变更，序列化分页结果中的食记营养与编辑历史。
- * [POS]: 冲突快照与拉取共用完整食记结构和墓碑脱敏规则。
+ * [OUTPUT]: 应用推送变更，提交后清理对象，序列化实体与图片。
+ * [POS]: 拉取与冲突共用食谱、食记序列化和墓碑脱敏。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { z } from 'zod'
@@ -22,14 +22,18 @@ type PushResponse = z.infer<typeof syncPushResponseSchema>
 function serializeRecipe(
   record: Omit<Extract<SyncRow, { entityType: 'recipe' }>, 'entityType'>,
 ): z.infer<typeof syncRecipeServerRecordSchema> {
-  const { revision, syncSeq, updatedAt, deletedAt, plateSeedId, contentJson } = record
+  const { revision, syncSeq, updatedAt, deletedAt } = record
+  const active = deletedAt === null
   return {
     revision,
     syncSeq,
     updatedAt: updatedAt.toISOString(),
     deletedAt: deletedAt?.toISOString() ?? null,
-    plateSeedId: deletedAt === null ? plateSeedId : null,
-    data: deletedAt === null ? contentJson : null,
+    plateSeedId: active ? record.plateSeedId : null,
+    images: active ? record.images : [],
+    plating: active ? record.platingJson : null,
+    pendingStickerBounds: active ? record.pendingStickerBoundsJson : null,
+    data: active ? record.contentJson : null,
   }
 }
 
@@ -156,14 +160,19 @@ export function createSyncService(repository: SyncRepository, cleanUpObject?: Cl
             })
             continue
           }
-          if (mealResult.status === 'applied' && cleanUpObject) {
-            for (const { id, objectKey } of mealResult.deletedAssets) await cleanUpObject(id, objectKey)
-          }
           result = mealResult
         } else {
           result = await repository.applyRecipeMutation(
             operation === 'upsert'
-              ? { ...input, operation, contentJson: mutation.payload, plateSeedId: mutation.plateSeedId }
+              ? {
+                  ...input,
+                  operation,
+                  contentJson: mutation.payload,
+                  plateSeedId: mutation.plateSeedId,
+                  images: mutation.images,
+                  plating: mutation.plating,
+                  pendingStickerBounds: mutation.pendingStickerBounds,
+                }
               : { ...input, operation },
           )
           if (result.status === 'conflict') {
@@ -178,6 +187,9 @@ export function createSyncService(repository: SyncRepository, cleanUpObject?: Cl
         }
         switch (result.status) {
           case 'applied':
+            if (cleanUpObject) {
+              for (const { id, objectKey } of result.deletedAssets) await cleanUpObject(id, objectKey)
+            }
             results.push({
               ...identity,
               entityId: result.entityId,

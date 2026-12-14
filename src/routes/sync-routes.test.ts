@@ -1,23 +1,17 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test、会话令牌和权威营养写入仓储。
- * [OUTPUT]: 验证跨实体同步、营养权限和图片生命周期。
+ * [OUTPUT]: 验证跨实体同步、营养权限及食谱与食记的图片生命周期。
  * [POS]: 对照响应契约与数据库状态验证同步 HTTP 接口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { after, before, type TestContext, test } from 'node:test'
+import { test } from 'node:test'
 import { eq } from 'drizzle-orm'
-import { migrate } from 'drizzle-orm/node-postgres/migrator'
-import type { ZodType, z } from 'zod'
-import { createApp } from '../app.js'
-import { getStorageConfig } from '../config.js'
-import { createDatabase } from '../db/client.js'
 import {
   aiJobs,
   mealEdits,
   mealNutritionAnalyses,
-  meals,
   mediaAssets,
   mediaReferences,
   recipes,
@@ -25,157 +19,36 @@ import {
   syncMutations,
   users,
 } from '../db/schema.js'
-import { errors } from '../lib/errors.js'
-import { createAccessTokens } from '../lib/jwt.js'
-import { createS3ObjectStorage, type ObjectStorage, type PresignedUpload } from '../lib/object-storage.js'
 import { createMealRepository } from '../repositories/meal-repository.js'
 import { lockUserForSync } from '../repositories/sync-repository.js'
 import { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import type { MealSyncPayload } from '../schemas/meal.js'
-import { type syncMutationSchema, syncPullResponseSchema, syncPushResponseSchema } from '../schemas/sync.js'
-import { createMockRecipeGenerator } from '../services/mock-recipe-generator.js'
-
-const pushPath = '/api/v1/sync/push'
-const pullPath = '/api/v1/sync/pull'
-const settings = {
-  devAuthEnabled: false,
-  jwtSecret: randomUUID(),
-  accessTokenTtl: 900,
-  takeoverTokenTtl: 300,
-  refreshTokenTtl: 2592000,
-  userMaxActiveJobs: 5,
-  recipeJobMaxAttempts: 2,
-}
-const accessTokens = createAccessTokens(settings.jwtSecret, settings.accessTokenTtl)
-const generate = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false })
-const { content: payload } = await generate({ jobId: randomUUID(), userId: randomUUID(), sourceText: '番茄鸡蛋羹' })
-
-type Mutation = z.infer<typeof syncMutationSchema>
-type Upsert = Extract<Mutation, { operation: 'upsert'; entityType: 'recipe' }>
-type Account = { id: string; sessionId: string; token: string }
-
-let database: ReturnType<typeof createDatabase> | undefined
-let db: NonNullable<typeof database>['db']
-let app: ReturnType<typeof createApp>
-
-before(async () => {
-  let url: URL
-  try {
-    url = new URL(process.env.TEST_DATABASE_URL ?? '')
-  } catch {
-    throw new Error('请设置 TEST_DATABASE_URL 并指向 bita_test')
-  }
-  if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.pathname !== '/bita_test') {
-    throw new Error('集成测试只连接 bita_test')
-  }
-  database = createDatabase(url.href)
-  db = database.db
-  const { rows } = await database.pool.query<{ name: string }>('SELECT current_database() AS name')
-  assert.equal(rows[0]?.name, 'bita_test')
-  await migrate(db, { migrationsFolder: './drizzle' })
-  app = createApp({
-    db,
-    settings,
-    async enqueueRecipeJob() {
-      throw new Error('同步测试直接调用 Worker 仓储')
-    },
-  })
-})
-
-after(async () => {
-  await database?.pool.end()
-})
-
-async function createAccount(t: TestContext): Promise<Account> {
-  const [{ id }] = await db.insert(users).values({ displayName: '同步接口测试账号' }).returning({ id: users.id })
-  t.after(async () => {
-    await db.transaction(async (tx) => {
-      await tx.delete(syncMutations).where(eq(syncMutations.userId, id))
-      await tx.delete(mediaReferences).where(eq(mediaReferences.userId, id))
-      await tx.delete(mediaAssets).where(eq(mediaAssets.userId, id))
-      await tx.delete(mealEdits).where(eq(mealEdits.userId, id))
-      await tx.delete(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.userId, id))
-      await tx.delete(meals).where(eq(meals.userId, id))
-      await tx.delete(recipes).where(eq(recipes.userId, id))
-      await tx.delete(aiJobs).where(eq(aiJobs.userId, id))
-      await tx.delete(refreshSessions).where(eq(refreshSessions.userId, id))
-      await tx.delete(users).where(eq(users.id, id))
-    })
-  })
-  const [{ sessionId }] = await db
-    .insert(refreshSessions)
-    .values({
-      userId: id,
-      installationId: randomUUID(),
-      refreshTokenHash: randomUUID(),
-      expiresAt: new Date(Date.now() + settings.refreshTokenTtl * 1000),
-    })
-    .returning({ sessionId: refreshSessions.id })
-  return { id, sessionId, token: await accessTokens.sign(id, sessionId) }
-}
-
-function upsert(overrides: Partial<Upsert> = {}): Upsert {
-  return {
-    clientMutationId: randomUUID(),
-    entityType: 'recipe',
-    entityId: randomUUID(),
-    operation: 'upsert',
-    baseRevision: 0,
-    payload,
-    ...overrides,
-  }
-}
-
-function remove(entityId: string, baseRevision: number): Mutation {
-  return { clientMutationId: randomUUID(), entityType: 'recipe', entityId, operation: 'delete', baseRevision }
-}
-
-function post(account: Account, body: string) {
-  return app.request(pushPath, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${account.token}`, 'Content-Type': 'application/json' },
-    body,
-  })
-}
-
-function get(account: Account, query = '') {
-  return app.request(`${pullPath}${query}`, { headers: { Authorization: `Bearer ${account.token}` } })
-}
-
-async function readResponse<T>(response: Response, schema: ZodType<T>): Promise<T> {
-  assert.equal(response.status, 200)
-  const body: unknown = await response.json()
-  const parsed = schema.parse(body)
-  assert.deepEqual(body, parsed)
-  return parsed
-}
-
-async function push(account: Account, ...mutations: Mutation[]) {
-  const { results } = await readResponse(await post(account, JSON.stringify({ mutations })), syncPushResponseSchema)
-  return results
-}
-
-async function pull(account: Account, query?: string) {
-  return readResponse(await get(account, query), syncPullResponseSchema)
-}
-
-function recipeChange(row: Awaited<ReturnType<typeof pull>>['changes'][number]) {
-  assert.equal(row.entityType, 'recipe')
-  return row
-}
-
-async function expectError(response: Response, code: keyof typeof errors, message: string = errors[code].message) {
-  assert.equal(response.status, errors[code].status)
-  assert.deepEqual(await response.json(), { code, message })
-}
-
-function identity({ clientMutationId, entityType, entityId }: Mutation) {
-  return { clientMutationId, entityType, entityId }
-}
-
-function applied(mutation: Mutation, revision: number, syncSeq: number) {
-  return { ...identity(mutation), status: 'applied', revision, syncSeq }
-}
+import { syncPushResponseSchema } from '../schemas/sync.js'
+import {
+  app,
+  applied,
+  createAccount,
+  db,
+  emptyRecipeMedia,
+  expectError,
+  get,
+  identity,
+  type Mutation,
+  mediaState,
+  payload,
+  post,
+  pull,
+  pullPath,
+  push,
+  pushPath,
+  readResponse,
+  recipeChange,
+  remove,
+  type Upsert,
+  uploadImage,
+  upsert,
+  useSyncStorage,
+} from './sync-test-fixtures.js'
 
 async function syncState(userId: string) {
   const [[user], recipeRows, mutations] = await Promise.all([
@@ -211,6 +84,7 @@ test('推送新建和编辑食谱，拉取正文与当前空盘样式', async (t
         updatedAt: stored.updatedAt.toISOString(),
         deletedAt: null,
         plateSeedId,
+        ...emptyRecipeMedia,
         data: editedPayload,
       },
     ],
@@ -264,6 +138,7 @@ test('结构校验覆盖整批，合法批次按顺序独立提交并返回结�
         updatedAt: recipeRows[0].updatedAt.toISOString(),
         deletedAt: null,
         plateSeedId: null,
+        ...emptyRecipeMedia,
         data: editedPayload,
       },
     },
@@ -308,6 +183,7 @@ test('软删除返回脱敏墓碑，重复删除复用版本，旧版本不能�
     updatedAt: latest.updatedAt,
     deletedAt: null,
     plateSeedId,
+    ...emptyRecipeMedia,
     data: editedPayload,
   }
   assert.deepEqual(latest, { entityType: 'recipe', entityId, ...expectedActive })
@@ -331,6 +207,7 @@ test('软删除返回脱敏墓碑，重复删除复用版本，旧版本不能�
     updatedAt: deletedRecipe.updatedAt.toISOString(),
     deletedAt: deletedRecipe.deletedAt.toISOString(),
     plateSeedId: null,
+    ...emptyRecipeMedia,
     data: null,
   }
   assert.deepEqual(await pull(account, '?cursor=2'), {
@@ -422,10 +299,7 @@ test('同步按会话账号隔离，缺少令牌或会话撤销时拒绝请求',
   })
   const edit = upsert({ entityId: first.entityId, baseRevision: 1 })
   const deletion = remove(first.entityId, 1)
-  const foreign = await post(
-    accountB,
-    JSON.stringify({ userId: accountA.id, mutations: [{ ...edit, userId: accountA.id }, deletion] }),
-  )
+  const foreign = await post(accountB, JSON.stringify({ userId: accountA.id, mutations: [edit, deletion] }))
   assert.deepEqual(await readResponse(foreign, syncPushResponseSchema), {
     results: [edit, deletion].map((mutation) => ({
       ...identity(mutation),
@@ -483,59 +357,6 @@ test('推送拒绝食记的服务端权威字段，整批零写入', async (t) =
   assert.equal(user.lastSyncSeq, 0)
   assert.deepEqual(mutations, [])
 })
-
-function useSyncStorage(t: TestContext) {
-  const original = app
-  const storage = createS3ObjectStorage(getStorageConfig())
-  const injected: ObjectStorage = { ...storage }
-  app = createApp({
-    db,
-    settings,
-    objectStorage: injected,
-    async enqueueRecipeJob() {
-      throw new Error('食记无需入队')
-    },
-  })
-  t.after(() => {
-    app = original
-  })
-  return { storage, injected }
-}
-
-async function uploadImage(t: TestContext, account: Account, storage: ObjectStorage, contents: string = randomUUID()) {
-  const headers = { Authorization: 'Bearer ' + account.token, 'Content-Type': 'application/json' }
-  const metadata = {
-    sha256: createHash('sha256').update(contents).digest('hex'),
-    byteSize: Buffer.byteLength(contents),
-    width: 45,
-    height: 36,
-    mimeType: 'image/png',
-  }
-  const prepared = await app.request('/api/v1/media/uploads', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ ...metadata, purpose: 'display' }),
-  })
-  assert.ok(prepared.status === 201 || prepared.status === 200)
-  const { asset, upload } = (await prepared.json()) as { asset: { id: string }; upload: PresignedUpload | null }
-  const [row] = await db.select().from(mediaAssets).where(eq(mediaAssets.id, asset.id))
-  if (upload) {
-    t.after(async () => {
-      await storage.deleteObject(row.objectKey)
-    })
-    const put = await fetch(upload.url, { method: upload.method, headers: upload.headers, body: contents })
-    assert.equal(put.status, 200)
-    await put.body?.cancel()
-    const complete = await app.request('/api/v1/media/' + asset.id + '/complete', { method: 'POST', headers })
-    assert.equal(complete.status, 200)
-  }
-  return { assetId: asset.id, objectKey: row.objectKey, metadata }
-}
-
-async function mediaState(assetId: string) {
-  const [row] = await db.select().from(mediaAssets).where(eq(mediaAssets.id, assetId))
-  return row
-}
 
 test('食记换图和改摆盘保留营养历史，冲突与墓碑保护跨账号数据', async (t) => {
   const a = await createAccount(t)
@@ -838,4 +659,90 @@ test('未配置对象存储时仍可同步食记，解绑资产保留待清理�
   const row = await mediaState(assetId)
   assert.equal(row.status, 'deleted')
   assert.equal(row.storageDeletedAt, null)
+})
+
+test('食谱同步贴纸与摆盘，换图清理对象，删除时保护食记共享图', async (t) => {
+  const account = await createAccount(t)
+  const { storage } = useSyncStorage(t)
+  const shared = await uploadImage(t, account, storage)
+  const sticker = await uploadImage(t, account, storage)
+  const replacement = await uploadImage(t, account, storage)
+  const { assetId: sharedId } = shared
+  const recipe = upsert({
+    plateSeedId: randomUUID(),
+    images: [
+      { role: 'foreground', assetId: sharedId },
+      { role: 'vision_sticker', assetId: sticker.assetId },
+    ],
+    plating: {
+      disabled: false,
+      vesselId: 'ceramic',
+      placement: { foodScale: 1.1, offsetX: 0.1, offsetY: 0.2, plateAngle: 15 },
+      foregroundRole: 'foreground',
+      foregroundAssetId: sharedId,
+      recognition: null,
+    },
+    pendingStickerBounds: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 },
+  })
+  const meal: Mutation = {
+    clientMutationId: randomUUID(),
+    entityType: 'meal',
+    entityId: randomUUID(),
+    baseRevision: 0,
+    operation: 'upsert',
+    payload: {
+      mealDate: new Date().toISOString(),
+      sourceKind: 'recipe',
+      images: [{ role: 'display', assetId: sharedId }],
+    },
+  }
+  assert.deepEqual(await push(account, recipe, meal), [applied(recipe, 1, 1), applied(meal, 1, 2)])
+  const created = recipeChange((await pull(account, '?limit=1')).changes[0])
+  assert.deepEqual(created.images, [
+    { role: 'foreground', assetId: sharedId, ...shared.metadata },
+    { role: 'vision_sticker', assetId: sticker.assetId, ...sticker.metadata },
+  ])
+  assert.deepEqual(created.plating, recipe.plating)
+  assert.deepEqual(created.pendingStickerBounds, recipe.pendingStickerBounds)
+  assert.equal(created.plateSeedId, recipe.plateSeedId)
+  assert.deepEqual(created.data, payload)
+
+  const edit: Upsert = {
+    ...recipe,
+    clientMutationId: randomUUID(),
+    baseRevision: 1,
+    images: [recipe.images[0], { role: 'vision_sticker', assetId: replacement.assetId }],
+  }
+  assert.deepEqual(await push(account, edit), [applied(edit, 2, 3)])
+  assert.equal((await mediaState(sticker.assetId)).status, 'deleted')
+  assert.ok((await mediaState(sticker.assetId)).storageDeletedAt)
+  assert.equal(await storage.headObject(sticker.objectKey), null)
+
+  const latest = recipeChange((await pull(account, '?cursor=2')).changes[0])
+  assert.deepEqual(latest.images[1], {
+    role: 'vision_sticker',
+    assetId: replacement.assetId,
+    ...replacement.metadata,
+  })
+  const stale = remove(recipe.entityId, 1)
+  const { entityId, entityType, ...serverRecord } = latest
+  assert.equal(entityType, 'recipe')
+  assert.deepEqual(await push(account, stale), [{ ...identity(stale), status: 'conflict', serverRecord }])
+
+  const deletion = remove(entityId, 2)
+  assert.deepEqual(await push(account, deletion), [applied(deletion, 3, 4)])
+  const tombstone = recipeChange((await pull(account, '?cursor=3')).changes[0])
+  assert.ok(tombstone.deletedAt)
+  assert.equal(tombstone.plateSeedId, null)
+  assert.equal(tombstone.data, null)
+  assert.deepEqual(tombstone.images, [])
+  assert.equal(tombstone.plating, null)
+  assert.equal(tombstone.pendingStickerBounds, null)
+  assert.equal(await storage.headObject(replacement.objectKey), null)
+  assert.equal((await mediaState(sharedId)).status, 'ready')
+  assert.ok(await storage.headObject(shared.objectKey))
+  const [remaining] = (await pull(account)).changes
+  assert.equal(remaining.entityType, 'meal')
+  assert.equal(remaining.entityId, meal.entityId)
+  assert.deepEqual(remaining.data?.images, [{ role: 'display', assetId: sharedId, ...shared.metadata }])
 })

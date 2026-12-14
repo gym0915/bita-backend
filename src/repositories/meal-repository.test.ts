@@ -178,6 +178,9 @@ test('并发新增和更新食记与食谱时，共用账号序号连续且无�
       baseRevision,
       operation: 'upsert',
       contentJson: content,
+      images: [],
+      plating: null,
+      pendingStickerBounds: null,
     })
   const recipeId = randomUUID()
   const firstRecipe = await applyRecipe(recipeId, 0)

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Zod 校验媒体请求和元数据。
- * [OUTPUT]: 提供媒体请求规则、资产 DTO、枚举和 MIME 扩展名映射。
+ * [OUTPUT]: 提供媒体请求规则、同步图片元数据、资产 DTO 和媒体枚举。
  * [POS]: HTTP、数据库和对象存储共用媒体契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,6 +21,13 @@ export const MEDIA_ENTITY_TYPES = ['meal', 'recipe'] as const
 
 export const mediaSha256Schema = z.string().regex(/^[0-9a-f]{64}$/)
 export const mediaMimeTypeSchema = z.enum(MEDIA_MIME_TYPES)
+export const mediaImageMetadataSchema = z.object({
+  sha256: mediaSha256Schema,
+  mimeType: mediaMimeTypeSchema,
+  byteSize: z.int().positive(),
+  width: z.int().positive(),
+  height: z.int().positive(),
+})
 export const mediaPurposeSchema = z.enum(MEDIA_PURPOSES)
 export const mediaEntityTypeSchema = z.enum(MEDIA_ENTITY_TYPES)
 export const mediaAssetIdParamSchema = z.uuid()

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test、Drizzle 查询日志和真实的同步及 Worker 仓储。
- * [OUTPUT]: 验证同步发号、冲突、分页、食记时间兼容和营养历史批量加载。
+ * [OUTPUT]: 验证发号、冲突、食谱引用事务、分页和食记营养的批量加载。
  * [POS]: 每个用例创建独立账号，并在结束时删除该账号的测试数据。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -118,6 +118,9 @@ function upsert(userId: string, options: UpsertOptions = {}): Extract<RecipeMuta
     entityId: randomUUID(),
     baseRevision: 0,
     contentJson,
+    images: [],
+    plating: null,
+    pendingStickerBounds: null,
     ...options,
   }
 }
@@ -188,7 +191,7 @@ test('相同幂等键的并发请求和晚到重发返回首次结果', async (t
   ])
   assert.equal(first.status, 'applied')
   assert.equal(second.status, 'applied')
-  const original = { status: 'applied', entityId: mutation.entityId, revision: 1, syncSeq: 1 }
+  const original = { status: 'applied', entityId: mutation.entityId, revision: 1, syncSeq: 1, deletedAssets: [] }
   assert.deepEqual(first, { ...original, replayed: !second.replayed })
   assert.deepEqual(second, { ...original, replayed: !first.replayed })
   assert.equal(await currentSeq(userId), 1)
@@ -235,7 +238,14 @@ test('版本冲突返回最新快照，墓碑拒绝再次编辑并接受重复�
 
   const deleteAgain = remove(userId, entityId, 2)
   const repeated = await apply(deleteAgain)
-  assert.deepEqual(repeated, { status: 'applied', replayed: false, entityId, revision: 3, syncSeq: 3 })
+  assert.deepEqual(repeated, {
+    status: 'applied',
+    replayed: false,
+    entityId,
+    revision: 3,
+    syncSeq: 3,
+    deletedAssets: [],
+  })
   assert.deepEqual(await repository.applyRecipeMutation(deleteAgain), { ...repeated, replayed: true })
   for (const missing of [upsert(userId, { baseRevision: 1 }), remove(userId, randomUUID(), 1)]) {
     assert.deepEqual(await repository.applyRecipeMutation(missing), { status: 'rejected', reason: 'not_found' })
@@ -278,9 +288,15 @@ test('跨账号隔离食谱、游标和幂等键，UUID 并发碰撞无序号空
   const sharedId = randomUUID()
   const contenders = [userA, userB]
   const beforeSeqs = await Promise.all(contenders.map(currentSeq))
-  const attempts = await Promise.all(
-    contenders.map((userId) => repository.applyRecipeMutation(upsert(userId, { entityId: sharedId }))),
+  const media = createMediaRepository(db)
+  const inputs = await Promise.all(
+    contenders.map(async (userId) => {
+      const image = await pendingImage(userId)
+      await media.markAssetReady(userId, image.id, new Date())
+      return upsert(userId, { entityId: sharedId, images: [{ role: 'display', assetId: image.id }] })
+    }),
   )
+  const attempts = await Promise.all(inputs.map((input) => repository.applyRecipeMutation(input)))
   assert.equal(attempts.filter(({ status }) => status === 'applied').length, 1)
   assert.deepEqual(
     attempts.find(({ status }) => status === 'rejected'),
@@ -290,6 +306,8 @@ test('跨账号隔离食谱、游标和幂等键，UUID 并发碰撞无序号空
     await Promise.all(contenders.map(currentSeq)),
     beforeSeqs.map((seq, index) => (attempts[index].status === 'applied' ? seq + 1 : seq)),
   )
+  const loser = attempts.findIndex(({ status }) => status === 'rejected')
+  assert.deepEqual(await db.select().from(mediaReferences).where(eq(mediaReferences.userId, contenders[loser])), [])
 })
 
 test('更新食谱时保留省略的空盘样式种子并接受显式清空', async (t) => {
@@ -590,4 +608,95 @@ test('拉取按食记批量查询活跃快照和可同步对话，冲突返回�
   assert.equal(otherRow.entityType, 'meal')
   assert.deepEqual(otherRow.nutritionAnalyses, [otherSnapshot])
   assert.deepEqual(otherRow.edits, [])
+})
+
+test('食谱拒绝未就绪和跨账号资产，保留引用并允许原键重试', async (t) => {
+  const userId = await createUser(t)
+  const other = await createUser(t)
+  const media = createMediaRepository(db)
+  const image = await pendingImage(userId)
+  const foreign = await pendingImage(other)
+  await media.markAssetReady(other, foreign.id, new Date())
+
+  const input = upsert(userId, { images: [{ role: 'vision_sticker', assetId: image.id }] })
+  const rejection = { status: 'rejected', reason: 'invalid_media_reference' }
+  assert.deepEqual(await repository.applyRecipeMutation(input), rejection)
+  assert.deepEqual(await db.select().from(recipes).where(eq(recipes.userId, userId)), [])
+  assert.deepEqual(await db.select().from(mediaReferences).where(eq(mediaReferences.userId, userId)), [])
+  assert.equal(await currentSeq(userId), 0)
+  assert.equal(await mutationCount(userId), 0)
+
+  await media.markAssetReady(userId, image.id, new Date())
+  await apply(input)
+  const before = await repository.pullRecipeChanges({ userId, cursor: 0, limit: 5 })
+  const invalidEdit = upsert(userId, {
+    entityId: input.entityId,
+    baseRevision: 1,
+    images: [{ role: 'display', assetId: foreign.id }],
+  })
+  assert.deepEqual(await repository.applyRecipeMutation(invalidEdit), rejection)
+  assert.deepEqual(await repository.pullRecipeChanges({ userId, cursor: 0, limit: 5 }), before)
+  assert.equal(await currentSeq(userId), 1)
+  assert.equal(await mutationCount(userId), 1)
+})
+
+test('并发食谱更新返回同一份最新媒体快照，清空图片只标记资产一次', async (t) => {
+  const userId = await createUser(t)
+  const media = createMediaRepository(db)
+  const image = await pendingImage(userId)
+  await media.markAssetReady(userId, image.id, new Date())
+
+  const plateSeedId = randomUUID()
+  const { entityId } = await apply(upsert(userId, { plateSeedId }))
+  const pendingStickerBounds = { x: 0.1, y: 0.2, width: 0.3, height: 0.4 }
+  const edits = ['ceramic', 'glass'].map((vesselId) =>
+    upsert(userId, {
+      entityId,
+      baseRevision: 1,
+      images: [{ role: 'foreground', assetId: image.id }],
+      plating: {
+        disabled: false,
+        vesselId,
+        placement: null,
+        foregroundAssetId: image.id,
+        foregroundRole: 'foreground',
+        recognition: null,
+      },
+      pendingStickerBounds,
+    }),
+  )
+  const results = await Promise.all(edits.map((edit) => repository.applyRecipeMutation(edit)))
+  const winner = results.findIndex(({ status }) => status === 'applied')
+  assert.ok(winner >= 0)
+  const {
+    changes: [latest],
+  } = await repository.pullRecipeChanges({ userId, cursor: 1, limit: 5 })
+  assert.deepEqual(results[1 - winner], { status: 'conflict', serverRecord: latest })
+  assert.deepEqual(latest.images, [
+    {
+      role: 'foreground',
+      assetId: image.id,
+      sha256: image.sha256,
+      mimeType: image.mimeType,
+      byteSize: image.byteSize,
+      width: image.width,
+      height: image.height,
+    },
+  ])
+  assert.deepEqual(latest.platingJson, edits[winner].plating)
+  assert.deepEqual(latest.pendingStickerBoundsJson, pendingStickerBounds)
+  assert.equal(latest.plateSeedId, plateSeedId)
+  assert.equal(await currentSeq(userId), 2)
+
+  const clear = upsert(userId, { entityId, baseRevision: 2 })
+  const cleared = await apply(clear)
+  assert.deepEqual(cleared.deletedAssets, [{ id: image.id, objectKey: image.objectKey }])
+  assert.deepEqual(await repository.applyRecipeMutation(clear), { ...cleared, replayed: true, deletedAssets: [] })
+  const {
+    changes: [clearedRow],
+  } = await repository.pullRecipeChanges({ userId, cursor: 2, limit: 5 })
+  assert.deepEqual(clearedRow.images, [])
+  assert.equal(clearedRow.platingJson, null)
+  assert.equal(clearedRow.pendingStickerBoundsJson, null)
+  assert.equal(clearedRow.plateSeedId, plateSeedId)
 })

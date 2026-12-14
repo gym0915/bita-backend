@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用 Drizzle PostgreSQL 类型及食记、营养、任务等业务契约。
+ * [INPUT]: 使用 Drizzle PostgreSQL 类型及共享摆盘、食记、营养和任务契约。
  * [OUTPUT]: 定义认证、任务、食谱、食记、营养快照、修改历史、媒体、调用和同步幂等表。
- * [POS]: 迁移和仓储共用。食记指向当前营养快照，修改历史关联修改前后的快照。
+ * [POS]: 迁移和仓储共用。食谱与食记保存独立摆盘状态。食记指向当前营养快照。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { sql } from 'drizzle-orm'
@@ -26,10 +26,8 @@ import {
   MEAL_RECOGNITION_INPUT_ROLES,
   MEAL_SOURCE_KINDS,
   type MealInitialInput,
-  type MealPlatingState,
   type MealRecognitionInputRole,
   type MealSourceKind,
-  type NormalizedRect,
 } from '../schemas/meal.js'
 import {
   MEAL_EDIT_STATUSES,
@@ -48,6 +46,7 @@ import {
   type MediaMimeType,
   type MediaPurpose,
 } from '../schemas/media.js'
+import type { NormalizedRect, PlatingState } from '../schemas/plating.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
 import { SYNC_ENTITY_TYPES, SYNC_OPERATIONS, type SyncEntityType, type SyncOperation } from '../schemas/sync.js'
 
@@ -209,6 +208,8 @@ export const recipes = pgTable(
     revision: integer('revision').notNull().default(1),
     syncSeq: bigint('sync_seq', { mode: 'number' }).notNull(),
     plateSeedId: uuid('plate_seed_id'),
+    platingJson: jsonb('plating_json').$type<PlatingState>(),
+    pendingStickerBoundsJson: jsonb('pending_sticker_bounds_json').$type<NormalizedRect>(),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -299,7 +300,7 @@ export const meals = pgTable(
     sourceKind: text('source_kind').$type<MealSourceKind>().notNull(),
     title: text('title'),
     recognitionInputRole: text('recognition_input_role').$type<MealRecognitionInputRole>(),
-    platingJson: jsonb('plating_json').$type<MealPlatingState>(),
+    platingJson: jsonb('plating_json').$type<PlatingState>(),
     pendingStickerBoundsJson: jsonb('pending_sticker_bounds_json').$type<NormalizedRect>(),
     currentSnapshotId: uuid('current_snapshot_id').references((): AnyPgColumn => mealNutritionAnalyses.id, {
       onDelete: 'set null',
