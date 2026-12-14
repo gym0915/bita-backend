@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用任务、食谱、媒体和调用表，以及食记仓储与同步发号器。
- * [OUTPUT]: 领取任务、读取编辑基准、独立记账并提交任务终态。
+ * [OUTPUT]: 领取任务及占位盘图 ID、读取编辑基准、独立记账并提交任务终态。
  * [POS]: 按尝试次数隔离消费者。在账号锁内提交任务和对应实体或编辑记录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,7 @@ import { and, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import { aiJobs, meals, mediaAssets, promptInvocations, recipes } from '../db/schema.js'
 import { AppError, errors } from '../lib/errors.js'
-import { type AiJobType, JOB_TYPES, type MealAiJobType } from '../schemas/jobs.js'
+import { type AiJobType, createRecipeGenerateJobSchema, JOB_TYPES, type MealAiJobType } from '../schemas/jobs.js'
 import type { PlatingRecognition } from '../schemas/meal.js'
 import type { MealNutritionSnapshot } from '../schemas/meal-nutrition.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
@@ -17,7 +17,14 @@ import { allocateNextSyncSeq, lockUserForSync } from './sync-repository.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
 type ClaimResult =
-  | { kind: 'claimed'; userId: string; sourceText: string | null; attemptCount: number; maxAttempts: number }
+  | {
+      kind: 'claimed'
+      userId: string
+      sourceText: string | null
+      plateSeedId: string | null
+      attemptCount: number
+      maxAttempts: number
+    }
   | { kind: 'not_found' }
   | { kind: 'already_terminal' }
 
@@ -119,7 +126,13 @@ export function createWorkerJobRepository(db: Database) {
         typeof inputPayload.sourceText === 'string'
           ? inputPayload.sourceText
           : null
-      return { kind: 'claimed', userId, attemptCount, maxAttempts, sourceText }
+      const plateSeed = createRecipeGenerateJobSchema.shape.plateSeedId.safeParse(
+        typeof inputPayload === 'object' && inputPayload !== null && 'plateSeedId' in inputPayload
+          ? inputPayload.plateSeedId
+          : null,
+      )
+      const plateSeedId = plateSeed.success ? (plateSeed.data ?? null) : null
+      return { kind: 'claimed', userId, attemptCount, maxAttempts, sourceText, plateSeedId }
     },
 
     claimAiJob,
@@ -310,11 +323,13 @@ export function createWorkerJobRepository(db: Database) {
       jobId,
       userId,
       sourceText,
+      plateSeedId,
       content,
     }: {
       jobId: string
       userId: string
       sourceText: string
+      plateSeedId?: string | null
       content: RecipeContent
     }) {
       return db.transaction(
@@ -341,7 +356,7 @@ export function createWorkerJobRepository(db: Database) {
                 schemaVersion: RECIPE_SCHEMA_VERSION,
                 contentJson: content,
                 syncSeq,
-                plateSeedId: null,
+                plateSeedId: plateSeedId ?? null,
               })
               .returning({ id: recipes.id })
             recipeId = inserted.id

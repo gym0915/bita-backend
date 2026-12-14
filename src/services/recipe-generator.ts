@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用食谱 v1 内容类型。
- * [OUTPUT]: 提供模型路由、生成结果、用量记录和脱敏错误契约。
+ * [OUTPUT]: 提供模型路由、取消信号、生成结果、用量记录和脱敏错误契约。
  * [POS]: Worker 与具体生成器之间的接口。统一定义失败后的重试规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -42,6 +42,7 @@ export type RecipeGenerator = (input: {
   jobId: string
   userId: string
   sourceText: string
+  signal?: AbortSignal
   now?: Date
 }) => Promise<RecipeGenerationResult>
 

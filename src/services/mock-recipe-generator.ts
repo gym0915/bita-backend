@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用任务编号、账号、食谱原文和 Mock 配置。
- * [OUTPUT]: 返回固定食谱 v1 模板及 Mock 调用记录，支持模拟失败。
+ * [OUTPUT]: 返回固定食谱 v1 模板及 Mock 调用记录。支持取消延迟和模拟失败。
  * [POS]: Worker 注入的生成器。模板覆盖详情页使用的食谱字段。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -18,7 +18,7 @@ export function createMockRecipeGenerator({
   delayMs: number
   mockFailEnabled: boolean
 }): RecipeGenerator {
-  return async ({ jobId, sourceText }) => {
+  return async ({ jobId, sourceText, signal }) => {
     const start = performance.now()
     const metrics = (): RecipeInvocationMetrics => ({
       provider: 'mock',
@@ -31,7 +31,13 @@ export function createMockRecipeGenerator({
       totalTokens: null,
       latencyMs: Math.round(performance.now() - start),
     })
-    if (delayMs > 0) await setTimeout(delayMs)
+    try {
+      signal?.throwIfAborted()
+      if (delayMs > 0) await setTimeout(delayMs, undefined, { signal })
+    } catch (error) {
+      if (signal?.aborted) throw RecipeGenerationError.fromCode('AI_NETWORK_ERROR', metrics())
+      throw error
+    }
     if (mockFailEnabled && sourceText.includes(mockFailMarker)) {
       throw RecipeGenerationError.fromCode('AI_UPSTREAM_ERROR', metrics())
     }

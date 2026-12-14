@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test 业务表、同步发号器和 pg-boss 队列。
- * [OUTPUT]: 验证入谱、识图、摆盘和食谱营养任务的提交、写库与查询。
+ * [OUTPUT]: 验证任务提交、占位盘图 ID 的幂等、写库与查询。
  * [POS]: 通过 bita_test、pg-boss、SeaweedFS 和模型替身验证任务全链路。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -327,6 +327,20 @@ test('相同幂等键提交不同原文返回 409', async () => {
   assert.deepEqual(await queueJobs(job.id), [{ data: { jobId: job.id } }])
 })
 
+test('占位盘图 ID 写入任务并参与幂等校验', async () => {
+  const plateSeedId = randomUUID()
+  const input = { ...jobInput(), plateSeedId: plateSeedId.toUpperCase() }
+  const job = await readJobResponse(await submit(accountA, input), 202)
+  const [stored] = await findJobs(accountA.id, input.clientRequestId)
+  assert.deepEqual(stored.inputPayload, { sourceText, plateSeedId })
+  assert.deepEqual(await readJobResponse(await submit(accountA, { ...input, plateSeedId }), 200), job)
+  await expectError(await submit(accountA, { ...input, plateSeedId: randomUUID() }), 'IDEMPOTENCY_CONFLICT')
+  await expectError(await submit(accountA, { ...input, plateSeedId: null }), 'IDEMPOTENCY_CONFLICT')
+  const legacy = jobInput()
+  const legacyJob = await readJobResponse(await submit(accountA, legacy), 202)
+  assert.deepEqual(await readJobResponse(await submit(accountA, { ...legacy, plateSeedId: null }), 200), legacyJob)
+})
+
 test('两个账号可分别用相同幂等键创建任务', async () => {
   const input = jobInput()
   const a = await readJobResponse(await submit(accountA, input), 202)
@@ -409,6 +423,7 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
       .values({
         userId: accountA.id,
         sourceJobId: succeeded,
+        plateSeedId: randomUUID(),
         title: sourceText,
         contentJson: content,
         syncSeq,
@@ -432,6 +447,7 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
   assert.deepEqual(detail.recipe, {
     id: recipe.id,
     title: sourceText,
+    plateSeedId: recipe.plateSeedId,
     schemaVersion: 'v1',
     content,
     revision: 1,

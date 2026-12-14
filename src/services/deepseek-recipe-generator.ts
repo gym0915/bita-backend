@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用食谱模型路由、入谱指令与通用 Responses 客户端。
  * [OUTPUT]: 返回通过食谱 v1 校验的内容和调用用量。
- * [POS]: 将通用模型结果转换为食谱 Worker 所需的结果。
+ * [POS]: 透传取消信号。将模型结果转换为食谱 Worker 所需的结果。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { RECIPE_PROMPT_VERSION } from '../prompts/recipe-prompt.js'
@@ -22,7 +22,7 @@ export function createDeepSeekRecipeGenerator({
   totalTimeoutMs: number
   fetchImpl?: typeof fetch
 }): RecipeGenerator {
-  return async ({ now = new Date(), jobId, userId, sourceText }) => {
+  return async ({ now = new Date(), jobId, userId, sourceText, signal }) => {
     const result = await invokeDeepSeekResponses({
       route: routeModel({ now, jobId, userId }),
       instructions,
@@ -31,6 +31,7 @@ export function createDeepSeekRecipeGenerator({
       idleTimeoutMs,
       totalTimeoutMs,
       fetchImpl,
+      signal,
     })
     const content = recipeContentSchema.safeParse(result.content)
     if (!content.success) throw RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', result.invocation)

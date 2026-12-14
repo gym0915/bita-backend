@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用账号锁、任务、目标实体、编辑记录、媒体表和入队回调。
- * [OUTPUT]: 提交任务和查询账号内任务。对话修改同事务写任务、编辑记录与队列。
+ * [OUTPUT]: 提交任务和查询账号内任务及食谱占位盘图 ID。对话修改同事务写任务、编辑记录与队列。
  * [POS]: 持账号锁核对幂等、基准快照、同食记互斥、并发槽位与配额。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -31,7 +31,7 @@ type Submission = {
   clientRequestId: string
   retryOfJobId?: string
   maxAttempts: number
-} & (MealJobInput | { jobType: 'recipe_generate'; payload: { sourceText: string } })
+} & (MealJobInput | { jobType: 'recipe_generate'; payload: { sourceText: string; plateSeedId?: string | null } })
 
 type SubmissionChecks = {
   checkExisting(job: JobRow): void
@@ -208,6 +208,7 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
         .select({
           id: recipes.id,
           title: recipes.title,
+          plateSeedId: recipes.plateSeedId,
           content: recipes.contentJson,
           revision: recipes.revision,
           createdAt: recipes.createdAt,

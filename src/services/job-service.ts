@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用任务仓储、配额策略、任务契约和食谱版本。
- * [OUTPUT]: 校验幂等载荷和重试来源，返回任务、编辑 ID 与查询产出。
+ * [OUTPUT]: 校验原文及占位盘图 ID 的幂等载荷和重试来源，返回任务、编辑 ID 与查询产出。
  * [POS]: 向提交事务传入并发槽位、配额策略和尝试次数。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -86,7 +86,9 @@ export function createJobService(
           ? typeof existing.inputPayload === 'object' &&
             existing.inputPayload !== null &&
             'sourceText' in existing.inputPayload &&
-            existing.inputPayload.sourceText === payload.sourceText
+            existing.inputPayload.sourceText === payload.sourceText &&
+            (('plateSeedId' in existing.inputPayload ? existing.inputPayload.plateSeedId : null) ?? null) ===
+              (payload.plateSeedId ?? null)
           : isDeepStrictEqual(existing.inputPayload, payload) &&
             (jobType === 'meal_edit' || existing.retryOfJobId === (retryOfJobId ?? null))
         if (!matches) throw new AppError('IDEMPOTENCY_CONFLICT')
@@ -100,13 +102,13 @@ export function createJobService(
   }
 
   return {
-    submit(userId: string, { sourceText, ...ids }: z.infer<typeof createRecipeGenerateJobSchema>) {
+    submit(userId: string, { sourceText, plateSeedId, ...ids }: z.infer<typeof createRecipeGenerateJobSchema>) {
       return submitJob({
         ...ids,
         userId,
         jobType: 'recipe_generate',
         maxAttempts: recipeJobMaxAttempts,
-        payload: { sourceText },
+        payload: { sourceText, ...(plateSeedId === undefined ? {} : { plateSeedId }) },
       })
     },
     submitMealJob(userId: string, input: MealJobInput & { clientRequestId: string; retryOfJobId?: string }) {
