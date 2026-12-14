@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用任务输入、编辑基准快照、提示词版本和受控故障设置。
  * [OUTPUT]: 生成视觉、营养、对话修改和追问 JSON，模拟调用用量与输出故障。
- * [POS]: 与真实生成器共用 Worker 解析和写库流程。
+ * [POS]: 与真实生成器共用 Worker 解析和写库流程。支持取消延迟。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { setTimeout as delay } from 'node:timers/promises'
@@ -144,11 +144,10 @@ export function createMockAiGenerator({
 } = {}): MealAiGenerator {
   return async (job) => {
     const start = performance.now()
-    if (delayMs > 0) await delay(delayMs)
     const id =
       job.jobType === 'recipe_nutrition' || job.jobType === 'meal_edit' ? job.payload.mealId : job.payload.imageAssetId
     const fault = faultFor?.(job) ?? (mockFailEnabled ? faultBySuffix[id.slice(-4)] : undefined)
-    const invocation = {
+    const metrics = () => ({
       provider: 'mock',
       model: 'mock-ai-v1',
       promptVersion: job.promptVersion,
@@ -158,7 +157,15 @@ export function createMockAiGenerator({
       reasoningTokens: null,
       totalTokens: null,
       latencyMs: Math.round(performance.now() - start),
+    })
+    try {
+      job.signal?.throwIfAborted()
+      if (delayMs > 0) await delay(delayMs, undefined, { signal: job.signal })
+    } catch (error) {
+      if (job.signal?.aborted) throw AiGenerationError.fromCode('AI_NETWORK_ERROR', metrics())
+      throw error
     }
+    const invocation = metrics()
     if (fault === 'timeout') throw AiGenerationError.fromCode('AI_TIMEOUT', invocation)
     if (fault === 'invalid_json') throw AiGenerationError.fromCode('AI_OUTPUT_INVALID', invocation)
     if (fault === 'auth') throw AiGenerationError.fromCode('AI_AUTH_FAILED', invocation)

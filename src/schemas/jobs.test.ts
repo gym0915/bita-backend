@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 node:test 和任务请求与响应契约。
- * [OUTPUT]: 验证原文、UUID、状态筛选、分页与响应字段。
+ * [OUTPUT]: 验证原文、占位盘图 UUID、状态筛选、分页与响应字段。
  * [POS]: 覆盖任务 API 共用的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -24,6 +24,14 @@ test('提交任务时清理原文两端的空白并接受重试 UUID', () => {
   assert.deepEqual(createRecipeGenerateJobSchema.parse(input), { ...input, sourceText: '清蒸鲈鱼' })
   const maxLength = '鱼'.repeat(MAX_RECIPE_SOURCE_TEXT_LENGTH)
   assert.equal(createRecipeGenerateJobSchema.parse({ sourceText: maxLength, clientRequestId }).sourceText, maxLength)
+})
+
+test('入谱任务接受空值或 UUID 占位盘图 ID，并统一小写', () => {
+  const input = { sourceText: '清蒸鲈鱼', clientRequestId }
+  assert.equal(createRecipeGenerateJobSchema.parse(input).plateSeedId, undefined)
+  assert.equal(createRecipeGenerateJobSchema.parse({ ...input, plateSeedId: null }).plateSeedId, null)
+  assert.equal(createRecipeGenerateJobSchema.parse({ ...input, plateSeedId: id.toUpperCase() }).plateSeedId, id)
+  assert.equal(createRecipeGenerateJobSchema.safeParse({ ...input, plateSeedId: 'invalid' }).success, false)
 })
 
 test('拒绝空白或超长原文和非法 UUID', () => {

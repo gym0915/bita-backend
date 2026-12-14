@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Worker 配置、版本化提示词、对象存储和 pg-boss。
  * [OUTPUT]: 注册入谱、视觉、营养和食记对话修改队列消费者。
- * [POS]: 独立 Worker 入口。先校验提示词，再注册队列。停机先关闭队列，再关闭数据库。
+ * [POS]: 独立 Worker 入口。先校验提示词，再注册队列。停机先取消模型请求，再关闭队列和数据库。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { getWorkerConfig } from './config.js'
@@ -73,6 +73,7 @@ const consumedQueues = [
   QUEUE_NAMES.MEAL_EDIT,
 ] as const
 
+const shutdownController = new AbortController()
 let closing = false
 async function start() {
   await startQueue(boss)
@@ -85,8 +86,9 @@ async function start() {
         for (const item of jobs) {
           const payload = jobIdParamSchema.safeParse({ id: item.data?.jobId })
           if (!payload.success) logWorkerEvent({ event: 'job_invalid_payload', errorCode: 'INVALID_JOB_ID' })
-          else if (queue === QUEUE_NAMES.RECIPE_GENERATE) await recipeWorker.processJob(payload.data.id)
-          else await mealWorker.processJob(payload.data.id, queue, item.retryCount + 1)
+          else if (queue === QUEUE_NAMES.RECIPE_GENERATE)
+            await recipeWorker.processJob(payload.data.id, shutdownController.signal)
+          else await mealWorker.processJob(payload.data.id, queue, item.retryCount + 1, shutdownController.signal)
         }
       },
     )
@@ -105,6 +107,7 @@ const startup = start().then(
 async function shutdown() {
   if (closing) return
   closing = true
+  shutdownController.abort()
   try {
     const started = await startup
     try {

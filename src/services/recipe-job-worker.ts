@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用任务仓储、统一生成器契约和食谱 v1 校验。
- * [OUTPUT]: 消费单条食谱任务，独立记账，并按错误类型决定是否重试。
- * [POS]: Worker 的状态机。日志仅记录任务状态、模型和用量摘要。
+ * [OUTPUT]: 消费食谱任务并传递占位盘图 ID。独立记账并按错误类型决定是否重试。
+ * [POS]: Worker 的状态机。向生成器传递取消信号。日志仅记录任务状态、模型和用量摘要。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
@@ -89,7 +89,7 @@ const storageFailure: Failure = {
 
 export function createRecipeJobWorker(repository: WorkerJobRepository, generate: RecipeGenerator) {
   return {
-    async processJob(jobId: string) {
+    async processJob(jobId: string, signal?: AbortSignal) {
       const start = performance.now()
       const duration = () => Math.round(performance.now() - start)
 
@@ -103,7 +103,7 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
         return
       }
 
-      const { userId, sourceText, attemptCount, maxAttempts } = claim
+      const { userId, sourceText, plateSeedId, attemptCount, maxAttempts } = claim
       const attempt = { jobId, attemptCount, maxAttempts }
       logWorkerEvent({ event: 'job_processing', ...attempt, status: 'processing' })
 
@@ -163,7 +163,7 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
       let result: RecipeGenerationResult | undefined
       let content: RecipeGenerationResult['content']
       try {
-        result = await generate({ jobId, userId, sourceText, now: new Date() })
+        result = await generate({ jobId, userId, sourceText, now: new Date(), signal })
         content = recipeContentSchema.parse(result.content)
       } catch (error) {
         const generationFailure =
@@ -179,7 +179,7 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
 
       await recordInvocation(result.invocation, 'succeeded', null)
       try {
-        await repository.completeJob({ jobId, userId, sourceText, content })
+        await repository.completeJob({ jobId, userId, sourceText, plateSeedId, content })
       } catch {
         return finishFailure(storageFailure, result.invocation)
       }

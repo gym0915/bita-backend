@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用任务仓储、对象读图、版本化指令、模型生成器及结果校验器。
  * [OUTPUT]: 消费视觉、营养和对话修改任务，逐次记账并提交结果。
- * [POS]: 读取编辑基准后判断直接追问。模型结果校验后由仓储提交终态。
+ * [POS]: 向生成器传递取消信号。模型结果校验后由仓储提交终态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { ObjectStorage } from '../lib/object-storage.js'
@@ -54,6 +54,7 @@ type ModelRequest = {
   instructions: string
   input: ResponsesInput
   textFormat?: ResponsesTextFormat
+  signal?: AbortSignal
 } & ModelJob
 
 export type MealAiGenerator = (request: ModelRequest) => Promise<{ content: unknown; invocation: AiInvocationMetrics }>
@@ -215,7 +216,7 @@ export function createAiJobWorker(
   storage?: Pick<ObjectStorage, 'getObject'>,
 ) {
   return {
-    async processJob(jobId: string, jobType: MealAiJobType, attemptNumber: number) {
+    async processJob(jobId: string, jobType: MealAiJobType, attemptNumber: number, signal?: AbortSignal) {
       const start = performance.now()
       const duration = () => Math.round(performance.now() - start)
       const storageFailure = () => {
@@ -371,7 +372,13 @@ export function createAiJobWorker(
       let invocation: AiInvocationMetrics | undefined
       let output: Parameters<Repository['completeMealJob']>[1]
       try {
-        const response = await generate({ ...modelJob, jobId, userId, ...buildRequest(modelJob, prompts, image) })
+        const response = await generate({
+          ...modelJob,
+          jobId,
+          userId,
+          ...buildRequest(modelJob, prompts, image),
+          signal,
+        })
         invocation = response.invocation
         output = parseOutput(modelJob, response.content, invocation, asset, editId)
       } catch (error) {

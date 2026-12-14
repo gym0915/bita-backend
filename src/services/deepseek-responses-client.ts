@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用模型路由、版本化指令和原生 fetch。
  * [OUTPUT]: 流式读取 Responses 文本或图像结果、用量和脱敏错误。
- * [POS]: DeepSeek Responses API 的适配层。Worker 负责记账与重试。
+ * [POS]: DeepSeek Responses API 的适配层。外部取消产生可重试错误。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import {
@@ -147,6 +147,7 @@ export async function invokeDeepSeekResponses({
   idleTimeoutMs,
   totalTimeoutMs,
   fetchImpl = fetch,
+  signal,
 }: {
   route: RecipeModelRoute
   promptVersion: string
@@ -156,6 +157,7 @@ export async function invokeDeepSeekResponses({
   idleTimeoutMs: number
   totalTimeoutMs: number
   fetchImpl?: typeof fetch
+  signal?: AbortSignal
 }) {
   const start = performance.now()
   const invocation: RecipeInvocationMetrics = {
@@ -179,6 +181,8 @@ export async function invokeDeepSeekResponses({
 
   const controller = new AbortController()
   const abort = () => controller.abort()
+  if (signal?.aborted) abort()
+  else signal?.addEventListener('abort', abort, { once: true })
   const totalTimer = setTimeout(abort, totalTimeoutMs)
   let idleTimer = setTimeout(abort, idleTimeoutMs)
   const resetIdle = () => {
@@ -264,10 +268,12 @@ export async function invokeDeepSeekResponses({
       throw invalidOutput('OUTPUT_JSON_OBJECT_INVALID')
     }
   } catch (error) {
+    if (signal?.aborted) throw failure('AI_NETWORK_ERROR')
     if (controller.signal.aborted) throw failure('AI_TIMEOUT')
     if (error instanceof RecipeGenerationError) throw error
     throw failure('AI_NETWORK_ERROR')
   } finally {
+    signal?.removeEventListener('abort', abort)
     clearTimeout(idleTimer)
     clearTimeout(totalTimer)
   }

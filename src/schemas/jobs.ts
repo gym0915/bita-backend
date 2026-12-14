@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Zod、食谱 v1、食记冻结输入、摆盘和对话编辑契约。
- * [OUTPUT]: 提供 AI 任务类型、提交载荷、查询筛选与结构化产出。
+ * [OUTPUT]: 提供 AI 任务类型、提交载荷、占位盘图 ID、查询筛选与结构化产出。
  * [POS]: 数据库和 API 共用任务枚举。Worker 复用提交载荷契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -31,6 +31,8 @@ const emptySourceText = '食谱原文不能为空'
 const invalidStatus = 'status 仅支持 queued、processing、succeeded、failed'
 const invalidLimit = 'limit 必须是 1 到 50 之间的整数'
 
+const jobUuid = z.uuid().transform((value) => value.toLowerCase())
+
 export const createRecipeGenerateJobSchema = z.object(
   {
     sourceText: z
@@ -38,13 +40,13 @@ export const createRecipeGenerateJobSchema = z.object(
       .trim()
       .min(1, emptySourceText)
       .max(MAX_RECIPE_SOURCE_TEXT_LENGTH, `食谱原文不能超过 ${MAX_RECIPE_SOURCE_TEXT_LENGTH} 字符`),
+    plateSeedId: jobUuid.nullable().optional(),
     clientRequestId: z.uuid('clientRequestId 必须是有效的 UUID'),
     retryOfJobId: z.uuid('retryOfJobId 必须是有效的 UUID').optional(),
   },
   '请求体必须是 JSON 对象',
 )
 
-const jobUuid = z.uuid().transform((value) => value.toLowerCase())
 const submissionIds = { clientRequestId: jobUuid, retryOfJobId: jobUuid.optional() }
 const targetEntityType = z.enum(['meal', 'recipe'])
 const languageTag = z
@@ -146,6 +148,7 @@ export const listJobsQuerySchema = z.object({
 export const recipeRecordSchema = z.object({
   id: z.uuid(),
   title: z.string().trim().min(1),
+  plateSeedId: jobUuid.nullable().optional(),
   schemaVersion: z.literal(RECIPE_SCHEMA_VERSION),
   content: recipeContentSchema,
   revision: z.number().int().positive(),

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test、真实队列、Hono API、Worker 服务和同步发号器。
- * [OUTPUT]: 验证食谱 v1 落库、独立记账、失败分流、脱敏日志和恢复消费。
+ * [OUTPUT]: 验证食谱与占位盘图 ID 落库、独立记账、失败分流和恢复消费。
  * [POS]: 从任务提交到结果读取覆盖 Worker 集成流程。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -126,11 +126,11 @@ after(async () => {
   }
 })
 
-async function submit(text = sourceText, retryOfJobId?: string) {
+async function submit(text = sourceText, retryOfJobId?: string, plateSeedId?: string | null) {
   const response = await app.request(`${basePath}/recipe-generate`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sourceText: text, retryOfJobId, clientRequestId: randomUUID() }),
+    body: JSON.stringify({ sourceText: text, retryOfJobId, plateSeedId, clientRequestId: randomUUID() }),
   })
   assert.equal(response.status, 202)
   return jobDetailResponseSchema.parse(await response.json()).job
@@ -237,7 +237,8 @@ test('独立 Worker 恢复消费，pg-boss 重试耗尽后同步失败，并可�
 })
 
 test('消费后 API 返回完整食谱 v1，重放终态和缺失任务直接跳过', async () => {
-  const { id } = await submit()
+  const plateSeedId = randomUUID()
+  const { id } = await submit(sourceText, undefined, plateSeedId)
   let calls = 0
   const repository = createWorkerJobRepository(db)
   const measuredWorker = createRecipeJobWorker(repository, async (input) => {
@@ -268,12 +269,33 @@ test('消费后 API 返回完整食谱 v1，重放终态和缺失任务直接跳
   assert.ok(job.startedAt && job.completedAt)
   assert.ok(recipe)
   assert.equal(job.resultRecipeId, recipe.id)
+  assert.equal(recipe.plateSeedId, plateSeedId)
   assert.equal(recipe.schemaVersion, RECIPE_SCHEMA_VERSION)
   assert.deepEqual(recipeContentSchema.parse(recipe.content), recipe.content)
   assert.equal(recipe.title, `${sourceText}（#${id.slice(0, 4)}）`)
   const stored = await findRecipes(id)
   assert.equal(stored.length, 1)
   assert.equal(stored[0].sourceText, sourceText)
+  assert.equal(stored[0].plateSeedId, plateSeedId)
+})
+
+test('领取任务时读取占位盘图 ID，并将非法或缺失值转为 null', async () => {
+  const repository = createWorkerJobRepository(db)
+  const plateSeedId = randomUUID()
+  for (const [value, expected] of [
+    [plateSeedId.toUpperCase(), plateSeedId],
+    ['invalid', null],
+    [undefined, null],
+  ] as const) {
+    const { id } = await submit()
+    await db
+      .update(aiJobs)
+      .set({ inputPayload: { sourceText, ...(value === undefined ? {} : { plateSeedId: value }) } })
+      .where(eq(aiJobs.id, id))
+    const claim = await repository.claimJob(id)
+    assert.equal(claim.kind, 'claimed')
+    if (claim.kind === 'claimed') assert.equal(claim.plateSeedId, expected)
+  }
 })
 
 test('重投 processing 任务时复用来源任务的已有食谱', async () => {
