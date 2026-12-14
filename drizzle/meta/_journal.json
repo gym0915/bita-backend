@@ -71,6 +71,13 @@
       "when": 1796971206909,
       "tag": "0009_meal_nutrition_and_edits",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797154054363,
+      "tag": "0010_recipe_photo_plating_sync",
+      "breakpoints": true
     }
   ]
 }

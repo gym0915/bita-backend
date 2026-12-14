@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用同步请求契约和 Mock 食谱 v1 样本。
- * [OUTPUT]: 验证多实体契约、食记时区和只读营养边界。
+ * [OUTPUT]: 验证食谱媒体、墓碑脱敏、食记时区和只读营养边界。
  * [POS]: 在 HTTP 接入前验证同步输入规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,12 +9,21 @@ import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { createMockRecipeGenerator } from '../services/mock-recipe-generator.js'
 import { DEFAULT_MEAL_TIMEZONE, formatLocalDateInTimezone, MEAL_IMAGE_ROLES } from './meal.js'
-import { syncPullQuerySchema, syncPullResponseSchema, syncPushRequestSchema, syncPushResponseSchema } from './sync.js'
+import {
+  RECIPE_IMAGE_ROLES,
+  syncPullQuerySchema,
+  syncPullResponseSchema,
+  syncPushRequestSchema,
+  syncPushResponseSchema,
+  syncRecipeServerRecordSchema,
+} from './sync.js'
 
 const generate = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false })
 const { content: payload } = await generate({ jobId: randomUUID(), userId: randomUUID(), sourceText: '番茄鸡蛋羹' })
 const identity = { clientMutationId: randomUUID(), entityType: 'recipe', entityId: randomUUID(), baseRevision: 0 }
-const upsert = { ...identity, operation: 'upsert', payload }
+const upsertBase = { ...identity, operation: 'upsert', payload }
+const emptyRecipeMedia = { images: [], plating: null, pendingStickerBounds: null }
+const upsert = { ...upsertBase, ...emptyRecipeMedia }
 const remove = { ...identity, operation: 'delete' }
 
 test('推送接受 1 到 50 条变更，拒绝空批次和超限批次', () => {
@@ -105,7 +114,7 @@ test('食记校验完整摆盘、图片角色、前景资产和空图删除', ()
     plating,
     pendingStickerBounds: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 },
   }
-  const meal = { ...upsert, entityType: 'meal', payload: data }
+  const meal = { ...upsertBase, entityType: 'meal', payload: data }
   function valid(value: unknown) {
     return syncPushRequestSchema.safeParse({ mutations: [value] }).success
   }
@@ -132,7 +141,7 @@ test('食记校验完整摆盘、图片角色、前景资产和空图删除', ()
 
 test('混合拉取与冲突按实体校验正文和空盘样式', () => {
   const version = { revision: 1, syncSeq: 1, updatedAt: new Date().toISOString(), deletedAt: null }
-  const recipe = { ...version, plateSeedId: null, data: payload }
+  const recipe = { ...version, ...emptyRecipeMedia, plateSeedId: null, data: payload }
   const meal = {
     ...version,
     data: {
@@ -178,7 +187,7 @@ test('混合拉取与冲突按实体校验正文和空盘样式', () => {
 
 test('食记推送支持跨时区日期与旧客户端，拒绝无效日期、时区和拍摄时间', () => {
   const data = { sourceKind: 'image', mealDate: '2026-02-28T16:30:00Z', images: [] }
-  const mutation = { ...upsert, entityType: 'meal', payload: data }
+  const mutation = { ...upsertBase, entityType: 'meal', payload: data }
   const valid = (fields: object) =>
     syncPushRequestSchema.safeParse({ mutations: [{ ...mutation, payload: { ...data, ...fields } }] }).success
 
@@ -223,7 +232,7 @@ test('食记推送拒绝服务端营养字段，包括空值', () => {
     'fiberG',
   ]) {
     const payload = { sourceKind: 'image', mealDate: '2026-02-28T16:30:00Z', images: [], [field]: null }
-    const parsed = syncPushRequestSchema.safeParse({ mutations: [{ ...upsert, entityType: 'meal', payload }] })
+    const parsed = syncPushRequestSchema.safeParse({ mutations: [{ ...upsertBase, entityType: 'meal', payload }] })
     assert.equal(parsed.success, false)
     assert.ok(parsed.error.issues.some((issue) => issue.code === 'unrecognized_keys' && issue.keys.includes(field)))
   }
@@ -236,7 +245,7 @@ test('食谱冻结输入校验来源、单项食物、唯一食材和用量标�
   const data = { sourceKind: 'recipe', mealDate: '2026-02-28T16:30:00Z', images: [] }
   const valid = (fields: object) =>
     syncPushRequestSchema.safeParse({
-      mutations: [{ ...upsert, entityType: 'meal', payload: { ...data, ...fields } }],
+      mutations: [{ ...upsertBase, entityType: 'meal', payload: { ...data, ...fields } }],
     }).success
 
   assert.ok(valid({ initialInput: { foods: [food] } }))
@@ -251,4 +260,83 @@ test('食谱冻结输入校验来源、单项食物、唯一食材和用量标�
     [{ ...food, name: '番'.repeat(23_000) }],
   ])
     assert.equal(valid({ initialInput: { foods } }), false)
+})
+
+test('食谱要求顶层图片、摆盘和贴纸框，并校验前景绑定', () => {
+  const images = RECIPE_IMAGE_ROLES.map((role) => ({ role, assetId: randomUUID() }))
+  const foreground = images.find(({ role }) => role === 'foreground')
+  assert.ok(foreground)
+  const plating = {
+    disabled: false,
+    vesselId: 'ceramic',
+    placement: { foodScale: 1.2, offsetX: 0.1, offsetY: 0, plateAngle: 12 },
+    foregroundRole: foreground.role,
+    foregroundAssetId: foreground.assetId.toUpperCase(),
+    recognition: null,
+  }
+  const pendingStickerBounds = { x: 0.1, y: 0.2, width: 0.3, height: 0.4 }
+  const recipe = { ...upsertBase, images, plating, pendingStickerBounds }
+  const parse = (mutation: unknown) => syncPushRequestSchema.safeParse({ mutations: [mutation] })
+  assert.ok(parse(recipe).success)
+  assert.ok(parse(upsert).success)
+  assert.equal(parse({ ...recipe, userId: randomUUID() }).success, false)
+  assert.equal(parse({ ...upsertBase, payload: { ...payload, images, plating, pendingStickerBounds } }).success, false)
+  for (const field of ['images', 'plating', 'pendingStickerBounds'] as const) {
+    assert.equal(parse({ ...recipe, [field]: undefined }).success, false)
+  }
+  for (const [fields, path] of [
+    [{ images: [foreground, foreground] }, ['images']],
+    [{ images: [...images, foreground] }, ['images']],
+    [{ plating: { ...plating, foregroundAssetId: randomUUID() } }, ['plating', 'foregroundAssetId']],
+    [{ plating: { ...plating, foregroundRole: 'plating_foreground' } }, ['plating', 'foregroundRole']],
+    [{ pendingStickerBounds: { ...pendingStickerBounds, x: 1.01 } }, ['pendingStickerBounds', 'x']],
+  ] as const) {
+    const result = parse({ ...recipe, ...fields })
+    assert.equal(result.success, false)
+    assert.ok(result.error.issues.some((issue) => issue.path.join('.') === ['mutations', 0, ...path].join('.')))
+  }
+})
+
+test('食谱墓碑拒绝保留任一活跃字段', () => {
+  const timestamp = '2026-12-13T00:00:00Z'
+  const tombstone = {
+    revision: 2,
+    syncSeq: 3,
+    updatedAt: timestamp,
+    deletedAt: timestamp,
+    plateSeedId: null,
+    ...emptyRecipeMedia,
+    data: null,
+  }
+  assert.ok(syncRecipeServerRecordSchema.safeParse(tombstone).success)
+  for (const visible of [
+    { plateSeedId: randomUUID() },
+    { data: payload },
+    {
+      images: [
+        {
+          role: 'vision_sticker',
+          assetId: randomUUID(),
+          sha256: 'a'.repeat(64),
+          mimeType: 'image/png',
+          byteSize: 20,
+          width: 10,
+          height: 10,
+        },
+      ],
+    },
+    {
+      plating: {
+        disabled: false,
+        vesselId: 'ceramic',
+        placement: null,
+        foregroundRole: null,
+        foregroundAssetId: null,
+        recognition: null,
+      },
+    },
+    { pendingStickerBounds: { x: 0, y: 0, width: 1, height: 1 } },
+  ]) {
+    assert.equal(syncRecipeServerRecordSchema.safeParse({ ...tombstone, ...visible }).success, false)
+  }
 })

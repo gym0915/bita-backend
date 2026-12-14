@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用账号锁、同步表、食记与营养表、媒体仓储和时区格式化函数。
+ * [INPUT]: 使用账号锁、同步与营养表、媒体仓储和摆盘契约。
  * [OUTPUT]: 提交食谱与食记变更，批量读取活跃图片、营养快照和已完成编辑。
- * [POS]: 与 Worker 共用账号锁。拉取在只读快照内组装完整食记。
+ * [POS]: 实体与媒体引用在账号锁内一并提交。拉取在只读快照内组装食谱与食记。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
@@ -19,11 +19,19 @@ import {
 import {
   DEFAULT_MEAL_TIMEZONE,
   formatLocalDateInTimezone,
+  MEAL_IMAGE_ROLES,
   type MealSyncedImage,
   type MealSyncPayload,
 } from '../schemas/meal.js'
+import type { MediaEntityType } from '../schemas/media.js'
+import type { NormalizedRect, PlatingState } from '../schemas/plating.js'
 import type { RecipeContent } from '../schemas/recipe.js'
-import type { SYNC_REJECTION_REASONS } from '../schemas/sync.js'
+import {
+  RECIPE_IMAGE_ROLES,
+  type RecipeImageBinding,
+  type RecipeSyncedImage,
+  type SYNC_REJECTION_REASONS,
+} from '../schemas/sync.js'
 import { createMediaRepository } from './media-repository.js'
 import { lockUserForSync } from './sync-account-lock.js'
 
@@ -36,7 +44,17 @@ type RecipeMutation = {
   clientMutationId: string
   entityId: string
   baseRevision: number
-} & ({ operation: 'upsert'; contentJson: RecipeContent; plateSeedId?: string | null } | { operation: 'delete' })
+} & (
+  | {
+      operation: 'upsert'
+      contentJson: RecipeContent
+      plateSeedId?: string | null
+      images: RecipeImageBinding[]
+      plating: PlatingState | null
+      pendingStickerBounds: NormalizedRect | null
+    }
+  | { operation: 'delete' }
+)
 
 const recipeSyncColumns = {
   id: recipes.id,
@@ -45,12 +63,23 @@ const recipeSyncColumns = {
   deletedAt: recipes.deletedAt,
   updatedAt: recipes.updatedAt,
   plateSeedId: recipes.plateSeedId,
+  platingJson: recipes.platingJson,
+  pendingStickerBoundsJson: recipes.pendingStickerBoundsJson,
   contentJson: recipes.contentJson,
 }
-type RecipeSyncRecord = Pick<typeof recipes.$inferSelect, keyof typeof recipeSyncColumns>
-type AppliedRecipeVersion = Pick<RecipeSyncRecord, 'revision' | 'syncSeq'> & { entityId: string }
+type RecipeSyncRow = Pick<typeof recipes.$inferSelect, keyof typeof recipeSyncColumns>
+type RecipeSyncRecord = RecipeSyncRow & { images: RecipeSyncedImage[] }
+type DeletedAsset = { id: string; objectKey: string }
+type AppliedMutation = {
+  status: 'applied'
+  replayed: boolean
+  entityId: string
+  revision: number
+  syncSeq: number
+  deletedAssets: DeletedAsset[]
+}
 type RecipeMutationResult =
-  | ({ status: 'applied'; replayed: boolean } & AppliedRecipeVersion)
+  | AppliedMutation
   | { status: 'conflict'; serverRecord: RecipeSyncRecord }
   | { status: 'rejected'; reason: (typeof SYNC_REJECTION_REASONS)[number] }
 
@@ -78,9 +107,8 @@ type MealRecord = typeof meals.$inferSelect & {
   nutritionAnalyses: (typeof mealNutritionAnalyses.$inferSelect)[]
   edits: VisibleMealEdit[]
 }
-type DeletedAsset = { id: string; objectKey: string }
 type MealMutationResult =
-  | ({ status: 'applied'; replayed: boolean; deletedAssets: DeletedAsset[] } & AppliedRecipeVersion)
+  | AppliedMutation
   | { status: 'conflict'; serverRecord: MealRecord }
   | Extract<RecipeMutationResult, { status: 'rejected' }>
 
@@ -98,9 +126,21 @@ async function findReplay(tx: Transaction, userId: string, clientMutationId: str
   return replay
 }
 
-export async function loadMealImages(tx: Transaction, userId: string, mealIds: string[]) {
-  const grouped = new Map<string, MealSyncedImage[]>()
-  if (!mealIds.length) return grouped
+function loadEntityImages(
+  tx: Transaction,
+  userId: string,
+  entityType: 'meal',
+  entityIds: string[],
+): Promise<Map<string, MealSyncedImage[]>>
+function loadEntityImages(
+  tx: Transaction,
+  userId: string,
+  entityType: 'recipe',
+  entityIds: string[],
+): Promise<Map<string, RecipeSyncedImage[]>>
+async function loadEntityImages(tx: Transaction, userId: string, entityType: MediaEntityType, entityIds: string[]) {
+  const grouped = new Map<string, RecipeSyncedImage[]>()
+  if (!entityIds.length) return grouped
   const rows = await tx
     .select({
       entityId: mediaReferences.entityId,
@@ -118,20 +158,32 @@ export async function loadMealImages(tx: Transaction, userId: string, mealIds: s
       and(
         eq(mediaReferences.userId, userId),
         eq(mediaAssets.userId, userId),
-        eq(mediaReferences.entityType, 'meal'),
-        inArray(mediaReferences.entityId, mealIds),
+        eq(mediaReferences.entityType, entityType),
+        inArray(mediaReferences.entityId, entityIds),
         eq(mediaAssets.status, 'ready'),
         isNull(mediaAssets.deletedAt),
       ),
     )
     .orderBy(asc(mediaReferences.entityId), asc(mediaReferences.role))
+  const allowedRoles = entityType === 'meal' ? MEAL_IMAGE_ROLES : RECIPE_IMAGE_ROLES
   for (const { entityId, role, ...metadata } of rows) {
-    if (role === 'vision_sticker') continue
+    const allowedRole = allowedRoles.find((value) => value === role)
+    if (!allowedRole) continue
     const images = grouped.get(entityId) ?? []
-    images.push({ role, ...metadata })
+    images.push({ role: allowedRole, ...metadata })
     grouped.set(entityId, images)
   }
   return grouped
+}
+
+export function loadMealImages(tx: Transaction, userId: string, mealIds: string[]) {
+  return loadEntityImages(tx, userId, 'meal', mealIds)
+}
+
+async function loadRecipeRecords(tx: Transaction, userId: string, rows: RecipeSyncRow[]) {
+  const activeRecipeIds = rows.filter((row) => row.deletedAt === null).map((row) => row.id)
+  const images = await loadEntityImages(tx, userId, 'recipe', activeRecipeIds)
+  return rows.map((row): RecipeSyncRecord => ({ ...row, images: images.get(row.id) ?? [] }))
 }
 
 function groupByMealId<Row extends { mealId: string }>(rows: Row[]) {
@@ -197,55 +249,75 @@ async function loadMealRecords(tx: Transaction, userId: string, rows: (typeof me
 }
 
 export function createSyncRepository(db: Database, media = createMediaRepository(db)) {
+  function replaceImageReferences(
+    tx: Transaction,
+    entity: { userId: string; entityId: string; entityType: MediaEntityType },
+    images: RecipeImageBinding[],
+  ) {
+    return media.replaceEntityReferences(tx, {
+      ...entity,
+      references: images.map(({ role, assetId }) => ({ role, mediaAssetId: assetId })),
+    })
+  }
+
+  async function markReleasedAssets(tx: Transaction, userId: string, assetIds: string[]) {
+    if (!assetIds.length) return []
+    return (await media.markUnreferencedAssetsDeleted(tx, userId, assetIds)).deletedAssets
+  }
+
   return {
     async applyRecipeMutation(input: RecipeMutation): Promise<RecipeMutationResult> {
       try {
         return await db.transaction<RecipeMutationResult>(
           async (tx) => {
             const userId = await lockUserForSync(tx, input.userId)
-            const { clientMutationId, operation, baseRevision } = input
+            const { clientMutationId, entityId, operation, baseRevision } = input
+            const entity = { userId, entityId, entityType: 'recipe' as const }
             const replay = await findReplay(tx, userId, clientMutationId)
-            if (replay) return { status: 'applied', replayed: true, ...replay }
+            if (replay) return { status: 'applied', replayed: true, deletedAssets: [], ...replay }
 
-            async function recordAppliedMutation(version: AppliedRecipeVersion): Promise<RecipeMutationResult> {
+            async function applied(id: string, revision: number, syncSeq: number, deletedAssets: DeletedAsset[]) {
               await tx.insert(syncMutations).values({
-                userId,
+                ...entity,
                 clientMutationId,
-                entityType: 'recipe',
-                entityId: version.entityId,
+                entityId: id,
                 operation,
-                resultingRevision: version.revision,
-                resultingSyncSeq: version.syncSeq,
+                resultingRevision: revision,
+                resultingSyncSeq: syncSeq,
               })
-              return { status: 'applied', replayed: false, ...version }
+              return { status: 'applied' as const, replayed: false, entityId: id, revision, syncSeq, deletedAssets }
             }
 
             const [existing] = await tx
               .select({ ...recipeSyncColumns, userId: recipes.userId })
               .from(recipes)
-              .where(eq(recipes.id, input.entityId))
+              .where(eq(recipes.id, entityId))
             if (existing) {
-              const { userId: ownerId, ...serverRecord } = existing
+              const { userId: ownerId, ...row } = existing
               if (ownerId !== userId) return { status: 'rejected', reason: 'entity_ownership_conflict' }
               if (operation === 'delete' && existing.deletedAt !== null) {
-                return recordAppliedMutation({
-                  entityId: existing.id,
-                  revision: existing.revision,
-                  syncSeq: existing.syncSeq,
-                })
+                return applied(existing.id, existing.revision, existing.syncSeq, [])
               }
               if (existing.deletedAt !== null || existing.revision !== baseRevision) {
+                const [serverRecord] = await loadRecipeRecords(tx, userId, [row])
                 return { status: 'conflict', serverRecord }
               }
             } else if (operation === 'delete' || baseRevision !== 0) {
               return { status: 'rejected', reason: 'not_found' }
             }
 
+            let unboundAssetIds: string[] = []
+            if (operation === 'upsert') {
+              const replaced = await replaceImageReferences(tx, entity, input.images)
+              if (!replaced.ok) return { status: 'rejected', reason: 'invalid_media_reference' }
+              unboundAssetIds = replaced.unboundAssetIds
+            }
+
             const syncSeq = await allocateNextSyncSeq(tx, userId)
             const revision = (existing?.revision ?? 0) + 1
             const version = { revision, syncSeq }
-            const ownedRecipe = and(eq(recipes.id, input.entityId), eq(recipes.userId, userId))
-            let entityId = existing?.id ?? input.entityId
+            const ownedRecipe = and(eq(recipes.id, entityId), eq(recipes.userId, userId))
+            let id = existing?.id ?? entityId
 
             if (operation === 'upsert') {
               const values = {
@@ -253,6 +325,8 @@ export function createSyncRepository(db: Database, media = createMediaRepository
                 title: input.contentJson.name,
                 contentJson: input.contentJson,
                 plateSeedId: input.plateSeedId === undefined ? (existing?.plateSeedId ?? null) : input.plateSeedId,
+                platingJson: input.plating,
+                pendingStickerBoundsJson: input.pendingStickerBounds,
               }
               if (existing) {
                 await tx
@@ -262,21 +336,23 @@ export function createSyncRepository(db: Database, media = createMediaRepository
               } else {
                 const [inserted] = await tx
                   .insert(recipes)
-                  .values({ id: entityId, userId, ...values })
+                  .values({ id, userId, ...values })
                   .onConflictDoNothing({ target: recipes.id })
                   .returning({ id: recipes.id })
                 // 其他账号可并发抢占同一 UUID。回滚本次分配的序号。
                 if (!inserted) throw new ConcurrentRecipeIdConflict()
-                entityId = inserted.id
+                id = inserted.id
               }
             } else {
               await tx
                 .update(recipes)
                 .set({ ...version, deletedAt: sql`now()`, updatedAt: sql`now()` })
                 .where(ownedRecipe)
+              unboundAssetIds = await media.removeAllEntityReferences(tx, entity)
             }
 
-            return recordAppliedMutation({ entityId, ...version })
+            const deletedAssets = await markReleasedAssets(tx, userId, unboundAssetIds)
+            return applied(id, revision, syncSeq, deletedAssets)
           },
           { isolationLevel: 'read committed' },
         )
@@ -325,10 +401,7 @@ export function createSyncRepository(db: Database, media = createMediaRepository
 
             let unboundAssetIds: string[] = []
             if (operation === 'upsert') {
-              const replaced = await media.replaceEntityReferences(tx, {
-                ...entity,
-                references: input.payload.images.map(({ role, assetId }) => ({ role, mediaAssetId: assetId })),
-              })
+              const replaced = await replaceImageReferences(tx, entity, input.payload.images)
               if (!replaced.ok) return { status: 'rejected', reason: 'invalid_media_reference' }
               unboundAssetIds = replaced.unboundAssetIds
             }
@@ -387,9 +460,7 @@ export function createSyncRepository(db: Database, media = createMediaRepository
                 .where(owned)
               unboundAssetIds = await media.removeAllEntityReferences(tx, entity)
             }
-            const deletedAssets = unboundAssetIds.length
-              ? (await media.markUnreferencedAssetsDeleted(tx, userId, unboundAssetIds)).deletedAssets
-              : []
+            const deletedAssets = await markReleasedAssets(tx, userId, unboundAssetIds)
             return applied(id, revision, syncSeq, deletedAssets)
           },
           { isolationLevel: 'read committed' },
@@ -425,7 +496,7 @@ export function createSyncRepository(db: Database, media = createMediaRepository
                 .from(meals)
                 .where(and(eq(meals.userId, userId), inArray(meals.id, mealIds)))
             : []
-          const recipeById = new Map(recipeRows.map((row) => [row.id, row]))
+          const recipeById = new Map((await loadRecipeRecords(tx, userId, recipeRows)).map((row) => [row.id, row]))
           const mealById = new Map((await loadMealRecords(tx, userId, mealRows)).map((row) => [row.id, row]))
           const changes = page.map(({ entity_type: entityType, id }) =>
             entityType === 'recipe' ? { entityType, ...recipeById.get(id)! } : { entityType, ...mealById.get(id)! },
@@ -437,14 +508,19 @@ export function createSyncRepository(db: Database, media = createMediaRepository
     },
 
     async pullRecipeChanges({ userId, cursor, limit }: { userId: string; cursor: number; limit: number }) {
-      const rows = await db
-        .select(recipeSyncColumns)
-        .from(recipes)
-        .where(and(eq(recipes.userId, userId), gt(recipes.syncSeq, cursor)))
-        .orderBy(asc(recipes.syncSeq))
-        .limit(limit + 1)
-      const changes = rows.slice(0, limit)
-      return { changes, hasMore: rows.length > limit, nextCursor: changes.at(-1)?.syncSeq ?? cursor }
+      return db.transaction(
+        async (tx) => {
+          const rows = await tx
+            .select(recipeSyncColumns)
+            .from(recipes)
+            .where(and(eq(recipes.userId, userId), gt(recipes.syncSeq, cursor)))
+            .orderBy(asc(recipes.syncSeq))
+            .limit(limit + 1)
+          const changes = await loadRecipeRecords(tx, userId, rows.slice(0, limit))
+          return { changes, hasMore: rows.length > limit, nextCursor: changes.at(-1)?.syncSeq ?? cursor }
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+      )
     },
   }
 }

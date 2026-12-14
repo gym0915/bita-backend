@@ -1,11 +1,13 @@
 /**
- * [INPUT]: 使用 Zod、食谱 v1 和食记同步契约。
+ * [INPUT]: 使用 Zod、食谱 v1、食记同步、媒体和共享摆盘契约。
  * [OUTPUT]: 定义同步枚举、批次与分页上限、请求校验和响应契约。
- * [POS]: 食记推送和响应使用独立正文。食记拉取与冲突共用营养、编辑和墓碑契约。
+ * [POS]: 食谱媒体和摆盘使用顶层字段。食记营养与编辑随正文返回。两类实体的拉取与冲突共用墓碑契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
 import { mealSyncPayloadSchema, mealSyncServerDataSchema } from './meal.js'
+import { type MediaPurpose, mediaImageMetadataSchema } from './media.js'
+import { normalizedRectSchema, platingStateSchema, validatePlatingImageBindings } from './plating.js'
 import { recipeContentSchema } from './recipe.js'
 
 export const SYNC_ENTITY_TYPES = ['recipe', 'meal'] as const
@@ -14,6 +16,15 @@ export const SYNC_PUSH_MAX_BATCH_SIZE = 50
 export const SYNC_PULL_DEFAULT_LIMIT = 100
 export const SYNC_PULL_MAX_LIMIT = 200
 export const SYNC_REJECTION_REASONS = ['not_found', 'entity_ownership_conflict', 'invalid_media_reference'] as const
+export const RECIPE_IMAGE_ROLES = [
+  'display',
+  'original',
+  'foreground',
+  'plating_foreground',
+  'edible',
+  'crop',
+  'vision_sticker',
+] as const satisfies readonly MediaPurpose[]
 
 export type SyncEntityType = (typeof SYNC_ENTITY_TYPES)[number]
 export type SyncOperation = (typeof SYNC_OPERATIONS)[number]
@@ -28,11 +39,31 @@ const mutationBase = z.object({
   ...mutationIdentity,
   baseRevision: z.number(invalidRevision).int(invalidRevision).nonnegative(invalidRevision),
 })
-const upsertMutationSchema = mutationBase.extend({
-  operation: z.literal('upsert'),
-  payload: recipeContentSchema,
-  plateSeedId: z.uuid('plateSeedId 必须是有效的 UUID').nullable().optional(),
+export const recipeImageBindingSchema = z.strictObject({
+  role: z.enum(RECIPE_IMAGE_ROLES),
+  assetId: z.uuid('assetId 必须是有效的 UUID'),
 })
+export const recipeSyncedImageSchema = recipeImageBindingSchema.extend(mediaImageMetadataSchema.shape)
+export type RecipeImageBinding = z.infer<typeof recipeImageBindingSchema>
+export type RecipeSyncedImage = z.infer<typeof recipeSyncedImageSchema>
+
+const recipeMediaState = {
+  plating: platingStateSchema.nullable(),
+  pendingStickerBounds: normalizedRectSchema.nullable(),
+}
+
+const recipeUpsertMutationSchema = mutationBase
+  .extend({
+    entityType: z.literal('recipe'),
+    operation: z.literal('upsert'),
+    payload: recipeContentSchema,
+    plateSeedId: z.uuid('plateSeedId 必须是有效的 UUID').nullable().optional(),
+    images: z.array(recipeImageBindingSchema).max(RECIPE_IMAGE_ROLES.length),
+    ...recipeMediaState,
+  })
+  .strict()
+  .superRefine(({ images, plating }, ctx) => validatePlatingImageBindings(images, plating, ctx))
+
 const deleteMutationSchema = mutationBase.extend({
   operation: z.literal('delete'),
   payload: z.null('delete 的 payload 必须省略或为 null').optional(),
@@ -40,10 +71,7 @@ const deleteMutationSchema = mutationBase.extend({
 
 const recipeMutation = z.discriminatedUnion(
   'operation',
-  [
-    upsertMutationSchema.extend({ entityType: z.literal('recipe') }),
-    deleteMutationSchema.extend({ entityType: z.literal('recipe') }),
-  ],
+  [recipeUpsertMutationSchema, deleteMutationSchema.extend({ entityType: z.literal('recipe') })],
   'operation 仅支持 upsert、delete',
 )
 const mealMutation = z.discriminatedUnion(
@@ -97,10 +125,18 @@ export const syncRecipeServerRecordSchema = z
     updatedAt: dateTime,
     deletedAt: dateTime.nullable(),
     plateSeedId: z.uuid().nullable(),
+    images: z.array(recipeSyncedImageSchema),
+    ...recipeMediaState,
     data: recipeContentSchema.nullable(),
   })
-  .refine(({ deletedAt, plateSeedId, data }) =>
-    deletedAt === null ? data !== null : plateSeedId === null && data === null,
+  .refine(({ deletedAt, plateSeedId, images, plating, pendingStickerBounds, data }) =>
+    deletedAt === null
+      ? data !== null
+      : plateSeedId === null &&
+        images.length === 0 &&
+        plating === null &&
+        pendingStickerBounds === null &&
+        data === null,
   )
 
 export const syncMealServerRecordSchema = z

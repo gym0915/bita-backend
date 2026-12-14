@@ -1,12 +1,24 @@
 /**
- * [INPUT]: 使用 Zod、媒体元数据和食记营养契约。
+ * [INPUT]: 使用 Zod、媒体元数据、共享摆盘和食记营养契约。
  * [OUTPUT]: 校验归属日期、时区、食谱冻结输入、摆盘和图片绑定。
  * [POS]: 食记推送接收客户端可编辑字段。食记响应附带服务端营养与编辑记录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
 import { MEAL_RECOGNITION_STATUSES, mealSyncedEditSchema, mealSyncedNutritionAnalysisSchema } from './meal-nutrition.js'
-import { mediaMimeTypeSchema, mediaSha256Schema } from './media.js'
+import { mediaImageMetadataSchema } from './media.js'
+import { normalizedRectSchema, platingStateSchema, validatePlatingImageBindings } from './plating.js'
+
+export {
+  type ForegroundCoordinates,
+  type NormalizedRect,
+  normalizedRectSchema,
+  type PlatePlacement,
+  type PlatingRecognition,
+  type PlatingState as MealPlatingState,
+  type Point2D,
+  platingStateSchema as mealPlatingStateSchema,
+} from './plating.js'
 
 export const MEAL_SOURCE_KINDS = ['image', 'recipe'] as const
 export const MEAL_RECOGNITION_INPUT_ROLES = ['original', 'foreground'] as const
@@ -126,73 +138,20 @@ export const mealInitialInputSchema = z
 
 export type MealInitialInput = z.infer<typeof mealInitialInputSchema>
 
-const point2DSchema = z.object({ x: z.number(), y: z.number() })
-const normalizedCoordinate = z.number().min(0).max(1)
-const normalizedPointSchema = z.object({ x: normalizedCoordinate, y: normalizedCoordinate })
-const platePlacementSchema = z.object({
-  foodScale: z.number().min(0.5).max(2),
-  offsetX: z.number(),
-  offsetY: z.number(),
-  plateAngle: z.number(),
-})
-const foregroundCoordinatesSchema = z.object({
-  imageWidth: z.number().int().positive(),
-  imageHeight: z.number().int().positive(),
-  subjectPoints: z.array(point2DSchema),
-})
-const platingRecognitionSchema = z.object({
-  name: z.string().nullable(),
-  edible: z.boolean(),
-  language: z.string().nullable(),
-  isPlatable: z.boolean(),
-  subjectPoints: z.array(normalizedPointSchema),
-  negativePoints: z.array(normalizedPointSchema),
-  foregroundCoordinates: foregroundCoordinatesSchema.nullable(),
-})
-
-export const mealPlatingStateSchema = z.object({
-  disabled: z.boolean(),
-  vesselId: z.string().nullable(),
-  placement: platePlacementSchema.nullable(),
-  foregroundRole: z.enum(['foreground', 'plating_foreground']).nullable(),
-  foregroundAssetId: z.uuid().nullable(),
-  recognition: platingRecognitionSchema.nullable(),
-})
-
-export const normalizedRectSchema = z.object({
-  x: normalizedCoordinate,
-  y: normalizedCoordinate,
-  width: normalizedCoordinate,
-  height: normalizedCoordinate,
-})
-
 export type MealSourceKind = (typeof MEAL_SOURCE_KINDS)[number]
 export type MealRecognitionInputRole = (typeof MEAL_RECOGNITION_INPUT_ROLES)[number]
-export type Point2D = z.infer<typeof point2DSchema>
-export type PlatePlacement = z.infer<typeof platePlacementSchema>
-export type ForegroundCoordinates = z.infer<typeof foregroundCoordinatesSchema>
-export type PlatingRecognition = z.infer<typeof platingRecognitionSchema>
-export type MealPlatingState = z.infer<typeof mealPlatingStateSchema>
-export type NormalizedRect = z.infer<typeof normalizedRectSchema>
-
 export type MealImageRole = (typeof MEAL_IMAGE_ROLES)[number]
 export const mealImageBindingSchema = z.strictObject({
   role: z.enum(MEAL_IMAGE_ROLES),
   assetId: z.uuid('assetId 必须是有效的 UUID'),
 })
-export const mealSyncedImageSchema = mealImageBindingSchema.extend({
-  sha256: mediaSha256Schema,
-  mimeType: mediaMimeTypeSchema,
-  byteSize: z.int().positive(),
-  width: z.int().positive(),
-  height: z.int().positive(),
-})
+export const mealSyncedImageSchema = mealImageBindingSchema.extend(mediaImageMetadataSchema.shape)
 
 const mealSyncFields = {
   mealDate: dateTime,
   sourceKind: z.enum(MEAL_SOURCE_KINDS),
   recognitionInputRole: z.enum(MEAL_RECOGNITION_INPUT_ROLES).nullable(),
-  plating: mealPlatingStateSchema.nullable(),
+  plating: platingStateSchema.nullable(),
   pendingStickerBounds: normalizedRectSchema.nullable(),
 }
 
@@ -226,19 +185,7 @@ export const mealSyncPayloadSchema = z
     if (initialInput && sourceKind !== 'recipe') {
       ctx.addIssue({ code: 'custom', path: ['initialInput'], message: '仅食谱来源的食记可以提交冻结输入' })
     }
-    const byRole = new Map(images.map(({ role, assetId }) => [role, assetId.toLowerCase()]))
-    if (byRole.size !== images.length) {
-      ctx.addIssue({ code: 'custom', path: ['images'], message: '图片角色重复' })
-    }
-    if (!plating) return
-    const id = plating.foregroundAssetId?.toLowerCase()
-    const role = plating.foregroundRole
-    if (id && ![...byRole.values()].includes(id)) {
-      ctx.addIssue({ code: 'custom', path: ['plating', 'foregroundAssetId'], message: '前景资产必须绑定到食记图片' })
-    }
-    if (role && (!byRole.has(role) || (id && byRole.get(role) !== id))) {
-      ctx.addIssue({ code: 'custom', path: ['plating', 'foregroundRole'], message: '前景角色与图片绑定不一致' })
-    }
+    validatePlatingImageBindings(images, plating, ctx, '食记图片')
   })
 
 export type MealSyncPayload = z.infer<typeof mealSyncPayloadSchema>
