@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Zod 验证坐标、摆盘状态和图片绑定。
  * [OUTPUT]: 提供共享摆盘契约、归一化矩形和前景绑定校验。
- * [POS]: 食谱与食记共用摆盘结构。图片角色范围由各实体定义。
+ * [POS]: 食谱与食记共用摆盘结构。仅绑定 edible 时允许前景 ID 和角色均为空。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'

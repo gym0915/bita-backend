@@ -1,10 +1,11 @@
 /**
  * [INPUT]: 使用账号锁、同步与营养表、媒体仓储和摆盘契约。
- * [OUTPUT]: 提交食谱与食记变更，批量读取活跃图片、营养快照和已完成编辑。
- * [POS]: 实体与媒体引用在账号锁内一并提交。拉取在只读快照内组装食谱与食记。
+ * [OUTPUT]: 提交食谱与食记变更，读取增量、首屏快照和历史回填。
+ * [POS]: 写入由账号锁排序。增量、引导和回填在只读快照内共用实体组装。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNull, lt, lte, type SQL, sql } from 'drizzle-orm'
+import type { z } from 'zod'
 import type { createDatabase } from '../db/client.js'
 import {
   mealEdits,
@@ -31,6 +32,8 @@ import {
   type RecipeImageBinding,
   type RecipeSyncedImage,
   type SYNC_REJECTION_REASONS,
+  type syncMealBackfillQuerySchema,
+  type syncRecipeBackfillQuerySchema,
 } from '../schemas/sync.js'
 import { createMediaRepository } from './media-repository.js'
 import { lockUserForSync } from './sync-account-lock.js'
@@ -159,7 +162,7 @@ async function loadEntityImages(tx: Transaction, userId: string, entityType: Med
         eq(mediaReferences.userId, userId),
         eq(mediaAssets.userId, userId),
         eq(mediaReferences.entityType, entityType),
-        inArray(mediaReferences.entityId, entityIds),
+        sql`${mediaReferences.entityId} = ANY(${sql.param(entityIds)}::uuid[])`,
         eq(mediaAssets.status, 'ready'),
         isNull(mediaAssets.deletedAt),
       ),
@@ -204,7 +207,7 @@ export async function loadMealNutritionAnalyses(tx: Transaction, userId: string,
         .where(
           and(
             eq(mealNutritionAnalyses.userId, userId),
-            inArray(mealNutritionAnalyses.mealId, mealIds),
+            sql`${mealNutritionAnalyses.mealId} = ANY(${sql.param(mealIds)}::uuid[])`,
             isNull(mealNutritionAnalyses.deletedAt),
           ),
         )
@@ -221,7 +224,7 @@ async function loadMealEdits(tx: Transaction, userId: string, mealIds: string[])
         .where(
           and(
             eq(mealEdits.userId, userId),
-            inArray(mealEdits.mealId, mealIds),
+            sql`${mealEdits.mealId} = ANY(${sql.param(mealIds)}::uuid[])`,
             isNull(mealEdits.deletedAt),
             inArray(mealEdits.status, ['succeeded', 'unchanged']),
           ),
@@ -246,6 +249,59 @@ async function loadMealRecords(tx: Transaction, userId: string, rows: (typeof me
       edits: edits.get(row.id) ?? [],
     }),
   )
+}
+
+const recoverySnapshot = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const
+
+function activeMeals(userId: string, snapshotSyncSeq: number) {
+  return and(eq(meals.userId, userId), isNull(meals.deletedAt), lte(meals.syncSeq, snapshotSyncSeq))
+}
+
+// PostgreSQL 时间戳保留微秒。游标直接读取该精度，避免 JS Date 截断导致漏项。
+function cursorTimestamp(column: typeof meals.mealDate | typeof recipes.updatedAt) {
+  return sql<string>`to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
+}
+
+function selectBackfillMeals(tx: Transaction, userId: string, snapshotSyncSeq: number, bounds: SQL | undefined) {
+  return tx
+    .select({ ...getTableColumns(meals), cursorMealDate: cursorTimestamp(meals.mealDate) })
+    .from(meals)
+    .where(and(activeMeals(userId, snapshotSyncSeq), bounds))
+    .orderBy(desc(meals.mealLocalDate), desc(meals.mealDate), desc(meals.id))
+}
+
+function mealBackfillCursor(row: { mealLocalDate: string; cursorMealDate: string; id: string }) {
+  return { beforeLocalDate: row.mealLocalDate, beforeMealDate: row.cursorMealDate, beforeId: row.id }
+}
+
+async function selectRecipeBackfill(
+  tx: Transaction,
+  userId: string,
+  { snapshotSyncSeq, beforeUpdatedAt, beforeId, limit }: z.infer<typeof syncRecipeBackfillQuerySchema>,
+) {
+  const rows = await tx
+    .select({ ...recipeSyncColumns, cursorUpdatedAt: cursorTimestamp(recipes.updatedAt) })
+    .from(recipes)
+    .where(
+      and(
+        eq(recipes.userId, userId),
+        isNull(recipes.deletedAt),
+        lte(recipes.syncSeq, snapshotSyncSeq),
+        beforeUpdatedAt && beforeId
+          ? sql`(${recipes.updatedAt}, ${recipes.id}) < (${beforeUpdatedAt}::timestamptz, ${beforeId}::uuid)`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(recipes.updatedAt), desc(recipes.id))
+    .limit(limit + 1)
+  const page = rows.slice(0, limit)
+  const last = page.at(-1)
+  const hasMore = rows.length > limit
+  return {
+    recipes: await loadRecipeRecords(tx, userId, page),
+    hasMore,
+    nextCursor: hasMore && last ? { beforeUpdatedAt: last.cursorUpdatedAt, beforeId: last.id } : null,
+  }
 }
 
 export function createSyncRepository(db: Database, media = createMediaRepository(db)) {
@@ -521,6 +577,82 @@ export function createSyncRepository(db: Database, media = createMediaRepository
         },
         { isolationLevel: 'repeatable read', accessMode: 'read only' },
       )
+    },
+
+    bootstrap(userId: string, { fromDate, recipeLimit }: { fromDate: string; recipeLimit: number }) {
+      return db.transaction(async (tx) => {
+        const [user] = await tx.select({ snapshotSyncSeq: users.lastSyncSeq }).from(users).where(eq(users.id, userId))
+        if (!user) throw new Error('同步账号不存在')
+        const { snapshotSyncSeq } = user
+        const dates = await tx
+          .selectDistinct({ localDate: meals.mealLocalDate })
+          .from(meals)
+          .where(activeMeals(userId, snapshotSyncSeq))
+          .orderBy(desc(meals.mealLocalDate))
+        const mealDates = dates.map(({ localDate }) => localDate)
+        const mealRows = await selectBackfillMeals(tx, userId, snapshotSyncSeq, gte(meals.mealLocalDate, fromDate))
+        const oldestDate = mealDates.at(-1)
+        const hasMoreMeals = oldestDate !== undefined && oldestDate < fromDate
+        const lastMeal = mealRows.at(-1)
+        const { recipes, ...recipesBackfill } = await selectRecipeBackfill(tx, userId, {
+          snapshotSyncSeq,
+          limit: recipeLimit,
+        })
+        return {
+          snapshotSyncSeq,
+          mealDates,
+          meals: await loadMealRecords(tx, userId, mealRows),
+          mealsBackfill: {
+            hasMore: hasMoreMeals,
+            nextCursor: hasMoreMeals ? (lastMeal ? mealBackfillCursor(lastMeal) : { beforeLocalDate: fromDate }) : null,
+          },
+          recipes,
+          recipesBackfill,
+        }
+      }, recoverySnapshot)
+    },
+
+    backfillMeals(
+      userId: string,
+      {
+        snapshotSyncSeq,
+        beforeLocalDate,
+        beforeMealDate,
+        beforeId,
+        fromDate,
+        toDate,
+        limit,
+      }: z.infer<typeof syncMealBackfillQuerySchema>,
+    ) {
+      return db.transaction(async (tx) => {
+        if (fromDate && toDate) {
+          const rows = await selectBackfillMeals(
+            tx,
+            userId,
+            snapshotSyncSeq,
+            and(gte(meals.mealLocalDate, fromDate), lte(meals.mealLocalDate, toDate)),
+          )
+          return { meals: await loadMealRecords(tx, userId, rows), hasMore: false, nextCursor: null }
+        }
+        if (!beforeLocalDate) throw new Error('顺序回填缺少日期游标')
+        const bounds =
+          beforeMealDate && beforeId
+            ? sql`(${meals.mealLocalDate}, ${meals.mealDate}, ${meals.id}) < (${beforeLocalDate}, ${beforeMealDate}::timestamptz, ${beforeId}::uuid)`
+            : lt(meals.mealLocalDate, beforeLocalDate)
+        const rows = await selectBackfillMeals(tx, userId, snapshotSyncSeq, bounds).limit(limit + 1)
+        const page = rows.slice(0, limit)
+        const last = page.at(-1)
+        const hasMore = rows.length > limit
+        return {
+          meals: await loadMealRecords(tx, userId, page),
+          hasMore,
+          nextCursor: hasMore && last ? mealBackfillCursor(last) : null,
+        }
+      }, recoverySnapshot)
+    },
+
+    backfillRecipes(userId: string, options: z.infer<typeof syncRecipeBackfillQuerySchema>) {
+      return db.transaction((tx) => selectRecipeBackfill(tx, userId, options), recoverySnapshot)
     },
   }
 }

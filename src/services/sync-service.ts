@@ -1,17 +1,23 @@
 /**
  * [INPUT]: 使用多实体同步仓储、响应契约及可选媒体清理回调。
- * [OUTPUT]: 应用推送变更，提交后清理对象，序列化实体与图片。
- * [POS]: 拉取与冲突共用食谱、食记序列化和墓碑脱敏。
+ * [OUTPUT]: 提交推送变更并清理对象。返回增量、首屏快照和历史回填。
+ * [POS]: 增量、冲突、引导和回填共用食谱与食记序列化。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { z } from 'zod'
 import type { createSyncRepository } from '../repositories/sync-repository.js'
 import type {
+  syncBootstrapQuerySchema,
+  syncBootstrapResponseSchema,
+  syncMealBackfillQuerySchema,
+  syncMealBackfillResponseSchema,
   syncMealServerRecordSchema,
   syncPullQuerySchema,
   syncPullResponseSchema,
   syncPushRequestSchema,
   syncPushResponseSchema,
+  syncRecipeBackfillQuerySchema,
+  syncRecipeBackfillResponseSchema,
   syncRecipeServerRecordSchema,
 } from '../schemas/sync.js'
 
@@ -220,6 +226,37 @@ export function createSyncService(repository: SyncRepository, cleanUpObject?: Cl
         nextCursor,
         hasMore,
       }
+    },
+
+    async bootstrap(
+      userId: string,
+      { localDate, mealDays, recipeLimit }: z.infer<typeof syncBootstrapQuerySchema>,
+    ): Promise<z.infer<typeof syncBootstrapResponseSchema>> {
+      const date = new Date(`${localDate}T00:00:00.000Z`)
+      date.setUTCDate(date.getUTCDate() - (mealDays - 1))
+      const fromDate = date.getUTCFullYear() < 1 ? '0001-01-01' : date.toISOString().slice(0, 10)
+      const { meals, recipes, ...snapshot } = await repository.bootstrap(userId, { fromDate, recipeLimit })
+      return {
+        ...snapshot,
+        meals: meals.map((row) => ({ entityId: row.id, ...serializeMeal(row) })),
+        recipes: recipes.map((row) => ({ entityId: row.id, ...serializeRecipe(row) })),
+      }
+    },
+
+    async backfillMeals(
+      userId: string,
+      options: z.infer<typeof syncMealBackfillQuerySchema>,
+    ): Promise<z.infer<typeof syncMealBackfillResponseSchema>> {
+      const { meals, ...page } = await repository.backfillMeals(userId, options)
+      return { meals: meals.map((row) => ({ entityId: row.id, ...serializeMeal(row) })), ...page }
+    },
+
+    async backfillRecipes(
+      userId: string,
+      options: z.infer<typeof syncRecipeBackfillQuerySchema>,
+    ): Promise<z.infer<typeof syncRecipeBackfillResponseSchema>> {
+      const { recipes, ...page } = await repository.backfillRecipes(userId, options)
+      return { recipes: recipes.map((row) => ({ entityId: row.id, ...serializeRecipe(row) })), ...page }
     },
   }
 }

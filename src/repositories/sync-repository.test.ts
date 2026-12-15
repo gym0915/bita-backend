@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test、Drizzle 查询日志和真实的同步及 Worker 仓储。
- * [OUTPUT]: 验证发号、冲突、食谱引用事务、分页和食记营养的批量加载。
+ * [OUTPUT]: 验证发号、冲突、食谱引用事务、分页和食记关联数据的批量加载。
  * [POS]: 每个用例创建独立账号，并在结束时删除该账号的测试数据。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -567,12 +567,12 @@ test('拉取按食记批量查询活跃快照和可同步对话，冲突返回�
   )
 
   assert.ok(database)
-  const queries: string[] = []
+  const queries: { query: string; params: unknown[] }[] = []
   const observedRepository = createSyncRepository(
     drizzle(database.pool, {
       logger: {
-        logQuery(query) {
-          queries.push(query)
+        logQuery(query, params) {
+          queries.push({ query, params })
         },
       },
     }),
@@ -580,11 +580,13 @@ test('拉取按食记批量查询活跃快照和可同步对话，冲突返回�
   const {
     changes: [firstRow, secondRow, tombstone],
   } = await observedRepository.pullChanges({ userId, cursor: 0, limit: 10 })
-  assert.ok(queries.some((query) => /isolation level repeatable read read only/.test(query)))
+  assert.ok(queries.some(({ query }) => /isolation level repeatable read read only/.test(query)))
   for (const table of ['meal_nutrition_analyses', 'meal_edits', 'media_references']) {
-    const reads = queries.filter((query) => query.includes('from "' + table + '"'))
+    const reads = queries.filter(({ query }) => query.includes(`from "${table}"`))
     assert.equal(reads.length, 1, table)
-    assert.match(reads[0], / in \(\$\d+, \$\d+\)/)
+    assert.match(reads[0].query, / = ANY\(\$\d+::uuid\[\]\)/)
+    const mealIds = reads[0].params.find(Array.isArray)
+    assert.deepEqual(mealIds?.slice().sort(), [first.entityId, second.entityId].sort())
   }
   assert.equal(firstRow.entityType, 'meal')
   assert.equal(secondRow.entityType, 'meal')

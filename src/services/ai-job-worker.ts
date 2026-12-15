@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 使用任务仓储、对象读图、版本化指令、模型生成器及结果校验器。
+ * [INPUT]: 使用任务仓储、对象读图、文件头校验、版本化指令和模型生成器。
  * [OUTPUT]: 消费视觉、营养和对话修改任务，逐次记账并提交结果。
- * [POS]: 向生成器传递取消信号。模型结果校验后由仓储提交终态。
+ * [POS]: 仅向生成器提交 JPEG、PNG 和 WebP 视觉输入，并传递取消信号。模型结果校验后由仓储提交终态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { matchesImageFileHeader } from '../lib/image-file-header.js'
 import type { ObjectStorage } from '../lib/object-storage.js'
 import {
   type loadAiPrompts,
@@ -110,7 +111,15 @@ const messages = {
   MEDIA_OBJECT_MISSING: '分析图片不可用，请重新选择图片',
   MEDIA_READ_FAILED: '分析图片读取失败，请稍后重试',
   WORKER_DB_ERROR: '分析结果保存失败，请稍后重试',
-} satisfies Record<RecipeGenerationErrorCode | 'MEDIA_OBJECT_MISSING' | 'MEDIA_READ_FAILED' | 'WORKER_DB_ERROR', string>
+  MEDIA_FORMAT_UNSUPPORTED: '分析图片格式无效，请重新上传 JPEG、PNG 或 WebP 图片',
+} satisfies Record<
+  | RecipeGenerationErrorCode
+  | 'MEDIA_OBJECT_MISSING'
+  | 'MEDIA_READ_FAILED'
+  | 'MEDIA_FORMAT_UNSUPPORTED'
+  | 'WORKER_DB_ERROR',
+  string
+>
 
 function queueFailure(code: keyof typeof messages) {
   const error = new Error(code)
@@ -310,6 +319,10 @@ export function createAiJobWorker(
       if (job.jobType === 'plating_recognition' || job.jobType === 'meal_image_analysis') {
         asset = await repository.findReadyImage(userId, job.payload.imageAssetId).catch(storageFailure)
         if (!asset) return finishFailure('MEDIA_OBJECT_MISSING', false)
+        const { mimeType } = asset
+        if (mimeType !== 'image/jpeg' && mimeType !== 'image/png' && mimeType !== 'image/webp') {
+          return finishFailure('MEDIA_FORMAT_UNSUPPORTED', false)
+        }
 
         if (storage) {
           let object: Awaited<ReturnType<ObjectStorage['getObject']>>
@@ -318,14 +331,15 @@ export function createAiJobWorker(
           } catch {
             return finishFailure('MEDIA_READ_FAILED', true)
           }
-          if (!object || !object.bytes.length) return finishFailure('MEDIA_OBJECT_MISSING', false)
+          if (!object?.bytes.length) return finishFailure('MEDIA_OBJECT_MISSING', false)
+          if (!matchesImageFileHeader(object.bytes, mimeType)) return finishFailure('MEDIA_FORMAT_UNSUPPORTED', false)
           image = [
             {
               role: 'user',
               content: [
                 {
                   type: 'input_image',
-                  image_url: `data:${asset.mimeType};base64,${Buffer.from(object.bytes).toString('base64')}`,
+                  image_url: `data:${mimeType};base64,${Buffer.from(object.bytes).toString('base64')}`,
                 },
               ],
             },

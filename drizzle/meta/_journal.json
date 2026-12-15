@@ -78,6 +78,13 @@
       "when": 1797154054363,
       "tag": "0010_recipe_photo_plating_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797233498953,
+      "tag": "0011_sync_bootstrap_backfill",
+      "breakpoints": true
     }
   ]
 }

@@ -1,11 +1,12 @@
 /**
- * [INPUT]: 使用媒体仓储、对象存储和媒体签名配置。
+ * [INPUT]: 使用媒体仓储、对象存储、文件头校验和媒体签名配置。
  * [OUTPUT]: 提供上传核验、下载签名、安全删除及共用的对象清理回调。
  * [POS]: 驱动媒体资产状态。数据库提交后清理对象。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { getStorageConfig } from '../config.js'
 import { AppError } from '../lib/errors.js'
+import { matchesImageFileHeader } from '../lib/image-file-header.js'
 import type { ObjectStorage } from '../lib/object-storage.js'
 import type { createMediaRepository } from '../repositories/media-repository.js'
 import { type MediaAssetDto, type MediaUploadRequest, mediaMimeTypeSchema } from '../schemas/media.js'
@@ -33,7 +34,10 @@ function toDto(asset: MediaAsset): MediaAssetDto {
   }
 }
 
-export function createMediaObjectCleanup(repo: Pick<MediaRepository, 'markStorageDeleted'>, storage: ObjectStorage) {
+export function createMediaObjectCleanup(
+  repo: Pick<MediaRepository, 'markStorageDeleted'>,
+  storage: Pick<ObjectStorage, 'deleteObject'>,
+) {
   return async function cleanUpObject(assetId: string, objectKey: string) {
     try {
       await storage.deleteObject(objectKey)
@@ -78,9 +82,17 @@ export function createMediaService(repo: MediaRepository, storage: ObjectStorage
         throw new AppError('MEDIA_VERIFICATION_FAILED')
       }
 
+      const object = await storage.getObject(asset.objectKey)
+      if (!object) throw new AppError('MEDIA_OBJECT_MISSING')
+      if (object.bytes.length !== asset.byteSize || !matchesImageFileHeader(object.bytes, asset.mimeType)) {
+        throw new AppError('MEDIA_VERIFICATION_FAILED')
+      }
+
       const result = await repo.markAssetReady(userId, asset.id, new Date())
       if (!result) throw new AppError('MEDIA_DELETED')
       if (result.deduplicated) await cleanUpObject(asset.id, result.redundantObjectKey)
+      const { purpose, mimeType, byteSize } = asset
+      console.log(JSON.stringify({ event: 'media_upload_completed', purpose, mimeType, byteSize }))
       return { asset: toDto(result.asset), deduplicated: result.deduplicated }
     },
 

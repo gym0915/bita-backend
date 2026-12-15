@@ -1,17 +1,18 @@
 /**
  * [INPUT]: 使用 bita_test、媒体仓储与独立测试账号。
- * [OUTPUT]: 验证哈希复用、并发确认、引用保护和清理标记。
+ * [OUTPUT]: 验证哈希复用、并发确认、孤儿过期和实体与任务引用保护。
  * [POS]: 经 PostgreSQL 事务和约束检验媒体生命周期。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { after, before, type TestContext, test } from 'node:test'
-import { DrizzleQueryError, eq } from 'drizzle-orm'
+import { DrizzleQueryError, eq, inArray } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createDatabase } from '../db/client.js'
-import { mediaAssets, mediaReferences, users } from '../db/schema.js'
+import { aiJobs, mediaAssets, mediaReferences, users } from '../db/schema.js'
 import { createMediaRepository } from './media-repository.js'
+import { lockUserForSync } from './sync-account-lock.js'
 
 let database: ReturnType<typeof createDatabase> | undefined
 let db: NonNullable<typeof database>['db']
@@ -38,6 +39,7 @@ async function createUser(t: TestContext) {
   const [{ id }] = await db.insert(users).values({ displayName: '媒体测试账号' }).returning({ id: users.id })
   t.after(() =>
     db.transaction(async (tx) => {
+      await tx.delete(aiJobs).where(eq(aiJobs.userId, id))
       await tx.delete(mediaReferences).where(eq(mediaReferences.userId, id))
       await tx.delete(mediaAssets).where(eq(mediaAssets.userId, id))
       await tx.delete(users).where(eq(users.id, id))
@@ -236,4 +238,69 @@ test('清理扫描仅返回在截止时间之前创建的 pending 资产', async
   )
   assert.equal((await repository.listOrphanPendingAssets(beforeUploads, 0)).length, 0)
   assert.equal((await repository.findAssetByIdForUser(userId, fresh.id))?.status, 'pending')
+})
+
+test('就绪资产按核验时间分批回收，保留实体和未终态任务引用', async (t) => {
+  const userId = await createUser(t)
+  const cutoff = new Date('2000-01-01T00:00:00Z')
+  const old = new Date('1999-12-31T00:00:00Z')
+  const freshTime = new Date('2000-01-01T12:00:00Z')
+  const [orphan, fallback, fresh, boundary, referenced, queued, processing, finished] = await Promise.all(
+    Array.from({ length: 8 }, () => ready(userId)),
+  )
+  const oldAssets = [orphan, fallback, referenced, queued, processing, finished]
+  await db
+    .update(mediaAssets)
+    .set({ verifiedAt: old })
+    .where(
+      inArray(
+        mediaAssets.id,
+        oldAssets.map(({ id }) => id),
+      ),
+    )
+  await db.update(mediaAssets).set({ verifiedAt: null, createdAt: old }).where(eq(mediaAssets.id, fallback.id))
+  await db.update(mediaAssets).set({ verifiedAt: freshTime, createdAt: old }).where(eq(mediaAssets.id, fresh.id))
+  await db.update(mediaAssets).set({ verifiedAt: cutoff, createdAt: old }).where(eq(mediaAssets.id, boundary.id))
+  await db.insert(mediaReferences).values({
+    userId,
+    entityType: 'meal',
+    entityId: randomUUID(),
+    role: 'display',
+    mediaAssetId: referenced.id,
+  })
+  await db.insert(aiJobs).values(
+    (
+      [
+        ['queued', queued],
+        ['processing', processing],
+        ['succeeded', finished],
+      ] as const
+    ).map(([status, asset]) => ({
+      userId,
+      jobType: 'meal_image_analysis' as const,
+      status,
+      clientRequestId: randomUUID(),
+      inputPayload: { imageAssetId: asset.id },
+    })),
+  )
+
+  await db.transaction(async (tx) => {
+    await lockUserForSync(tx, userId)
+    assert.equal(await repository.expireOrphanReadyAssets(cutoff, 1), 0)
+  })
+  assert.equal(await repository.expireOrphanReadyAssets(cutoff, 1), 1)
+  assert.equal(await repository.expireOrphanReadyAssets(cutoff, 10), 2)
+  assert.equal(await repository.expireOrphanReadyAssets(cutoff, 10), 0)
+  for (const { id } of [orphan, fallback, finished]) {
+    const asset = await repository.findAssetByIdForUser(userId, id)
+    assert.equal(asset?.status, 'deleted')
+    assert.ok(asset.deletedAt)
+    assert.deepEqual(asset.updatedAt, asset.deletedAt)
+    assert.equal(asset.storageDeletedAt, null)
+  }
+  for (const { id } of [fresh, boundary, referenced, queued, processing]) {
+    const asset = await repository.findAssetByIdForUser(userId, id)
+    assert.equal(asset?.status, 'ready')
+    assert.equal(asset.deletedAt, null)
+  }
 })

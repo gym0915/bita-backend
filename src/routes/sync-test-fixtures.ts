@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono、bita_test、会话令牌和 S3 适配器。
- * [OUTPUT]: 创建同步测试账号，提交同步请求和媒体上传。
+ * [OUTPUT]: 创建同步测试账号，提交同步请求和带 PNG 文件头的媒体上传。
  * [POS]: 为同步 HTTP 测试注册数据库与对象清理。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -196,9 +196,10 @@ function useSyncStorage(t: TestContext) {
 
 async function uploadImage(t: TestContext, account: Account, storage: ObjectStorage, contents: string = randomUUID()) {
   const headers = { Authorization: 'Bearer ' + account.token, 'Content-Type': 'application/json' }
+  const bytes = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(contents)])
   const metadata = {
-    sha256: createHash('sha256').update(contents).digest('hex'),
-    byteSize: Buffer.byteLength(contents),
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    byteSize: bytes.length,
     width: 45,
     height: 36,
     mimeType: 'image/png',
@@ -215,7 +216,7 @@ async function uploadImage(t: TestContext, account: Account, storage: ObjectStor
     t.after(async () => {
       await storage.deleteObject(row.objectKey)
     })
-    const put = await fetch(upload.url, { method: upload.method, headers: upload.headers, body: contents })
+    const put = await fetch(upload.url, { method: upload.method, headers: upload.headers, body: bytes })
     assert.equal(put.status, 200)
     await put.body?.cancel()
     const complete = await app.request('/api/v1/media/' + asset.id + '/complete', { method: 'POST', headers })
