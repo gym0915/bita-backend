@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型及共享摆盘、食记、营养和任务契约。
  * [OUTPUT]: 定义认证、任务、食谱、食记、营养快照、修改历史、媒体、调用和同步幂等表。
- * [POS]: 迁移和仓储共用。食谱与食记保存独立摆盘状态。食记指向当前营养快照。
+ * [POS]: 迁移和仓储共用。食谱与食记的部分索引支持活跃记录倒序回填。食记指向当前营养快照。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { sql } from 'drizzle-orm'
@@ -220,6 +220,9 @@ export const recipes = pgTable(
     uniqueIndex('recipes_user_sync_seq_idx').on(table.userId, table.syncSeq),
     uniqueIndex('recipes_source_job_id_idx').on(table.sourceJobId).where(sql`${table.sourceJobId} IS NOT NULL`),
     index('recipes_user_updated_idx').on(table.userId, table.updatedAt.desc()),
+    index('recipes_user_active_updated_id_idx')
+      .on(table.userId, table.updatedAt.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .where(sql`${table.deletedAt} IS NULL`),
   ],
 )
 
@@ -332,6 +335,14 @@ export const meals = pgTable(
     uniqueIndex('meals_user_sync_seq_idx').on(table.userId, table.syncSeq),
     index('meals_user_meal_date_idx').on(table.userId, table.mealDate.desc()),
     index('meals_user_local_date_idx').on(table.userId, table.mealLocalDate.desc()),
+    index('meals_user_active_local_date_id_idx')
+      .on(
+        table.userId,
+        table.mealLocalDate.desc().nullsFirst(),
+        table.mealDate.desc().nullsFirst(),
+        table.id.desc().nullsFirst(),
+      )
+      .where(sql`${table.deletedAt} IS NULL`),
   ],
 )
 

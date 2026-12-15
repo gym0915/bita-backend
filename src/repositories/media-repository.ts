@@ -1,13 +1,13 @@
 /**
- * [INPUT]: 使用媒体表、sync-account-lock 的账号锁及对象键生成函数。
- * [OUTPUT]: 提供媒体复用、实体引用、无引用软删除和清理标记。
- * [POS]: 按账号隔离媒体资产。绑定和软删除通过资产行锁协调。
+ * [INPUT]: 使用媒体、AI 任务和账号表、sync-account-lock 的账号锁及对象键生成函数。
+ * [OUTPUT]: 提供媒体复用、实体引用、无引用软删除和分批回收。
+ * [POS]: 媒体绑定和软删除共用资产锁。就绪资产回收用账号锁协调 AI 任务提交。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { randomUUID } from 'node:crypto'
-import { and, asc, count, DrizzleQueryError, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, count, DrizzleQueryError, eq, gt, inArray, isNull, lt, notExists, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
-import { mediaAssets, mediaReferences } from '../db/schema.js'
+import { aiJobs, mediaAssets, mediaReferences, users } from '../db/schema.js'
 import { buildMediaObjectKey } from '../lib/object-storage.js'
 import { lockUserForSync } from './sync-account-lock.js'
 
@@ -29,6 +29,10 @@ type DeleteAssetResult =
 
 const readyAsset = and(eq(mediaAssets.status, 'ready'), isNull(mediaAssets.deletedAt))
 const pendingStorageDelete = and(eq(mediaAssets.status, 'deleted'), isNull(mediaAssets.storageDeletedAt))
+
+function orphanPending(olderThan: Date) {
+  return and(eq(mediaAssets.status, 'pending'), isNull(mediaAssets.deletedAt), lt(mediaAssets.createdAt, olderThan))
+}
 
 function ownedAsset(userId: string, assetId: string) {
   return and(eq(mediaAssets.userId, userId), eq(mediaAssets.id, assetId))
@@ -266,19 +270,89 @@ export function createMediaRepository(db: Database) {
       return db
         .select()
         .from(mediaAssets)
-        .where(
-          and(eq(mediaAssets.status, 'pending'), isNull(mediaAssets.deletedAt), lt(mediaAssets.createdAt, olderThan)),
-        )
+        .where(orphanPending(olderThan))
         .orderBy(asc(mediaAssets.createdAt), asc(mediaAssets.id))
         .limit(limit)
     },
 
-    listPendingStorageDeletes(limit: number) {
-      return db
-        .select()
+    async expireOrphanPendingAssets(olderThan: Date, limit: number) {
+      const candidates = db
+        .select({ id: mediaAssets.id })
         .from(mediaAssets)
-        .where(pendingStorageDelete)
-        .orderBy(asc(mediaAssets.deletedAt), asc(mediaAssets.id))
+        .where(orphanPending(olderThan))
+        .orderBy(asc(mediaAssets.createdAt), asc(mediaAssets.id))
+        .limit(limit)
+        .for('update', { skipLocked: true })
+
+      const expired = await db
+        .update(mediaAssets)
+        .set({ status: 'deleted', deletedAt: sql`now()`, updatedAt: sql`now()` })
+        .where(inArray(mediaAssets.id, candidates))
+        .returning({ id: mediaAssets.id })
+      return expired.length
+    },
+
+    async expireOrphanReadyAssets(cutoff: Date, limit: number) {
+      const readySince = sql`coalesce(${mediaAssets.verifiedAt}, ${mediaAssets.createdAt})`
+      return db.transaction(
+        async (tx) => {
+          const eligible = and(
+            readyAsset,
+            lt(readySince, cutoff.toISOString()),
+            notExists(
+              tx
+                .select({ id: mediaReferences.id })
+                .from(mediaReferences)
+                .where(eq(mediaReferences.mediaAssetId, mediaAssets.id)),
+            ),
+            notExists(
+              tx
+                .select({ id: aiJobs.id })
+                .from(aiJobs)
+                .where(
+                  and(
+                    sql`${aiJobs.status} in ('queued', 'active', 'processing')`,
+                    sql`${aiJobs.inputPayload}->>'imageAssetId' = ${mediaAssets.id}::text`,
+                  ),
+                ),
+            ),
+          )
+          const candidates = await tx
+            .select({ id: mediaAssets.id })
+            .from(mediaAssets)
+            .innerJoin(users, eq(users.id, mediaAssets.userId))
+            .where(eligible)
+            .orderBy(asc(readySince), asc(mediaAssets.id))
+            .limit(limit)
+            .for('update', { skipLocked: true, of: [users, mediaAssets] })
+          if (candidates.length === 0) return 0
+
+          // 取得锁后，用新快照复查刚提交的引用和任务。
+          const expired = await tx
+            .update(mediaAssets)
+            .set({ status: 'deleted', deletedAt: sql`now()`, updatedAt: sql`now()` })
+            .where(
+              and(
+                inArray(
+                  mediaAssets.id,
+                  candidates.map(({ id }) => id),
+                ),
+                eligible,
+              ),
+            )
+            .returning({ id: mediaAssets.id })
+          return expired.length
+        },
+        { isolationLevel: 'read committed' },
+      )
+    },
+
+    async listPendingStorageDeletes(limit: number, afterId?: string) {
+      return db
+        .select({ id: mediaAssets.id, objectKey: mediaAssets.objectKey })
+        .from(mediaAssets)
+        .where(and(pendingStorageDelete, afterId === undefined ? undefined : gt(mediaAssets.id, afterId)))
+        .orderBy(asc(mediaAssets.id))
         .limit(limit)
     },
   }

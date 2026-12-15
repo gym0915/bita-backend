@@ -1,11 +1,11 @@
 /**
  * [INPUT]: 使用 Zod、食谱 v1、食记同步、媒体和共享摆盘契约。
- * [OUTPUT]: 定义同步枚举、批次与分页上限、请求校验和响应契约。
+ * [OUTPUT]: 定义增量同步、首屏引导和历史回填的请求与响应契约。
  * [POS]: 食谱媒体和摆盘使用顶层字段。食记营养与编辑随正文返回。两类实体的拉取与冲突共用墓碑契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
-import { mealSyncPayloadSchema, mealSyncServerDataSchema } from './meal.js'
+import { mealLocalDateSchema, mealSyncPayloadSchema, mealSyncServerDataSchema } from './meal.js'
 import { type MediaPurpose, mediaImageMetadataSchema } from './media.js'
 import { normalizedRectSchema, platingStateSchema, validatePlatingImageBindings } from './plating.js'
 import { recipeContentSchema } from './recipe.js'
@@ -179,3 +179,88 @@ export const syncPullResponseSchema = z.strictObject({
   nextCursor: z.int().nonnegative(),
   hasMore: z.boolean(),
 })
+
+const snapshotSyncSeq = z.int().nonnegative()
+const pageLimit = decimalQueryNumber.pipe(z.int().min(1).max(SYNC_PULL_MAX_LIMIT)).default(50)
+const cursorDateTime = dateTime.refine(
+  (value) => !value.startsWith('0000') && !/[+-](?:1[6-9]|2\d):\d{2}$/.test(value),
+  '游标时间超出数据库支持范围',
+)
+const recipeCursor = { beforeUpdatedAt: cursorDateTime, beforeId: mutationIdentity.entityId }
+const mealCursor = {
+  beforeLocalDate: mealLocalDateSchema,
+  beforeMealDate: cursorDateTime,
+  beforeId: mutationIdentity.entityId,
+}
+const maxMealRangeDays = 62
+const millisecondsPerDay = 86_400_000
+
+export const syncBootstrapQuerySchema = z.object({
+  localDate: mealLocalDateSchema,
+  mealDays: decimalQueryNumber.pipe(z.int().min(1).max(31)).default(7),
+  recipeLimit: decimalQueryNumber.pipe(z.int().min(1).max(100)).default(30),
+})
+
+export const syncMealBackfillQuerySchema = z
+  .object({
+    snapshotSyncSeq: decimalQueryNumber.pipe(snapshotSyncSeq),
+    beforeLocalDate: mealCursor.beforeLocalDate.optional(),
+    beforeMealDate: mealCursor.beforeMealDate.optional(),
+    beforeId: mealCursor.beforeId.optional(),
+    fromDate: mealLocalDateSchema.optional(),
+    toDate: mealLocalDateSchema.optional(),
+    limit: pageLimit,
+  })
+  .superRefine(({ beforeLocalDate, beforeMealDate, beforeId, fromDate, toDate }, ctx) => {
+    if (fromDate !== undefined || toDate !== undefined) {
+      if (!fromDate || !toDate || beforeLocalDate || beforeMealDate || beforeId) {
+        ctx.addIssue({ code: 'custom', message: '日期区间需要同时提供 fromDate 和 toDate，且不能与游标混用' })
+        return
+      }
+      const days = (Date.parse(toDate) - Date.parse(fromDate)) / millisecondsPerDay
+      if (days < 0 || days > maxMealRangeDays) {
+        ctx.addIssue({ code: 'custom', message: '日期区间必须按升序且跨度不超过 62 天' })
+      }
+      return
+    }
+    if (!beforeLocalDate || (beforeMealDate === undefined) !== (beforeId === undefined)) {
+      ctx.addIssue({ code: 'custom', message: '顺序回填需要 beforeLocalDate，且 beforeMealDate 和 beforeId 必须成对' })
+    }
+  })
+
+export const syncRecipeBackfillQuerySchema = z
+  .object({
+    snapshotSyncSeq: decimalQueryNumber.pipe(snapshotSyncSeq),
+    beforeUpdatedAt: recipeCursor.beforeUpdatedAt.optional(),
+    beforeId: recipeCursor.beforeId.optional(),
+    limit: pageLimit,
+  })
+  .superRefine(({ beforeUpdatedAt, beforeId }, ctx) => {
+    if ((beforeUpdatedAt === undefined) !== (beforeId === undefined)) {
+      ctx.addIssue({ code: 'custom', message: 'beforeUpdatedAt 和 beforeId 必须成对' })
+    }
+  })
+
+const mealBackfillPage = z.strictObject({
+  hasMore: z.boolean(),
+  nextCursor: z
+    .union([z.strictObject(mealCursor), z.strictObject({ beforeLocalDate: mealCursor.beforeLocalDate })])
+    .nullable(),
+})
+const recipeBackfillPage = z.strictObject({
+  hasMore: z.boolean(),
+  nextCursor: z.strictObject(recipeCursor).nullable(),
+})
+const mealRecords = z.array(syncMealServerRecordSchema.safeExtend({ entityId: mutationIdentity.entityId }))
+const recipeRecords = z.array(syncRecipeServerRecordSchema.safeExtend({ entityId: mutationIdentity.entityId }))
+
+export const syncBootstrapResponseSchema = z.strictObject({
+  snapshotSyncSeq,
+  mealDates: z.array(mealLocalDateSchema),
+  meals: mealRecords,
+  mealsBackfill: mealBackfillPage,
+  recipes: recipeRecords,
+  recipesBackfill: recipeBackfillPage,
+})
+export const syncMealBackfillResponseSchema = mealBackfillPage.extend({ meals: mealRecords })
+export const syncRecipeBackfillResponseSchema = recipeBackfillPage.extend({ recipes: recipeRecords })

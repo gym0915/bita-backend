@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono、bita_test、SeaweedFS 和独立测试账号。
- * [OUTPUT]: 验证媒体签名、核验、复用、隔离、删除和脱敏。
+ * [OUTPUT]: 验证媒体签名、带 Alpha 的图片、复用、隔离、回收和脱敏。
  * [POS]: 经真实对象读写和数据库状态核对媒体 API 契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -19,6 +19,7 @@ import { createAccessTokens } from '../lib/jwt.js'
 import { createS3ObjectStorage, type ObjectStorage, type PresignedUpload } from '../lib/object-storage.js'
 import { createMediaRepository } from '../repositories/media-repository.js'
 import type { MediaAssetDto, MediaUploadRequest } from '../schemas/media.js'
+import { createMediaGcService } from '../services/media-gc-service.js'
 import type { createMediaService } from '../services/media-service.js'
 
 const mediaPath = '/api/v1/media'
@@ -139,6 +140,11 @@ function remove(account: Account, assetId: string) {
   return request(account, 'DELETE', `${mediaPath}/${assetId}`)
 }
 
+function pngWithHeader(payload: string | Buffer = randomUUID()) {
+  const signature = Buffer.from('89504e470d0a1a0a', 'hex')
+  return Buffer.concat([signature, typeof payload === 'string' ? Buffer.from(payload) : payload])
+}
+
 function uploadInput(bytes: Buffer): MediaUploadRequest {
   return {
     sha256: createHash('sha256').update(bytes).digest('hex'),
@@ -161,7 +167,7 @@ async function expectError(response: Response, code: keyof typeof errors, detail
   assert.deepEqual(body, details ? { ...expected, details } : expected)
 }
 
-async function prepare(account: Account, input = uploadInput(Buffer.from(randomUUID()))) {
+async function prepare(account: Account, input = uploadInput(pngWithHeader())) {
   const response = await readJson<PendingUpload>(await request(account, 'POST', uploadsPath, input), 201)
   assert.equal(response.status, 'upload_required')
   assert.equal(response.asset.status, 'pending')
@@ -178,7 +184,7 @@ async function put(upload: PresignedUpload, bytes: Buffer, expectedStatus = 200)
   assert.equal(response.status, expectedStatus)
 }
 
-async function createReady(account: Account, bytes = Buffer.from(randomUUID())) {
+async function createReady(account: Account, bytes = pngWithHeader()) {
   const { asset, upload } = await prepare(account, uploadInput(bytes))
   await put(upload, bytes)
   const result = await readJson<CompletedUpload>(await complete(account, asset.id), 200)
@@ -278,7 +284,7 @@ test('上传核验拦截缺失、空文件、大小异常和 MIME 异常', async
     assert.equal(row.verifiedAt, null)
   }
 
-  await storeObject(Buffer.alloc(byteSize), 'IMAGE/PNG; charset=binary')
+  await storeObject(pngWithHeader(Buffer.alloc(byteSize - 8)), 'IMAGE/PNG; charset=binary')
   await readJson(await complete(account, asset.id), 200)
   assert.equal((await assetRow(account, asset.id)).status, 'ready')
 })
@@ -322,7 +328,7 @@ test('媒体请求校验大小、哈希、用途、尺寸和 UUID 批次边界',
 test('同账号并发确认收敛，重复确认和哈希复用跳过对象核验', async (t) => {
   const account = await createAccount(t)
   const other = await createAccount(t)
-  const bytes = Buffer.from('并发上传图片')
+  const bytes = pngWithHeader('并发上传图片')
   const input = uploadInput(bytes)
   const [first, second] = await Promise.all([prepare(account, input), prepare(account, input)])
   assert.notEqual(first.asset.id, second.asset.id)
@@ -470,7 +476,7 @@ test('日志和错误响应脱敏，物理删除失败后按幂等删除重试',
   const logs = t.mock.method(console, 'log', () => {})
   const errorsLog = t.mock.method(console, 'error', () => {})
   const warnings = t.mock.method(console, 'warn', () => {})
-  const bytes = Buffer.from('脱敏测试字节')
+  const bytes = pngWithHeader('脱敏测试字节')
   const { asset, upload } = await prepare(account, uploadInput(bytes))
   await put(upload, bytes)
   await readJson(await complete(account, asset.id), 200)
@@ -529,5 +535,127 @@ test('日志和错误响应脱敏，物理删除失败后按幂等删除重试',
     .map((call) => call.arguments.join(' '))
     .join('\n')
   for (const secret of sensitive) assert.equal(logText.includes(secret), false)
+  assert.ok(
+    logs.mock.calls.some(
+      (call) =>
+        call.arguments[0] ===
+        JSON.stringify({
+          event: 'media_upload_completed',
+          purpose: 'display',
+          mimeType: 'image/png',
+          byteSize: bytes.length,
+        }),
+    ),
+  )
   assert.match(logText, /POST \/api\/v1\/media\/:id\/complete 200 \d+ms/)
+})
+
+// 两张 2 × 2 测试图均含半透明像素。HEIC 使用 macOS 图像编码器，WebP 使用 cwebp。
+const alphaImages = [
+  [
+    'image/heic',
+    'heic',
+    'AAAAKGZ0eXBoZWljAAAAAG1pZjFNaUhFTWlQcm1pYWZNaUhCaGVpYwAAAoJtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0' +
+      'AAAAAAAAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAA5waXRtAAAAAAABAAAAOGlpbmYA' +
+      'AAAAAAIAAAAVaW5mZQIAAAAAAQAAaHZjMQAAAAAVaW5mZQIAAAEAAgAAaHZjMQAAAAAaaXJlZgAAAAAAAAAOYXV4bAACAAEA' +
+      'AQAAAaVpcHJwAAABfGlwY28AAAATY29scm5jbHgAAgACAAaAAAAADGNsbGkAywBAAAAAFGlzcGUAAAAAAAAAAgAAAAIAAAAJ' +
+      'aXJvdAAAAAAQcGl4aQAAAAADCAgIAAAADnBpeGkAAAAAAQgAAAA3YXV4QwAAAAB1cm46bXBlZzpoZXZjOjIwMTU6YXV4aWQ6' +
+      'MQAAAAAMAAAACE4BpQQAAf5AAAAAcmh2Y0MBA3AAAACwAAAAAAAe8AD8/fj4AAALA6AAAQAXQAEMAf//A3AAAAMAsAAAAwAA' +
+      'AwAecCShAAEAJEIBAQNwAAADALAAAAMAAAMAHqAUIEHAoQQYh7kWVTcCAgYAgKIAAQAJRAHAYXLIRFNkAAAAcWh2Y0MBBAgA' +
+      'AAC/yAAAAAAe8AD8/Pj4AAALA6AAAQAXQAEMAf//BAgAAAMAv8gAAAMAAB4XAkChAAEAI0IBAQQIAAADAL/IAAADAAAewFCB' +
+      'BwE/B/iBe5FlU3AgICAIogABAAlEAcBh0shEU2QAAAAhaXBtYQAAAAAAAAACAAEGgQIDhAWIAAIFA4QGh4kAAAAsaWxvYwAA' +
+      'AABEAAACAAEAAAABAAACugAAAFoAAgAAAAEAAAMUAAAANgAAAAFtZGF0AAAAAAAAAKAAAABWKAGvo2EqjjA5GSTir63ULtF8' +
+      'H+DdLulCSJxGMH/9G+xKr//6te84X//qmi0+g3x+dlcWuvUgOkGWETp2wPjQ83SmOxrCHz47urmXSOZUdK40U6FhK8AAAAAy' +
+      'KAGvRoo1tW5PnHGCHBdZ6JAfnP1B1BtZdZP/ratBevnbCflGRWgKgFi7P/72/rSLwcA=',
+  ],
+  [
+    'image/webp',
+    'webp',
+    'UklGRmAAAABXRUJQVlA4WAoAAAAQAAAAAQAAAQAAQUxQSAUAAAAA/0D/QABWUDggNAAAADACAJ0BKgIAAgACADQloAJ0ugH4' +
+      'AAMhBvuAAM4+b/zhItX/yC5YXXI1/7Kx9Kx9Kx+5QAA=',
+  ],
+] as const
+
+for (const [mimeType, extension, encoded] of alphaImages) {
+  test(`${mimeType} 带 Alpha 的图片可上传、确认和下载，伪造文件头不能确认`, async (t) => {
+    const account = await createAccount(t)
+    const bytes = Buffer.from(encoded, 'base64')
+    const wrongBytes = Buffer.alloc(bytes.length)
+    const invalid = await prepare(account, { ...uploadInput(wrongBytes), mimeType })
+    await put(invalid.upload, wrongBytes)
+    await expectError(await complete(account, invalid.asset.id), 'MEDIA_VERIFICATION_FAILED')
+    assert.equal((await assetRow(account, invalid.asset.id)).status, 'pending')
+
+    const input = { ...uploadInput(bytes), mimeType, purpose: 'edible' as const, width: 2, height: 2 }
+    const pending = await prepare(account, input)
+    assert.equal(pending.upload.headers['Content-Type'], mimeType)
+    assert.ok((await assetRow(account, pending.asset.id)).objectKey.endsWith('.' + extension))
+    await put(pending.upload, bytes)
+
+    const { asset } = await readJson<CompletedUpload>(await complete(account, pending.asset.id), 200)
+    assert.equal(asset.mimeType, mimeType)
+    assert.equal(asset.byteSize, bytes.length)
+    assert.equal(asset.status, 'ready')
+    const {
+      items: [item],
+    } = await readJson<DownloadUrls>(await request(account, 'POST', downloadsPath, { assetIds: [asset.id] }), 200)
+    assert.equal(item.status, 'ok')
+    if (item.status !== 'ok') throw new Error('媒体下载不可用')
+    const response = await fetch(item.url)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-type'), mimeType)
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
+  })
+}
+
+test('GC 回收超期 pending 和待补偿对象，保留边界内上传及旧就绪资产', async (t) => {
+  const account = await createAccount(t)
+  const now = new Date()
+  const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000)
+  const bytes = pngWithHeader()
+  const withObject = await prepare(account, uploadInput(bytes))
+  await put(withObject.upload, bytes)
+  const noObject = await prepare(account)
+  const boundary = await prepare(account)
+  const ready = await createReady(account)
+  const retry = await createReady(account)
+  await repo.deleteAssetIfUnreferenced(account.id, retry.id)
+
+  for (const id of [withObject.asset.id, noObject.asset.id, ready.id]) {
+    await db
+      .update(mediaAssets)
+      .set({ createdAt: new Date(cutoff.getTime() - 1) })
+      .where(eq(mediaAssets.id, id))
+  }
+  await db.update(mediaAssets).set({ createdAt: cutoff }).where(eq(mediaAssets.id, boundary.asset.id))
+
+  const warn = t.mock.method(console, 'warn', () => {})
+  let unavailable = true
+  const sweep = createMediaGcService(repo, {
+    async deleteObject(key) {
+      if (key === retry.objectKey && unavailable) throw new Error(key)
+      await storage.deleteObject(key)
+    },
+  })
+  await sweep(now)
+  for (const expired of [withObject, noObject]) {
+    const row = await assetRow(account, expired.asset.id)
+    assert.equal(row.status, 'deleted')
+    assert.ok(row.deletedAt && row.storageDeletedAt)
+    assert.equal(await storage.headObject(row.objectKey), null)
+  }
+  await expectError(await complete(account, withObject.asset.id), 'MEDIA_DELETED')
+  assert.equal((await assetRow(account, boundary.asset.id)).status, 'pending')
+  assert.equal((await assetRow(account, ready.id)).status, 'ready')
+  assert.ok(await storage.headObject(ready.objectKey))
+  assert.equal((await assetRow(account, retry.id)).storageDeletedAt, null)
+  assert.deepEqual(
+    warn.mock.calls.map((call) => call.arguments),
+    [['媒体对象存储清理延迟，待补偿重试']],
+  )
+
+  unavailable = false
+  await sweep(now)
+  assert.ok((await assetRow(account, retry.id)).storageDeletedAt)
+  assert.equal(await storage.headObject(retry.objectKey), null)
 })

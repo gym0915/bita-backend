@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 S3 双端点配置、AWS SDK 和媒体 MIME 白名单。
- * [OUTPUT]: 生成媒体对象键。提供仅创建对象的 PUT 签名、下载签名、核验、限量读取和删除。
+ * [OUTPUT]: 生成媒体对象键。提供仅创建对象的 PUT 签名、下载签名、核验、限量读取和可取消的删除。
  * [POS]: 内部端点执行对象操作。对外端点仅用于签名。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -46,7 +46,7 @@ export interface ObjectStorage {
   createPresignedDownload(input: { objectKey: string; expiresInSeconds?: number }): Promise<PresignedDownload>
   headObject(objectKey: string): Promise<StoredObjectHead | null>
   getObject(objectKey: string): Promise<{ bytes: Uint8Array; contentType: string | null } | null>
-  deleteObject(objectKey: string): Promise<void>
+  deleteObject(objectKey: string, signal?: AbortSignal): Promise<void>
 }
 
 const objectIdSchema = z.uuid()
@@ -168,9 +168,11 @@ export function createS3ObjectStorage(config: ReturnType<typeof getStorageConfig
       }
     },
 
-    async deleteObject(objectKey) {
+    async deleteObject(objectKey, signal) {
       try {
-        await internalClient.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: objectKey }))
+        await internalClient.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: objectKey }), {
+          abortSignal: signal,
+        })
       } catch (error) {
         if (!isMissingObject(error)) throw new Error('对象存储删除失败')
       }

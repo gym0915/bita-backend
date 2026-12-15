@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Worker 配置、版本化提示词、对象存储和 pg-boss。
- * [OUTPUT]: 注册入谱、视觉、营养和食记对话修改队列消费者。
- * [POS]: 独立 Worker 入口。先校验提示词，再注册队列。停机先取消模型请求，再关闭队列和数据库。
+ * [OUTPUT]: 注册入谱、视觉、营养和食记对话修改队列消费者。启动媒体回收。
+ * [POS]: 独立 Worker 入口。先校验提示词，再注册队列。停机取消模型请求并停止回收，再关闭队列和数据库。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { getWorkerConfig } from './config.js'
@@ -10,11 +10,13 @@ import { createQueue, QUEUE_NAMES, startQueue } from './db/queue.js'
 import { createS3ObjectStorage } from './lib/object-storage.js'
 import { loadAiPrompts } from './prompts/ai-prompts.js'
 import { loadRecipePrompt } from './prompts/recipe-prompt.js'
+import { createMediaRepository } from './repositories/media-repository.js'
 import { createWorkerJobRepository } from './repositories/worker-job-repository.js'
 import { jobIdParamSchema } from './schemas/jobs.js'
 import { createAiJobWorker, createResponsesAiGenerator } from './services/ai-job-worker.js'
 import { createAiModelRouter } from './services/ai-model-router.js'
 import { createDeepSeekRecipeGenerator } from './services/deepseek-recipe-generator.js'
+import { createMediaGcService, startMediaGc } from './services/media-gc-service.js'
 import { createMockAiGenerator } from './services/mock-ai-generators.js'
 import { createMockRecipeGenerator } from './services/mock-recipe-generator.js'
 import { createRecipeJobWorker, logWorkerEvent } from './services/recipe-job-worker.js'
@@ -58,12 +60,9 @@ const { generateRecipe, generateMeal } = (() => {
 })()
 const repository = createWorkerJobRepository(db)
 const recipeWorker = createRecipeJobWorker(repository, generateRecipe)
-const mealWorker = createAiJobWorker(
-  repository,
-  generateMeal,
-  prompts,
-  settings.storage && createS3ObjectStorage(settings.storage),
-)
+const storage = settings.storage && createS3ObjectStorage(settings.storage)
+const mealWorker = createAiJobWorker(repository, generateMeal, prompts, storage)
+let stopMediaGc: ReturnType<typeof startMediaGc> | undefined
 
 const consumedQueues = [
   QUEUE_NAMES.RECIPE_GENERATE,
@@ -93,7 +92,9 @@ async function start() {
       },
     )
   }
-  if (!closing) logWorkerEvent({ event: 'worker_started' })
+  if (closing) return
+  if (storage) stopMediaGc = startMediaGc(createMediaGcService(createMediaRepository(db), storage))
+  logWorkerEvent({ event: 'worker_started' })
 }
 
 const startup = start().then(
@@ -110,9 +111,11 @@ async function shutdown() {
   shutdownController.abort()
   try {
     const started = await startup
+    const mediaGcStopped = stopMediaGc?.()
     try {
       await boss.stop({ graceful: true, timeout: 30_000 })
     } finally {
+      await mediaGcStopped
       await pool.end()
     }
     logWorkerEvent({ event: 'worker_stopped' })

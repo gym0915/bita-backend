@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test 业务表、同步发号器和 pg-boss 队列。
- * [OUTPUT]: 验证任务提交、占位盘图 ID 的幂等、写库与查询。
+ * [OUTPUT]: 验证任务提交、占位盘图 ID、结果持久化和视觉输入格式保护。
  * [POS]: 通过 bita_test、pg-boss、SeaweedFS 和模型替身验证任务全链路。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -600,7 +600,12 @@ async function makeMeal(account = accountA, sourceKind: 'image' | 'recipe' = 'im
   return meal
 }
 
-async function makeAsset(account = accountA, status: 'ready' | 'pending' = 'ready', bytes = Buffer.from(randomUUID())) {
+async function makeAsset(
+  account = accountA,
+  status: 'ready' | 'pending' = 'ready',
+  bytes = Buffer.from(randomUUID()),
+  mimeType: 'image/png' | 'image/heic' = 'image/png',
+) {
   const assetId = randomUUID()
   const [asset] = await db
     .insert(mediaAssets)
@@ -608,8 +613,8 @@ async function makeAsset(account = accountA, status: 'ready' | 'pending' = 'read
       id: assetId,
       userId: account.id,
       status,
-      mimeType: 'image/png',
-      objectKey: buildMediaObjectKey(account.id, assetId, 'image/png'),
+      mimeType,
+      objectKey: buildMediaObjectKey(account.id, assetId, mimeType),
       byteSize: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex'),
       purpose: 'foreground',
@@ -693,7 +698,10 @@ async function detailFor(jobId: string) {
 test('识图提交与读图消费复用真实队列和 S3，结果可同步且幂等', async (t) => {
   const config = getStorageConfig()
   const storage = createS3ObjectStorage(config)
-  const bytes = Buffer.from('测试前景图')
+  const bytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFioAAAAASUVORK5CYII=',
+    'base64',
+  )
   const asset = await makeAsset(accountA, 'ready', bytes)
   t.after(() => storage.deleteObject(asset.objectKey))
   const upload = await storage.createPresignedUpload({
@@ -1070,4 +1078,36 @@ test('摆盘坐标越界与非法 JSON 有限重试，模型 401 和 400 直接�
     )
   }
   assert.deepEqual(await getMeal(meal.id), meal)
+})
+
+test('视觉任务拒绝 HEIC，且不会读对象、调用模型或重试', async (t) => {
+  const heic = await makeAsset(accountA, 'ready', Buffer.from('HEIC 格式保护'), 'image/heic')
+  const model = t.mock.fn<MealAiGenerator>(async () => {
+    throw new Error('不应调用模型')
+  })
+  const storage = createS3ObjectStorage(getStorageConfig())
+  const read = t.mock.method(storage, 'getObject', async () => {
+    throw new Error('不应读取对象')
+  })
+  const worker = await newWorker(model, storage)
+
+  for (const [path, type, payload] of [
+    ['meal-image-analysis', 'meal_image_analysis', { mealId: (await makeMeal()).id }],
+    ['plating-recognition', 'plating_recognition', { targetType: 'meal', targetId: (await makeMeal()).id }],
+  ] as const) {
+    const job = await readJobResponse(
+      await postMealJob(path, { ...payload, imageAssetId: heic.id, clientRequestId: randomUUID() }),
+      202,
+    )
+    await worker.processJob(job.id, type, 1)
+    await worker.processJob(job.id, type, 2)
+    const { job: detail } = await detailFor(job.id)
+    assert.equal(detail.status, 'failed')
+    assert.equal(detail.attemptCount, 1)
+    assert.equal(detail.errorCode, 'MEDIA_FORMAT_UNSUPPORTED')
+    assert.match(detail.errorMessage ?? '', /JPEG、PNG 或 WebP/)
+    assert.deepEqual(await getAttempts(job.id), [])
+  }
+  assert.equal(read.mock.callCount(), 0)
+  assert.equal(model.mock.callCount(), 0)
 })
