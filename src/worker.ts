@@ -1,15 +1,15 @@
 /**
  * [INPUT]: 使用 Worker 配置、版本化提示词、对象存储和 pg-boss。
- * [OUTPUT]: 注册入谱、视觉、营养和食记对话修改队列消费者。启动媒体回收。
+ * [OUTPUT]: 注册分诊、入谱、视觉、营养和食记对话修改队列消费者。启动媒体回收。
  * [POS]: 独立 Worker 入口。先校验提示词，再注册队列。停机取消模型请求并停止回收，再关闭队列和数据库。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { getWorkerConfig } from './config.js'
 import { createDatabase } from './db/client.js'
-import { createQueue, QUEUE_NAMES, startQueue } from './db/queue.js'
+import { createQueue, enqueueRecipeGenerateJob, QUEUE_NAMES, startQueue } from './db/queue.js'
 import { createS3ObjectStorage } from './lib/object-storage.js'
 import { loadAiPrompts } from './prompts/ai-prompts.js'
-import { loadRecipePrompt } from './prompts/recipe-prompt.js'
+import { loadRecipePrompt, loadRecipeTriagePrompt } from './prompts/recipe-prompt.js'
 import { createMediaRepository } from './repositories/media-repository.js'
 import { createWorkerJobRepository } from './repositories/worker-job-repository.js'
 import { jobIdParamSchema } from './schemas/jobs.js'
@@ -20,6 +20,11 @@ import { createMediaGcService, startMediaGc } from './services/media-gc-service.
 import { createMockAiGenerator } from './services/mock-ai-generators.js'
 import { createMockRecipeGenerator } from './services/mock-recipe-generator.js'
 import { createRecipeJobWorker, logWorkerEvent } from './services/recipe-job-worker.js'
+import {
+  createMockTriageGenerator,
+  createRecipeTriageWorker,
+  createTriageGenerator,
+} from './services/recipe-triage-worker.js'
 
 const settings = (() => {
   try {
@@ -30,7 +35,11 @@ const settings = (() => {
   }
 })()
 
-const [instructions, prompts] = await Promise.all([loadRecipePrompt(), loadAiPrompts()]).catch(() => {
+const [instructions, prompts, triageInstructions] = await Promise.all([
+  loadRecipePrompt(),
+  loadAiPrompts(),
+  loadRecipeTriagePrompt(),
+]).catch(() => {
   logWorkerEvent({ event: 'worker_start_failed', errorCode: 'WORKER_PROMPT_INVALID' })
   process.exit(1)
 })
@@ -60,12 +69,28 @@ const { generateRecipe, generateMeal } = (() => {
 })()
 const repository = createWorkerJobRepository(db)
 const recipeWorker = createRecipeJobWorker(repository, generateRecipe)
+const triageGenerator =
+  settings.mode === 'mock'
+    ? createMockTriageGenerator()
+    : createTriageGenerator({
+        instructions: triageInstructions,
+        route: { ...settings.route, ...settings.triage },
+        idleTimeoutMs: settings.idleTimeoutMs,
+        totalTimeoutMs: settings.triage.totalTimeoutMs,
+      })
+const triageWorker = createRecipeTriageWorker(
+  db,
+  repository,
+  (tx, payload) => enqueueRecipeGenerateJob(boss, tx, payload),
+  triageGenerator,
+)
 const storage = settings.storage && createS3ObjectStorage(settings.storage)
 const mealWorker = createAiJobWorker(repository, generateMeal, prompts, storage)
 let stopMediaGc: ReturnType<typeof startMediaGc> | undefined
 
 const consumedQueues = [
   QUEUE_NAMES.RECIPE_GENERATE,
+  QUEUE_NAMES.RECIPE_TRIAGE,
   QUEUE_NAMES.MEAL_IMAGE_ANALYSIS,
   QUEUE_NAMES.PLATING_RECOGNITION,
   QUEUE_NAMES.RECIPE_NUTRITION,
@@ -87,6 +112,8 @@ async function start() {
           if (!payload.success) logWorkerEvent({ event: 'job_invalid_payload', errorCode: 'INVALID_JOB_ID' })
           else if (queue === QUEUE_NAMES.RECIPE_GENERATE)
             await recipeWorker.processJob(payload.data.id, shutdownController.signal)
+          else if (queue === QUEUE_NAMES.RECIPE_TRIAGE)
+            await triageWorker.processJob(payload.data.id, item.retryCount + 1, shutdownController.signal)
           else await mealWorker.processJob(payload.data.id, queue, item.retryCount + 1, shutdownController.signal)
         }
       },

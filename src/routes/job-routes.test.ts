@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test 业务表、同步发号器和 pg-boss 队列。
- * [OUTPUT]: 验证任务提交、占位盘图 ID、结果持久化和视觉输入格式保护。
+ * [OUTPUT]: 验证任务提交、子任务精确重试、结果持久化和视觉输入格式保护。
  * [POS]: 通过 bita_test、pg-boss、SeaweedFS 和模型替身验证任务全链路。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -822,7 +822,7 @@ test('识图提交与读图消费复用真实队列和 S3，结果可同步且�
   await expectError(await request(basePath + '/' + job.id, accountB), 'JOB_NOT_FOUND')
 })
 
-test('不可食识图保留图片和摘要，重试失败保护原食记', async () => {
+test('不可食识图保留图片，重试失败保护原食记', async () => {
   const meal = await makeMeal()
   const asset = await makeAsset()
   const input = { mealId: meal.id, imageAssetId: asset.id, clientRequestId: randomUUID() }
@@ -858,7 +858,7 @@ test('不可食识图保留图片和摘要，重试失败保护原食记', async
   const { result } = await detailFor(retried.id)
   assert.ok(result && 'edible' in result)
   assert.deepEqual([result.edible, result.snapshotId], [false, null])
-  assert.equal((await getMeal(meal.id)).initialSummary, '图中物体不可食用。')
+  assert.equal((await getMeal(meal.id)).initialSummary, null)
   assert.deepEqual(await db.select().from(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.mealId, meal.id)), [])
   assert.deepEqual((await db.select().from(mediaAssets).where(eq(mediaAssets.id, asset.id)))[0], asset)
 })
@@ -1110,4 +1110,163 @@ test('视觉任务拒绝 HEIC，且不会读对象、调用模型或重试', asy
   }
   assert.equal(read.mock.callCount(), 0)
   assert.equal(model.mock.callCount(), 0)
+})
+
+test('分诊拒绝、自动派发及多菜确认', async () => {
+  const { createMockTriageGenerator, createRecipeTriageWorker } = await import('../services/recipe-triage-worker.js')
+  assert.ok(boss)
+  const queue = boss
+  const worker = createRecipeTriageWorker(
+    db,
+    createWorkerJobRepository(db),
+    (tx, payload) => enqueueRecipeGenerateJob(queue, tx, payload),
+    createMockTriageGenerator(),
+  )
+  const post = (path: string, body: unknown) =>
+    app.request(path, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accountA.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const triage = async (text: string, plateSeedId?: string) => {
+    const response = await post(`${basePath}/recipe-triage`, {
+      sourceText: text,
+      plateSeedId,
+      clientRequestId: randomUUID(),
+    })
+    assert.equal(response.status, 202)
+    const body = (await response.json()) as { job: { id: string } }
+    await worker.processJob(body.job.id, 1)
+    const detail = await request(`${basePath}/${body.job.id}`, accountA)
+    assert.equal(detail.status, 200)
+    return {
+      id: body.job.id,
+      body: (await detail.json()) as {
+        result: {
+          outcome: string
+          autoDispatchedJobId: string | null
+          remainingSlots: number
+          candidates: { candidateId: string; title: string; cleanedText?: string }[]
+        }
+      },
+    }
+  }
+  const rejected = await triage('非食谱探店')
+  assert.equal(rejected.body.result.outcome, 'rejected')
+  const plateSeedId = randomUUID()
+  const single = await triage('番茄炒蛋', plateSeedId)
+  assert.equal(single.body.result.outcome, 'auto_dispatched')
+  assert.ok(single.body.result.autoDispatchedJobId)
+  const [child] = await db.select().from(aiJobs).where(eq(aiJobs.id, single.body.result.autoDispatchedJobId))
+  assert.equal(child.parentJobId, single.id)
+  assert.equal((child.inputPayload as { title: string }).title, single.body.result.candidates[0].title)
+  const childDetail = (await (await request(`${basePath}/${child.id}`, accountA)).json()) as {
+    job: { displayTitle: string; progressStage: string }
+  }
+  assert.equal(childDetail.job.displayTitle, single.body.result.candidates[0].title)
+  assert.equal(childDetail.job.progressStage, 'queued')
+  assert.equal((child.inputPayload as { plateSeedId: string }).plateSeedId, plateSeedId)
+  const multi = await triage('多菜合集')
+  assert.equal(multi.body.result.outcome, 'needs_selection')
+  assert.equal(multi.body.result.candidates[0].cleanedText, undefined)
+  assert.equal(multi.body.result.remainingSlots, 4)
+  const selections = multi.body.result.candidates.map((candidate) => ({
+    candidateId: candidate.candidateId,
+    plateSeedId: randomUUID(),
+  }))
+  const clientRequestId = randomUUID()
+  const path = `${basePath}/recipe-triage/${multi.id}/confirm`
+  const response = await post(path, { selections, clientRequestId })
+  assert.equal(response.status, 202)
+  const dispatched = (await response.json()) as {
+    dispatchedJobs: { candidateId: string; jobId: string; title: string; plateSeedId: string }[]
+  }
+  for (const selection of selections)
+    assert.equal(
+      dispatched.dispatchedJobs.find((job) => job.candidateId === selection.candidateId)?.plateSeedId,
+      selection.plateSeedId,
+    )
+  for (const item of dispatched.dispatchedJobs) {
+    const [row] = await db.select().from(aiJobs).where(eq(aiJobs.id, item.jobId))
+    assert.equal((row.inputPayload as { title: string }).title, item.title)
+  }
+  assert.equal((await post(path, { selections, clientRequestId })).status, 200)
+  assert.equal((await post(path, { selections, clientRequestId: randomUUID() })).status, 409)
+  await seedJob(accountA)
+  const next = await triage('多菜合集')
+  const limited = await post(`${basePath}/recipe-triage/${next.id}/confirm`, {
+    selections,
+    clientRequestId: randomUUID(),
+  })
+  assert.equal(limited.status, 429)
+  assert.equal(((await limited.json()) as { details: { remainingSlots: number } }).details.remainingSlots, 1)
+  const selected = dispatched.dispatchedJobs[0]
+  const [parent] = await db.select().from(aiJobs).where(eq(aiJobs.id, multi.id))
+  const result = parent.resultPayload as { candidates: { candidateId: string; cleanedText: string }[] }
+  const candidate = result.candidates.find((item) => item.candidateId === selected.candidateId)
+  assert.ok(candidate)
+  await db.update(aiJobs).set({ status: 'failed' }).where(eq(aiJobs.id, selected.jobId))
+  const retryInput = { clientRequestId: randomUUID(), retryOfJobId: selected.jobId }
+  const retry = await readJobResponse(await submit(accountA, retryInput), 202)
+  const [retried] = await findJobs(accountA.id, retryInput.clientRequestId)
+  assert.deepEqual(retried.inputPayload, {
+    sourceText: candidate.cleanedText,
+    plateSeedId: selected.plateSeedId,
+    title: selected.title,
+  })
+  assert.deepEqual(await readJobResponse(await submit(accountA, retryInput), 200), retry)
+  await expectError(
+    await submit(accountB, { clientRequestId: randomUUID(), retryOfJobId: selected.jobId }),
+    'JOB_NOT_FOUND',
+  )
+  await expectError(
+    await submit(accountA, { clientRequestId: randomUUID(), retryOfJobId: retry.id }),
+    'JOB_RETRY_NOT_ALLOWED',
+  )
+  const list = (await (await request(basePath, accountA)).json()) as {
+    jobs: { id: string; displayTitle: string; progressStage: string }[]
+  }
+  const listedChild = list.jobs.find((job) => job.id === child.id)
+  assert.equal(listedChild?.displayTitle, single.body.result.candidates[0].title)
+  assert.equal(listedChild?.progressStage, 'queued')
+  const { createRecipeJobWorker } = await import('../services/recipe-job-worker.js')
+  const recipeWorker = createRecipeJobWorker(
+    createWorkerJobRepository(db),
+    createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false }),
+  )
+  await recipeWorker.processJob(child.id)
+  const [saved] = await db.select().from(recipes).where(eq(recipes.sourceJobId, child.id))
+  assert.equal(saved.title, single.body.result.candidates[0].title)
+  assert.equal((saved.contentJson as { name: string }).name, saved.title)
+  const completed = (await (await request(`${basePath}/${child.id}`, accountA)).json()) as {
+    job: { progressStage: string }
+  }
+  assert.equal(completed.job.progressStage, 'saving')
+  const logs = await db.select().from(promptInvocations).where(eq(promptInvocations.jobId, single.id))
+  assert.equal(logs.length, 1)
+})
+
+test('单菜入队失败时回滚子任务与父任务终态', async () => {
+  const { createMockTriageGenerator, createRecipeTriageWorker } = await import('../services/recipe-triage-worker.js')
+  const response = await app.request(`${basePath}/recipe-triage`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accountA.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sourceText: '番茄炒蛋', clientRequestId: randomUUID() }),
+  })
+  assert.equal(response.status, 202)
+  const { job } = (await response.json()) as { job: { id: string } }
+  const worker = createRecipeTriageWorker(
+    db,
+    createWorkerJobRepository(db),
+    async () => {
+      throw new Error('queue failure')
+    },
+    createMockTriageGenerator(),
+  )
+  await assert.rejects(worker.processJob(job.id, 1))
+  const children = await db.select().from(aiJobs).where(eq(aiJobs.parentJobId, job.id))
+  assert.equal(children.length, 0)
+  const [parent] = await db.select().from(aiJobs).where(eq(aiJobs.id, job.id))
+  assert.equal(parent.status, 'processing')
+  assert.equal(parent.resultPayload, null)
 })

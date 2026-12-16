@@ -412,7 +412,6 @@ test('食记换图和改摆盘保留营养历史，冲突与墓碑保护跨账�
   const nutrition = { energyKcal: 42, proteinG: 2, fatG: 1, carbsG: 5, fiberG: 2 }
   const snapshot = {
     name: '番茄晚餐',
-    summary: '一份番茄',
     foods: [
       {
         id: randomUUID(),
@@ -438,7 +437,7 @@ test('食记换图和改摆盘保留营养历史，冲突与墓碑保护跨账�
       snapshot,
     })
   })
-  const response = { changes: [], unresolved: [], summary: '保留原份量' }
+  const response = { changes: [], unresolved: [] }
   const [editHistory] = await db
     .insert(mealEdits)
     .values({
@@ -474,7 +473,6 @@ test('食记换图和改摆盘保留营养历史，冲突与墓碑保护跨账�
     ...editBody,
     title: snapshot.name,
     edible: true,
-    initialSummary: snapshot.summary,
     imageRecognitionStatus: 'succeeded',
     currentSnapshotId: analysis.id,
     nutritionAnalyses: [

@@ -1,11 +1,11 @@
 /**
  * [INPUT]: 使用任务仓储、统一生成器契约和食谱 v1 校验。
- * [OUTPUT]: 消费食谱任务并传递占位盘图 ID。独立记账并按错误类型决定是否重试。
+ * [OUTPUT]: 消费食谱任务，锁定菜名并上报进度。独立记账并按错误类型决定是否重试。
  * [POS]: Worker 的状态机。向生成器传递取消信号。日志仅记录任务状态、模型和用量摘要。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
-import type { JobStatus } from '../schemas/jobs.js'
+import type { JobStatus, RecipeProgressStage } from '../schemas/jobs.js'
 import { recipeContentSchema } from '../schemas/recipe.js'
 import {
   RecipeGenerationError,
@@ -103,9 +103,24 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
         return
       }
 
-      const { userId, sourceText, plateSeedId, attemptCount, maxAttempts } = claim
+      const { userId, sourceText, plateSeedId, title, attemptCount, maxAttempts } = claim
+      let progress = Promise.resolve()
+      let lastStage: RecipeProgressStage | null = null
+      const reportProgress = (stage: RecipeProgressStage) => {
+        if (stage === lastStage) return
+        lastStage = stage
+        progress = progress.then(() => repository.updateProgressStage(jobId, stage, attemptCount)).catch(() => {})
+      }
+      reportProgress('thinking')
       const attempt = { jobId, attemptCount, maxAttempts }
       logWorkerEvent({ event: 'job_processing', ...attempt, status: 'processing' })
+      if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
+        console.log(
+          `\n========== [Stage 2 发送食谱文案] jobId=${jobId} attempt=${attemptCount}/${maxAttempts} (${(sourceText ?? '').length} 字) ==========`,
+        )
+        console.log(sourceText ?? '(empty)')
+        console.log('================================================================================\n')
+      }
 
       const invocationLog = (invocation?: RecipeInvocationMetrics) => ({
         model: invocation?.model,
@@ -163,8 +178,18 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
       let result: RecipeGenerationResult | undefined
       let content: RecipeGenerationResult['content']
       try {
-        result = await generate({ jobId, userId, sourceText, now: new Date(), signal })
-        content = recipeContentSchema.parse(result.content)
+        result = await generate({
+          jobId,
+          userId,
+          sourceText: title ? `【确定菜名】${title}\n\n${sourceText}` : sourceText,
+          title,
+          onProgressStage: reportProgress,
+          now: new Date(),
+          signal,
+        })
+        reportProgress('saving')
+        await progress
+        content = recipeContentSchema.parse(title ? { ...result.content, name: title } : result.content)
       } catch (error) {
         const generationFailure =
           error instanceof RecipeGenerationError

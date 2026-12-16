@@ -26,7 +26,7 @@ const imageFood = {
 }
 
 test('图片产出转换克重、份量、营养和唯一 ID', () => {
-  const data = { name: ' 蛋汤 ', summary: ' 有汤 ', edible: true, foods: [imageFood, imageFood] }
+  const data = { name: ' 蛋汤 ', edible: true, foods: [imageFood, imageFood] }
   const { snapshot } = parseMealImageAnalysis(data)
   assert.ok(snapshot)
   assert.equal(snapshot.name, '蛋汤')
@@ -41,7 +41,6 @@ test('图片产出转换克重、份量、营养和唯一 ID', () => {
   assert.throws(() => parseMealImageAnalysis({ ...data, edible: false }))
   assert.throws(() => parseMealImageAnalysis({ ...data, foods: [] }))
   assert.throws(() => parseMealImageAnalysis({ ...data, foods: Array(9).fill(imageFood) }))
-  assert.throws(() => parseMealImageAnalysis({ ...data, summary: ' ' }))
   for (const changes of [
     { category: 'unknown' },
     { cooking_method: 'unknown' },
@@ -118,6 +117,7 @@ test('食谱校验食材和用量 ID 顺序，保留已知克重与营养', asyn
     name: string
     foods: [
       {
+        ingredients: { role: string }[]
         ingredient_analysis: {
           ingredient_id: string
           amounts: { amount_id: string; estimated_retained_g: number | null }[]
@@ -128,7 +128,13 @@ test('食谱校验食材和用量 ID 顺序，保留已知克重与营养', asyn
   }
   raw.foods[0].ingredient_analysis[0].ingredient_id = ingredients[0].id.toUpperCase()
   raw.foods[0].ingredient_analysis[0].amounts[0].estimated_retained_g = null
+  raw.foods[0].ingredients[0].role = 'supporting'
+  raw.foods[0].ingredients[1].role = 'seasoning'
   const parsed = parseRecipeNutrition(raw, mealSnapshot)
+  assert.deepEqual(
+    parsed.foods[0].ingredients.map(({ role }) => role),
+    ['supporting', 'seasoning'],
+  )
   assert.equal(parsed.foods[0].ingredients[0].id, ingredients[0].id)
   assert.equal(parsed.foods[0].ingredients[0].estimatedRetainedGrams, 30)
   assert.equal(parsed.foods[0].quantityText, '1份')
@@ -137,6 +143,9 @@ test('食谱校验食材和用量 ID 顺序，保留已知克重与营养', asyn
     change(invalid)
     assert.throws(() => parseRecipeNutrition(invalid, mealSnapshot))
   }
+  parse((result) => {
+    result.foods[0].ingredients[0].role = 'invalid'
+  })
   parse((result) => {
     result.name = '新名称'
   })

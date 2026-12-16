@@ -33,3 +33,10 @@ docs/
 !/prompts/object-recognition-and-plating-prompt-v1.1.0.md
 !/prompts/recipe-data-nutrition-prompt-v1.0.0.md
 !/prompts/food-edit-prompt-v1.0.1.md
+
+!/prompts/food-image-nutrition-prompt-v1.2.1.md
+!/prompts/recipe-data-nutrition-prompt-v1.0.1.md
+!/prompts/recipe-data-nutrition-prompt-v1.0.2.md
+!/prompts/food-edit-prompt-v1.0.2.md
+!/prompts/recipe-triage-prompt-v1.0.0.md
+!/prompts/recipe-structuring-prompt-v1.2.1.md

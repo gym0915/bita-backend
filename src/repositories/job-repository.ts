@@ -1,16 +1,22 @@
 /**
  * [INPUT]: 使用账号锁、任务、目标实体、编辑记录、媒体表和入队回调。
- * [OUTPUT]: 提交任务和查询账号内任务及食谱占位盘图 ID。对话修改同事务写任务、编辑记录与队列。
- * [POS]: 持账号锁核对幂等、基准快照、同食记互斥、并发槽位与配额。
+ * [OUTPUT]: 提交任务、查询账号内任务、确认分诊并同事务派发子任务。
+ * [POS]: 复用失败入谱任务的原文、菜名和占位盘图。核对幂等、基准快照、并发槽位与配额。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { and, count, desc, eq, getTableColumns, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { randomUUID } from 'node:crypto'
+import { and, count, desc, eq, getTableColumns, inArray, isNull, notInArray, sql } from 'drizzle-orm'
 import type { z } from 'zod'
 import type { createDatabase } from '../db/client.js'
 import type { enqueueAiJob, enqueueRecipeGenerateJob } from '../db/queue.js'
 import { aiJobs, mealEdits, meals, mediaAssets, recipes } from '../db/schema.js'
 import { AppError } from '../lib/errors.js'
-import type { listJobsQuerySchema, MealJobInput } from '../schemas/jobs.js'
+import {
+  type confirmTriageSchema,
+  type listJobsQuerySchema,
+  type MealJobInput,
+  triageResultSchema,
+} from '../schemas/jobs.js'
 import { assertNoActiveMealEditInTransaction } from './meal-repository.js'
 import { lockUserForSync } from './sync-account-lock.js'
 
@@ -23,7 +29,7 @@ export type EnqueueRecipeJob = (
 ) => Promise<unknown>
 export type EnqueueAiJob = (tx: Transaction, payload: Parameters<typeof enqueueAiJob>[2]) => Promise<unknown>
 
-const { inputPayload, userId: jobOwner, ...summaryColumns } = getTableColumns(aiJobs)
+const { userId: jobOwner, ...summaryColumns } = getTableColumns(aiJobs)
 const activeStatuses = ['queued', 'processing'] as const
 
 type Submission = {
@@ -31,10 +37,14 @@ type Submission = {
   clientRequestId: string
   retryOfJobId?: string
   maxAttempts: number
-} & (MealJobInput | { jobType: 'recipe_generate'; payload: { sourceText: string; plateSeedId?: string | null } })
+} & (
+  | MealJobInput
+  | { jobType: 'recipe_generate'; payload: { sourceText?: string; plateSeedId?: string | null } }
+  | { jobType: 'recipe_triage'; payload: { sourceText: string; plateSeedId?: string | null } }
+)
 
 type SubmissionChecks = {
-  checkExisting(job: JobRow): void
+  checkExisting(job: JobRow, payload: Submission['payload']): void
   checkRetry(job: JobRow | undefined): void
   resolveMaxActiveJobs(userId: string): Promise<number>
   checkQuota(): Promise<void>
@@ -90,10 +100,32 @@ async function validateTarget(tx: Transaction, input: Submission & MealJobInput)
 export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJob, enqueueAi?: EnqueueAiJob) {
   return {
     submit(input: Submission, checks: SubmissionChecks) {
-      const { userId, jobType, clientRequestId, payload, retryOfJobId, maxAttempts } = input
-      const isRecipeGenerate = jobType === 'recipe_generate'
+      const { userId, jobType, clientRequestId, retryOfJobId, maxAttempts } = input
+      let payload = input.payload
+      const isRecipeGenerate = jobType === 'recipe_generate' || jobType === 'recipe_triage'
       return db.transaction(
         async (tx) => {
+          if (jobType === 'recipe_generate' && input.payload.sourceText === undefined) {
+            const original = retryOfJobId ? await findOwnedJob(tx, userId, retryOfJobId) : undefined
+            checks.checkRetry(original)
+            const originalPayload = original?.inputPayload as {
+              sourceText?: unknown
+              plateSeedId?: unknown
+              title?: unknown
+            } | null
+            if (typeof originalPayload?.sourceText !== 'string' || !originalPayload.sourceText.trim())
+              throw new AppError('JOB_RETRY_NOT_ALLOWED')
+            payload = {
+              sourceText: originalPayload.sourceText,
+              ...(typeof originalPayload.title === 'string' ? { title: originalPayload.title } : {}),
+              plateSeedId:
+                input.payload.plateSeedId === undefined
+                  ? typeof originalPayload.plateSeedId === 'string'
+                    ? originalPayload.plateSeedId
+                    : null
+                  : input.payload.plateSeedId,
+            }
+          }
           const findExisting = async () => {
             const [job] = await tx
               .select()
@@ -108,7 +140,7 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
             return job
           }
           const reuse = async (job: JobRow) => {
-            checks.checkExisting(job)
+            checks.checkExisting(job, payload)
             if (jobType !== 'meal_edit') return { created: false, job }
             const [edit] = await tx
               .select({ id: mealEdits.id })
@@ -127,7 +159,10 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
           if (concurrentJob) return reuse(concurrentJob)
           if (retryOfJobId) checks.checkRetry(await findOwnedJob(tx, userId, retryOfJobId))
 
-          const target = isRecipeGenerate ? {} : await validateTarget(tx, input)
+          const target =
+            input.jobType === 'recipe_generate' || input.jobType === 'recipe_triage'
+              ? {}
+              : await validateTarget(tx, input)
           const maxActiveJobs = await checks.resolveMaxActiveJobs(userId)
           const [{ activeCount }] = await tx
             .select({ activeCount: count() })
@@ -135,7 +170,9 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
             .where(
               and(
                 eq(aiJobs.userId, userId),
-                isRecipeGenerate ? eq(aiJobs.jobType, 'recipe_generate') : ne(aiJobs.jobType, 'recipe_generate'),
+                isRecipeGenerate
+                  ? inArray(aiJobs.jobType, ['recipe_generate', 'recipe_triage'])
+                  : notInArray(aiJobs.jobType, ['recipe_generate', 'recipe_triage']),
                 inArray(aiJobs.status, activeStatuses),
               ),
             )
@@ -154,10 +191,10 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
                 updatedAt: sql`now()`,
                 initialInputJson:
                   jobType === 'recipe_nutrition'
-                    ? sql`coalesce(${meals.initialInputJson}, ${JSON.stringify(payload.mealSnapshot)}::jsonb)`
+                    ? sql`coalesce(${meals.initialInputJson}, ${JSON.stringify(input.payload.mealSnapshot)}::jsonb)`
                     : undefined,
               })
-              .where(eq(meals.id, payload.mealId))
+              .where(eq(meals.id, input.payload.mealId))
           }
 
           const [job] = await tx
@@ -169,12 +206,13 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
               retryOfJobId,
               maxAttempts,
               inputPayload: payload,
+              progressStage: jobType === 'recipe_generate' ? 'queued' : null,
               ...target,
             })
             .returning()
           let editId: string | undefined
           if (jobType === 'meal_edit') {
-            const { mealId, baseSnapshotId, message, followUp } = payload
+            const { mealId, baseSnapshotId, message, followUp } = input.payload
             const [edit] = await tx
               .insert(mealEdits)
               .values({
@@ -190,7 +228,7 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
             editId = edit.id
           }
           const queuePayload = { jobId: job.id, retryLimit: maxAttempts - 1 }
-          if (isRecipeGenerate) await enqueueRecipe(tx, queuePayload)
+          if (jobType === 'recipe_generate') await enqueueRecipe(tx, queuePayload)
           else {
             if (!enqueueAi) throw new Error('AI 任务入队未配置')
             await enqueueAi(tx, { ...queuePayload, queueName: jobType })
@@ -199,6 +237,109 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
         },
         { isolationLevel: 'read committed' },
       )
+    },
+    async activeRecipeCount(userId: string) {
+      const [row] = await db
+        .select({ value: count() })
+        .from(aiJobs)
+        .where(
+          and(
+            eq(aiJobs.userId, userId),
+            inArray(aiJobs.jobType, ['recipe_generate', 'recipe_triage']),
+            inArray(aiJobs.status, activeStatuses),
+          ),
+        )
+      return row.value
+    },
+    async confirmTriage(
+      userId: string,
+      jobId: string,
+      input: z.infer<typeof confirmTriageSchema>,
+      maxActiveJobs: number,
+      maxAttempts: number,
+    ) {
+      return db.transaction(async (tx) => {
+        await lockUserForSync(tx, userId)
+        const job = await findOwnedJob(tx, userId, jobId)
+        if (!job) throw new AppError('JOB_NOT_FOUND')
+        const parsed = triageResultSchema.safeParse(job.resultPayload)
+        if (
+          job.jobType !== 'recipe_triage' ||
+          job.status !== 'succeeded' ||
+          !parsed.success ||
+          parsed.data.outcome !== 'needs_selection'
+        )
+          throw new AppError('TRIAGE_NOT_READY')
+        const result = parsed.data
+        const list = async () => {
+          const rows = await tx
+            .select()
+            .from(aiJobs)
+            .where(and(eq(aiJobs.userId, userId), eq(aiJobs.parentJobId, jobId)))
+          return rows.map((row) => ({
+            candidateId: row.parentCandidateId,
+            jobId: row.id,
+            title: result.candidates.find((candidate) => candidate.candidateId === row.parentCandidateId)?.title,
+            plateSeedId: (row.inputPayload as { plateSeedId?: string }).plateSeedId ?? null,
+            status: row.status,
+          }))
+        }
+        if (result.confirmedAt) {
+          if (result.confirmedClientRequestId !== input.clientRequestId) throw new AppError('TRIAGE_ALREADY_CONFIRMED')
+          return { created: false, triageJobId: jobId, dispatchedJobs: await list() }
+        }
+        const candidates = input.selections.map((selection) => ({
+          selection,
+          candidate: result.candidates.find((candidate) => candidate.candidateId === selection.candidateId),
+        }))
+        if (candidates.some(({ candidate }) => !candidate)) throw new AppError('VALIDATION_ERROR', '候选不存在')
+        const [{ value }] = await tx
+          .select({ value: count() })
+          .from(aiJobs)
+          .where(
+            and(
+              eq(aiJobs.userId, userId),
+              inArray(aiJobs.jobType, ['recipe_generate', 'recipe_triage']),
+              inArray(aiJobs.status, activeStatuses),
+            ),
+          )
+        const remainingSlots = Math.max(0, maxActiveJobs - value)
+        if (input.selections.length > remainingSlots)
+          throw new AppError('TOO_MANY_ACTIVE_JOBS', undefined, { remainingSlots })
+        for (const { selection, candidate } of candidates) {
+          if (!candidate) throw new Error('候选不存在')
+          const [child] = await tx
+            .insert(aiJobs)
+            .values({
+              userId,
+              jobType: 'recipe_generate',
+              clientRequestId: randomUUID(),
+              maxAttempts,
+              parentJobId: jobId,
+              parentCandidateId: candidate.candidateId,
+              inputPayload: {
+                sourceText: candidate.cleanedText,
+                title: candidate.title,
+                plateSeedId: selection.plateSeedId ?? null,
+              },
+              progressStage: 'queued',
+            })
+            .returning()
+          await enqueueRecipe(tx, { jobId: child.id, retryLimit: maxAttempts - 1 })
+        }
+        await tx
+          .update(aiJobs)
+          .set({
+            resultPayload: {
+              ...result,
+              confirmedAt: new Date().toISOString(),
+              confirmedClientRequestId: input.clientRequestId,
+            },
+            updatedAt: sql`now()`,
+          })
+          .where(eq(aiJobs.id, jobId))
+        return { created: true, triageJobId: jobId, dispatchedJobs: await list() }
+      })
     },
     findOwnedJob(userId: string, id: string) {
       return findOwnedJob(db, userId, id)

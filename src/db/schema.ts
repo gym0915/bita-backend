@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义认证、任务、食谱、食记、营养快照、修改历史、媒体、调用和同步幂等表。
- * [POS]: 迁移和仓储共用。食谱与食记的部分索引支持活跃记录倒序回填。食记指向当前营养快照。
+ * [OUTPUT]: 定义认证、任务与整理进度、食谱、食记、营养快照、媒体、调用和同步幂等表。
+ * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。食记指向当前营养快照。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { sql } from 'drizzle-orm'
@@ -21,7 +21,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
-import { AI_JOB_TYPES, JOB_STATUSES, type JobStatus } from '../schemas/jobs.js'
+import { AI_JOB_TYPES, JOB_STATUSES, type JobStatus, type RecipeProgressStage } from '../schemas/jobs.js'
 import {
   MEAL_RECOGNITION_INPUT_ROLES,
   MEAL_SOURCE_KINDS,
@@ -150,8 +150,11 @@ export const aiJobs = pgTable(
       .references(() => users.id),
     jobType: text('job_type').$type<(typeof AI_JOB_TYPES)[number]>().notNull(),
     status: text('status').$type<JobStatus>().notNull().default('queued'),
+    progressStage: text('progress_stage').$type<RecipeProgressStage>(),
     clientRequestId: uuid('client_request_id').notNull(),
     retryOfJobId: uuid('retry_of_job_id').references((): AnyPgColumn => aiJobs.id, { onDelete: 'set null' }),
+    parentJobId: uuid('parent_job_id').references((): AnyPgColumn => aiJobs.id),
+    parentCandidateId: text('parent_candidate_id'),
     inputPayload: jsonb('input_payload').notNull(),
     resultRecipeId: uuid('result_recipe_id').references((): AnyPgColumn => recipes.id, { onDelete: 'set null' }),
     targetEntityType: text('target_entity_type').$type<SyncEntityType>(),
@@ -182,6 +185,9 @@ export const aiJobs = pgTable(
     check('ai_jobs_attempt_count_check', sql`${table.attemptCount} >= 0`),
     check('ai_jobs_max_attempts_check', sql`${table.maxAttempts} >= 1`),
     uniqueIndex('ai_jobs_user_type_request_idx').on(table.userId, table.jobType, table.clientRequestId),
+    uniqueIndex('ai_jobs_parent_candidate_idx')
+      .on(table.parentJobId, table.parentCandidateId)
+      .where(sql`${table.parentJobId} IS NOT NULL AND ${table.parentCandidateId} IS NOT NULL`),
     index('ai_jobs_user_created_idx').on(table.userId, table.createdAt.desc()),
     index('ai_jobs_user_status_idx').on(table.userId, table.status),
     index('ai_jobs_user_target_created_idx').on(

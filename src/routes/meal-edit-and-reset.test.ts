@@ -150,7 +150,6 @@ function makeSnapshot(): MealNutritionSnapshot {
   }
   return {
     name: '午餐',
-    summary: '米饭和青菜。',
     foods: [
       { ...food, id: randomUUID(), name: '米饭' },
       { ...food, id: randomUUID(), name: '青菜' },
@@ -342,7 +341,7 @@ test('食记编辑的重试与终态日志分别保留解析和审计拒绝原�
     const events = [{ type: 'response.output_text.delta', delta: '{流中原文' }, { type: 'response.completed' }]
     return calls === 1
       ? new Response(events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''))
-      : modelStream({ snapshot: edited, changes: [change], unresolved: [], summary: '模型私有原文' })
+      : modelStream({ snapshot: edited, changes: [change], unresolved: [] })
   })
   const worker = createAiJobWorker(createWorkerJobRepository(db), generate, prompts)
   const log = t.mock.method(console, 'log', () => {})
@@ -396,80 +395,6 @@ test('食记编辑的重试与终态日志分别保留解析和审计拒绝原�
   assert.equal(updated.snapshotJson.foods[0].ingredients[0].estimatedEatenGrams, 0)
 })
 
-test('多项食物未指明没吃哪项时直接追问，回答后只更新指定食物', async () => {
-  const user = await makeAccount()
-  const fixture = await makeMeal(user)
-  const { meal, snapshot } = fixture
-  const original = await getMeal(meal.id)
-  const edited = toMealEditPromptSnapshot(snapshot.snapshotJson)
-  const [rice] = edited.foods
-  rice.eaten = false
-  rice.estimated_eaten_grams = 0
-  rice.nutrition = { energy_kcal: 0, protein_g: 0, fat_g: 0, carbs_g: 0, fiber_g: 0 }
-  let calls = 0
-  let instructions = ''
-  const worker = createAiJobWorker(
-    createWorkerJobRepository(db),
-    async (input) => {
-      calls += 1
-      instructions = input.instructions
-      return responsesGenerator(async () =>
-        modelStream({
-          snapshot: edited,
-          changes: [
-            {
-              food_id: rice.id,
-              ingredient_id: null,
-              before: '一碗',
-              after: '未食用',
-              display_text: '米饭未食用',
-              status: 'modify',
-            },
-          ],
-          unresolved: [],
-          summary: '已记下米饭没吃。',
-        }),
-      )(input)
-    },
-    prompts,
-  )
-  const message = '我没吃。'
-  const first = await readSubmission(await submit(user, inputFor(fixture, message)))
-  await worker.processJob(first.job.id, queueName, 1)
-  const firstResult = await detail(user, first.job.id)
-  const result = mealEditResultSchema.parse(firstResult.result)
-  const question = '你是这餐都没吃，还是只没吃米饭或青菜？'
-  assert.equal(firstResult.job.status, 'succeeded')
-  assert.deepEqual(
-    [result.editStatus, result.resultSnapshotId, result.response.changes, result.response.unresolved],
-    ['unchanged', null, [], [question]],
-  )
-  assert.equal(calls, 0)
-  assert.deepEqual(await getInvocations(first.job.id), [])
-  assert.deepEqual(
-    (await getSnapshots(meal.id)).map(({ id }) => id),
-    [snapshot.id],
-  )
-  const synced = await readSyncedMeal(user, original.syncSeq, meal.id)
-  assert.equal(synced.data.currentSnapshotId, snapshot.id)
-  assert.deepEqual(synced.data.edits[0]?.response?.unresolved, [question])
-
-  const followUp = { previousMessage: message, question }
-  const next = await readSubmission(
-    await submit(user, {
-      ...inputFor(fixture, '只没吃米饭'),
-      followUp,
-    }),
-  )
-  await worker.processJob(next.job.id, queueName, 1)
-  assert.equal((await detail(user, next.job.id)).job.status, 'succeeded')
-  assert.equal(calls, 1)
-  assert.ok(instructions.includes(JSON.stringify(followUp)))
-  const [, v2] = await getSnapshots(meal.id)
-  assert.equal(v2.snapshotJson.foods[0].eaten, false)
-  assert.deepEqual(v2.snapshotJson.foods[1], snapshot.snapshotJson.foods[1])
-})
-
 test('明确范围、已有追问或只有一项食物时交给模型', async () => {
   const user = await makeAccount()
   const cases = [
@@ -489,7 +414,6 @@ test('明确范围、已有追问或只有一项食物时交给模型', async ()
           snapshot: null,
           changes: [],
           unresolved: [],
-          summary: '收到。',
         }),
       )(input)
     },
@@ -534,7 +458,6 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
       },
     ],
     unresolved: [],
-    summary: '已记录米饭只吃了一半。',
   }
   const first = await readSubmission(await submit(user, inputFor(fixture, ' ' + message + ' ')))
   const calls: Record<string, unknown>[] = []
@@ -547,8 +470,7 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
         : {
             snapshot: null,
             changes: [],
-            unresolved: [followUp.question],
-            summary: '请确认青菜的食用情况。',
+            unresolved: ['请说明青菜是否食用'],
           },
     )
   })
@@ -598,7 +520,6 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
         },
       ],
       unresolved: [],
-      summary: modelOutput.summary,
     },
   })
   const synced = await readSyncedMeal(user, meal.syncSeq, meal.id)
@@ -621,7 +542,7 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
   const secondResult = await waitForResult(user, second.job.id)
   assert.deepEqual(
     [secondResult.editId, secondResult.editStatus, secondResult.resultSnapshotId, secondResult.response.unresolved],
-    [second.editId, 'unchanged', null, [followUp.question]],
+    [second.editId, 'unchanged', null, ['请说明青菜是否食用']],
   )
   assert.deepEqual((await getEdit(second.editId)).followUpContextJson, followUp)
   assert.equal(calls.length, 2)

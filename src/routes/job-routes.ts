@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用会话鉴权、任务请求契约和任务服务。
- * [OUTPUT]: 注册入谱、识图、摆盘、营养和对话修改的提交与查询接口。
+ * [OUTPUT]: 注册分诊确认、入谱、识图、摆盘、营养和对话修改接口。
  * [POS]: 解析 HTTP 参数和状态码。对话修改响应附带编辑 ID。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,11 +9,13 @@ import type { ZodType } from 'zod'
 import { AppError } from '../lib/errors.js'
 import { type AuthEnv, createAuthMiddleware } from '../middleware/auth-middleware.js'
 import {
+  confirmTriageSchema,
   createMealEditJobSchema,
   createMealImageAnalysisJobSchema,
   createPlatingRecognitionJobSchema,
   createRecipeGenerateJobSchema,
   createRecipeNutritionJobSchema,
+  createRecipeTriageJobSchema,
   jobIdParamSchema,
   listJobsQuerySchema,
 } from '../schemas/jobs.js'
@@ -35,6 +37,17 @@ export function createJobRoutes(auth: AuthService, jobs: ReturnType<typeof creat
     const input = validate(createRecipeGenerateJobSchema, body)
     const { job, created } = await jobs.submit(c.var.auth.userId, input)
     return c.json({ job }, created ? 202 : 200)
+  })
+  routes.post('/jobs/recipe-triage', requireAuth, async (c) => {
+    const input = validate(createRecipeTriageJobSchema, await c.req.json().catch(() => undefined))
+    const { job, created } = await jobs.submitTriage(c.var.auth.userId, input)
+    return c.json({ job }, created ? 202 : 200)
+  })
+  routes.post('/jobs/recipe-triage/:id/confirm', requireAuth, async (c) => {
+    const { id } = validate(jobIdParamSchema, c.req.param())
+    const input = validate(confirmTriageSchema, await c.req.json().catch(() => undefined))
+    const { created, ...result } = await jobs.confirmTriage(c.var.auth.userId, id, input)
+    return c.json(result, created ? 202 : 200)
   })
   routes.post('/jobs/meal-image-analysis', requireAuth, async (c) => {
     const { clientRequestId, retryOfJobId, ...payload } = validate(

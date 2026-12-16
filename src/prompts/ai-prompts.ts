@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 读取版本化提示词及食记冻结输入、营养快照和追问。
- * [OUTPUT]: 提供提示词版本、启动校验和渲染。食记编辑将快照转换为 snake_case。
+ * [OUTPUT]: 加载最新提示词并校验模板。食记编辑将无点评快照转换为 snake_case。
  * [POS]: Worker 注册视觉、营养和对话修改队列前加载指令。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,11 +8,11 @@ import { readFile } from 'node:fs/promises'
 import type { MealInitialInput } from '../schemas/meal.js'
 import type { MealEditFollowUpContext, MealNutritionSnapshot, MealNutritionTotals } from '../schemas/meal-nutrition.js'
 
-export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v1.2.0'
+export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v1.2.1'
 export const PLATING_PROMPT_VERSION = 'object-recognition-and-plating-prompt-v1.1.0'
-export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v1.0.0'
+export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v1.0.2'
 
-export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v1.0.1'
+export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v1.0.2'
 const mealEditPlaceholders = ['{{snapshot}}', '{{message}}', '{{follow_up}}'] as const
 
 export async function loadAiPrompts(directory = new URL('../../prompts/', import.meta.url)) {
@@ -77,7 +77,6 @@ function toPromptItem(item: NutritionItem) {
 export function toMealEditPromptSnapshot(snapshot: MealNutritionSnapshot) {
   return {
     name: snapshot.name,
-    summary: snapshot.summary,
     foods: snapshot.foods.map((food) => ({
       ...toPromptItem(food),
       quantity_text: food.quantityText,

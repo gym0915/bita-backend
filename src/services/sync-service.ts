@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用多实体同步仓储、响应契约及可选媒体清理回调。
  * [OUTPUT]: 提交推送变更并清理对象。返回增量、首屏快照和历史回填。
- * [POS]: 增量、冲突、引导和回填共用食谱与食记序列化。
+ * [POS]: 增量、冲突、引导和回填共用食谱与食记序列化。食记不输出点评。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { z } from 'zod'
@@ -60,7 +60,6 @@ function serializeMeal(
     recognitionInputRole,
     images,
     edible,
-    initialSummary,
     imageRecognitionStatus,
     currentSnapshotId,
   } = record
@@ -83,7 +82,6 @@ function serializeMeal(
           plating: record.platingJson,
           pendingStickerBounds: record.pendingStickerBoundsJson,
           edible,
-          initialSummary,
           imageRecognitionStatus,
           currentSnapshotId,
           nutritionAnalyses: record.nutritionAnalyses.map(

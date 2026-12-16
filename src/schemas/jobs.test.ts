@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 node:test 和任务请求与响应契约。
- * [OUTPUT]: 验证原文、占位盘图 UUID、状态筛选、分页与响应字段。
+ * [OUTPUT]: 验证原文、占位盘图 UUID、状态筛选与菜名和进度响应。
  * [POS]: 覆盖任务 API 共用的数据契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   createRecipeGenerateJobSchema,
+  createRecipeTriageJobSchema,
   jobDetailResponseSchema,
   jobIdParamSchema,
   listJobsQuerySchema,
@@ -24,6 +25,12 @@ test('提交任务时清理原文两端的空白并接受重试 UUID', () => {
   assert.deepEqual(createRecipeGenerateJobSchema.parse(input), { ...input, sourceText: '清蒸鲈鱼' })
   const maxLength = '鱼'.repeat(MAX_RECIPE_SOURCE_TEXT_LENGTH)
   assert.equal(createRecipeGenerateJobSchema.parse({ sourceText: maxLength, clientRequestId }).sourceText, maxLength)
+})
+
+test('只有入谱重试可以省略原文', () => {
+  assert.equal(createRecipeGenerateJobSchema.safeParse({ clientRequestId, retryOfJobId: id }).success, true)
+  assert.equal(createRecipeGenerateJobSchema.safeParse({ clientRequestId }).success, false)
+  assert.equal(createRecipeTriageJobSchema.safeParse({ clientRequestId, retryOfJobId: id }).success, false)
 })
 
 test('入谱任务接受空值或 UUID 占位盘图 ID，并统一小写', () => {
@@ -77,6 +84,8 @@ const job = {
   clientRequestId,
   retryOfJobId: null,
   resultRecipeId: null,
+  displayTitle: null,
+  progressStage: null,
   errorCode: null,
   errorMessage: null,
   attemptCount: 0,

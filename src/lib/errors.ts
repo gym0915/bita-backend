@@ -15,6 +15,8 @@ export const errors = {
   TAKEOVER_TOKEN_INVALID: { status: 401, message: '接管凭证无效或已过期' },
   TAKEOVER_CONFLICT: { status: 409, message: '登录状态已变化，请重新登录' },
   JOB_NOT_FOUND: { status: 404, message: '任务不存在' },
+  TRIAGE_ALREADY_CONFIRMED: { status: 409, message: '分诊任务已经确认' },
+  TRIAGE_NOT_READY: { status: 409, message: '分诊任务不能确认' },
   JOB_RETRY_NOT_ALLOWED: { status: 409, message: '仅失败状态的任务支持重试' },
   IDEMPOTENCY_CONFLICT: { status: 409, message: 'clientRequestId 已被其他内容使用' },
   TOO_MANY_ACTIVE_JOBS: { status: 429, message: '同时整理中的食谱数量已达上限，请等待完成后再试' },

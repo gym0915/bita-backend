@@ -163,7 +163,6 @@ export const mealSyncServerDataSchema = z.strictObject({
   title: z.string().nullable(),
   images: z.array(mealSyncedImageSchema),
   edible: z.boolean().nullable(),
-  initialSummary: z.string().nullable(),
   imageRecognitionStatus: z.enum(MEAL_RECOGNITION_STATUSES).nullable(),
   currentSnapshotId: z.uuid().nullable(),
   nutritionAnalyses: z.array(mealSyncedNutritionAnalysisSchema),

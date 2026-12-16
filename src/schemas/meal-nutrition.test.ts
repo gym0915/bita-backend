@@ -41,7 +41,7 @@ const food = {
   assumption: null,
   ingredients: [ingredient],
 }
-const snapshot = { name: '早餐', summary: '', foods: [food] }
+const snapshot = { name: '早餐', foods: [food] }
 
 test('营养快照接受未知营养与零克重，食材角色默认为 main', () => {
   const parsed = mealNutritionSnapshotSchema.parse({
@@ -117,8 +117,10 @@ test('编辑响应校验变更标识、状态与展示文案', () => {
     displayText: '减为半份',
     status: 'modify',
   }
-  const result = { changes: [change], unresolved: [], summary: '已减为半份' }
+  const result = { changes: [change], unresolved: [] }
   assert.deepEqual(mealEditResponsePayloadSchema.parse(result), result)
+  assert.deepEqual(mealEditResponsePayloadSchema.parse({ ...result, summary: '忽略' }), result)
+  assert.ok(!Object.hasOwn(mealNutritionSnapshotSchema.parse({ ...snapshot, summary: '忽略' }), 'summary'))
   for (const overrides of [{ foodId: 'bad' }, { status: 'failed' }, { displayText: ' ' }]) {
     assert.equal(
       mealEditResponsePayloadSchema.safeParse({ ...result, changes: [{ ...change, ...overrides }] }).success,

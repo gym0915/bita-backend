@@ -36,7 +36,6 @@ function makeSnapshot(): MealNutritionSnapshot {
   }
   return {
     name: '午餐',
-    summary: '炒蛋配米饭',
     foods: [
       {
         ...food,
@@ -82,7 +81,6 @@ function reply(base: MealNutritionSnapshot, changes: ReturnType<typeof change>[]
   return {
     snapshot: toMealEditPromptSnapshot(base),
     changes,
-    summary: ' 已处理 ',
     unresolved: [' 其他食物也没有吃吗？ ', '   '],
   }
 }
@@ -91,23 +89,38 @@ function invalid(raw: unknown, base: MealNutritionSnapshot) {
   assert.throws(() => validateMealEditOutput(raw, base), { message: 'AI_OUTPUT_INVALID' })
 }
 
-test('空快照返回追问并归一化文案', () => {
+test('无关输入返回空的未解决事项', () => {
   const base = makeSnapshot()
   const result = validateMealEditOutput(
     {
       ...reply(base, [change('keep', foodId.toUpperCase(), ingredientId.toUpperCase())]),
       snapshot: null,
+      unresolved: [],
     },
     base,
   )
   assert.deepEqual(result, {
     snapshot: null,
     response: {
-      summary: '已处理',
-      unresolved: ['其他食物也没有吃吗？'],
-      changes: [{ foodId, ingredientId, status: 'keep', before: '原记录', after: '更新后', displayText: '已处理' }],
+      unresolved: [],
+      changes: [],
     },
   })
+})
+
+test('模糊意图保留一条裁剪后的操作建议', () => {
+  const base = makeSnapshot()
+  const suggestion = '请说明具体没有吃哪道菜或食材' + '补'.repeat(40)
+  for (const snapshot of [null, toMealEditPromptSnapshot(base)]) {
+    const result = validateMealEditOutput(
+      { snapshot, changes: [], unresolved: ['  ', ` ${suggestion} `, '请说明食用量'] },
+      base,
+    )
+    assert.deepEqual(result, {
+      snapshot: null,
+      response: { changes: [], unresolved: [Array.from(suggestion).slice(0, 40).join('')] },
+    })
+  }
 })
 
 test('拒绝缺少必填字段或不合契约的顶层响应', () => {
@@ -118,8 +131,6 @@ test('拒绝缺少必填字段或不合契约的顶层响应', () => {
     'not JSON',
     { ...valid, snapshot: undefined },
     { ...valid, snapshot: [] },
-    { ...valid, summary: '  ' },
-    { ...valid, summary: 5 },
     { ...valid, unresolved: null },
     { ...valid, unresolved: [1] },
     { ...valid, changes: null },
@@ -152,19 +163,17 @@ test('拒绝无效声明、大小写重复目标与空快照实质修改', () =>
   for (const changes of invalidChanges) invalid({ ...reply(base), snapshot: null, changes }, base)
 })
 
-test('归一化不变或仅更新摘要的快照', () => {
+test('归一化不变的快照', () => {
   const base = makeSnapshot()
   const raw = reply(base, [change('keep'), change('keep', foodId, anotherIngredientId)])
   assert.equal(validateMealEditOutput(raw, base).snapshot, null)
-  raw.snapshot.summary = '模型改写的摘要'
   assert.equal(validateMealEditOutput(raw, base).snapshot, null)
 })
 
-test('纯改名保留食物和原摘要，忽略模型为餐名添加的食物级变更', () => {
+test('纯改名保留食物，忽略模型为餐名添加的食物级变更', () => {
   const base = makeSnapshot()
   const raw = reply(base)
   raw.snapshot.name = '  今日午餐  '
-  raw.snapshot.summary = '模型补写摘要'
   const expected = { ...base, name: '今日午餐' }
   assert.deepEqual(validateMealEditOutput(raw, base).snapshot, expected)
   raw.changes = [{ ...change(), before: base.name, after: expected.name }]

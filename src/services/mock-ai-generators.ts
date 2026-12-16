@@ -27,7 +27,7 @@ function mockMealEdit(job: Extract<Request, { jobType: 'meal_edit' }>, tamper: b
   const food = snapshot.foods.find((item) => !item.is_deleted)
   if (tamper && food) {
     food.name += '（未声明的修改）'
-    return { snapshot, changes: [], unresolved: [], summary: '已修改食记。' }
+    return { snapshot, changes: [], unresolved: [] }
   }
 
   const hasIntake =
@@ -37,8 +37,7 @@ function mockMealEdit(job: Extract<Request, { jobType: 'meal_edit' }>, tamper: b
     return {
       snapshot: null,
       changes: [],
-      unresolved: ['其他食物也没有吃吗？'],
-      summary: '需要确认其余食物的食用情况。',
+      unresolved: [],
     }
   }
   const half = (value: number | null) => (value === null ? null : value / 2)
@@ -49,7 +48,6 @@ function mockMealEdit(job: Extract<Request, { jobType: 'meal_edit' }>, tamper: b
   food.nutrition.fat_g = half(food.nutrition.fat_g)
   food.nutrition.carbs_g = half(food.nutrition.carbs_g)
   food.nutrition.fiber_g = half(food.nutrition.fiber_g)
-  snapshot.summary = `已将${food.name}的摄入量减半。`
   return {
     snapshot,
     changes: [
@@ -59,11 +57,10 @@ function mockMealEdit(job: Extract<Request, { jobType: 'meal_edit' }>, tamper: b
         status: 'modify',
         before: `原摄入量${before === null ? '' : `${before}g`}`,
         after: '减半',
-        display_text: snapshot.summary,
+        display_text: `已将${food.name}的摄入量减半。`,
       },
     ],
     unresolved: [],
-    summary: snapshot.summary,
   }
 }
 
@@ -83,7 +80,6 @@ function mockContent(job: Request, fault: MockFault | undefined) {
   if (job.jobType === 'meal_image_analysis') {
     return {
       name: inedible ? '杯垫' : '番茄炒蛋',
-      summary: inedible ? '图中物体不可食用。' : '番茄和鸡蛋。',
       edible: !inedible,
       foods: inedible
         ? []
@@ -106,7 +102,6 @@ function mockContent(job: Request, fault: MockFault | undefined) {
   const name = source.name ?? '食谱成品'
   return {
     name,
-    summary: '食谱成品营养估算。',
     edible: true,
     foods: [
       {
@@ -117,7 +112,11 @@ function mockContent(job: Request, fault: MockFault | undefined) {
         weight_adjustment_g: null,
         weight_adjustment_reason: '',
         nutrition,
-        ingredients: source.ingredients.map(({ name, category }) => ({ name, category: category ?? null })),
+        ingredients: source.ingredients.map(({ name, category }) => ({
+          name,
+          category: category ?? null,
+          role: 'main',
+        })),
         ingredient_analysis: source.ingredients.map(({ id, amounts }) => ({
           ingredient_id: id,
           amounts: amounts.flatMap(({ id: amountId }) =>

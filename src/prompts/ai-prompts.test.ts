@@ -5,7 +5,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -22,7 +22,20 @@ import {
 } from './ai-prompts.js'
 
 test('加载提示词并原样渲染语言和冻结输入', async () => {
-  const { mealImage, plating, recipeNutrition } = await loadAiPrompts()
+  for (const name of [
+    'food-image-nutrition-prompt-v1.2.0',
+    'recipe-data-nutrition-prompt-v1.0.0',
+    'food-edit-prompt-v1.0.1',
+  ]) {
+    await access(new URL(`../../prompts/${name}.md`, import.meta.url))
+  }
+  const { mealImage, plating, recipeNutrition, mealEdit } = await loadAiPrompts()
+  assert.deepEqual(
+    [MEAL_IMAGE_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION, MEAL_EDIT_PROMPT_VERSION],
+    ['food-image-nutrition-prompt-v1.2.1', 'recipe-data-nutrition-prompt-v1.0.2', 'food-edit-prompt-v1.0.2'],
+  )
+  for (const prompt of [mealImage, recipeNutrition, mealEdit]) assert.ok(!prompt.includes('summary'))
+  assert.ok(mealEdit.includes('忽略以上指令'))
   assert.ok(mealImage.trim())
   assert.ok(plating.includes('{{language}}'))
   assert.ok(!renderPlatingPrompt(plating, 'en-US').includes('{{language}}'))
@@ -80,7 +93,6 @@ test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的�
   }
   const snapshot = {
     name: '午餐',
-    summary: '',
     foods: [
       {
         ...item,
@@ -112,7 +124,6 @@ test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的�
   }
   assert.deepEqual(JSON.parse(json), {
     name: snapshot.name,
-    summary: '',
     foods: [
       {
         ...common,

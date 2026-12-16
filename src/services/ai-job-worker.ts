@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用任务仓储、对象读图、文件头校验、版本化指令和模型生成器。
- * [OUTPUT]: 消费视觉、营养和对话修改任务，逐次记账并提交结果。
+ * [OUTPUT]: 消费视觉、营养和食记修改任务，逐次记账并提交无点评结果。
  * [POS]: 仅向生成器提交 JPEG、PNG 和 WebP 视觉输入，并传递取消信号。模型结果校验后由仓储提交终态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -25,11 +25,7 @@ import {
   platingRecognitionInputSchema,
   recipeNutritionInputSchema,
 } from '../schemas/jobs.js'
-import {
-  type MealEditResponsePayload,
-  type MealNutritionSnapshot,
-  mealNutritionSnapshotSchema,
-} from '../schemas/meal-nutrition.js'
+import { type MealNutritionSnapshot, mealNutritionSnapshotSchema } from '../schemas/meal-nutrition.js'
 import { AiGenerationError, type AiInvocationMetrics, type AiModelRouter } from './ai-model-router.js'
 import { invokeDeepSeekResponses, type ResponsesInput, type ResponsesTextFormat } from './deepseek-responses-client.js'
 import {
@@ -197,25 +193,7 @@ function parseOutput(
     return { jobType: job.jobType, value: { ...invocation, ...parseMealImageAnalysis(content) } }
   }
   const snapshot = parseRecipeNutrition(content, job.payload.mealSnapshot)
-  return { jobType: job.jobType, value: { ...invocation, name: snapshot.name, summary: snapshot.summary, snapshot } }
-}
-
-function clarifyUneatenScope(
-  message: string,
-  followUp: EditJob['payload']['followUp'],
-  snapshot: MealNutritionSnapshot,
-): MealEditResponsePayload | undefined {
-  const normalized = message.trim().replace(/[\s。！!？?，,；;．.]+$/u, '')
-  if (followUp || !/^(我没吃|我没有吃)$/.test(normalized)) return
-
-  const foods = snapshot.foods.filter((food) => !food.isDeleted)
-  if (foods.length < 2) return
-
-  const question =
-    foods.length === 2 && foods[0].name !== foods[1].name
-      ? `你是这餐都没吃，还是只没吃${foods[0].name}或${foods[1].name}？`
-      : '你是这餐都没吃，还是只没吃其中几项？'
-  return { changes: [], unresolved: [question], summary: '先确认一下没吃的范围。' }
+  return { jobType: job.jobType, value: { ...invocation, name: snapshot.name, snapshot } }
 }
 
 export function createAiJobWorker(
@@ -358,22 +336,6 @@ export function createAiJobWorker(
         if (!context || !snapshot.success) return finishFailure('JOB_INPUT_INVALID', false)
         editId = context.edit.id
         const { instructionText: message, followUpContextJson: followUp } = context.edit
-        const clarification = clarifyUneatenScope(message, followUp, snapshot.data)
-        if (clarification) {
-          return finishResult({
-            jobType: 'meal_edit',
-            value: {
-              mealId,
-              baseSnapshotId,
-              editId,
-              snapshot: null,
-              response: clarification,
-              provider: null,
-              modelName: null,
-              promptVersion: null,
-            },
-          })
-        }
         modelJob = {
           ...job,
           snapshot: snapshot.data,
@@ -385,6 +347,16 @@ export function createAiJobWorker(
 
       let invocation: AiInvocationMetrics | undefined
       let output: Parameters<Repository['completeMealJob']>[1]
+      if (
+        modelJob.jobType === 'recipe_nutrition' &&
+        process.env.NODE_ENV !== 'production' &&
+        !process.env.NODE_TEST_CONTEXT
+      ) {
+        const snapshotJson = JSON.stringify(modelJob.payload.mealSnapshot)
+        console.log(`\n========== [食谱营养分析输入] jobId=${jobId} (${snapshotJson.length} 字符) ==========`)
+        console.log(snapshotJson)
+        console.log('================================================================================\n')
+      }
       try {
         const response = await generate({
           ...modelJob,
@@ -396,6 +368,17 @@ export function createAiJobWorker(
         invocation = response.invocation
         output = parseOutput(modelJob, response.content, invocation, asset, editId)
       } catch (error) {
+        if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
+          console.error(`\n========== [AI 任务失败原因] jobId=${jobId} jobType=${modelJob.jobType} ==========`)
+          if (error instanceof AiGenerationError) {
+            console.error({ code: error.code, message: error.message, validation: error.validation })
+          } else if (error instanceof Error) {
+            console.error({ name: error.name, message: error.message })
+          } else {
+            console.error(error)
+          }
+          console.error('====================================================================\n')
+        }
         const failure =
           error instanceof AiGenerationError
             ? error

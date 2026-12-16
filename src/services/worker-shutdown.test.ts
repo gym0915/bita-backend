@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用中断信号、模拟生成器、Responses 流和任务仓储替身。
- * [OUTPUT]: 验证请求取消、重试、最终失败及调用记账。
+ * [OUTPUT]: 验证请求取消、失败记账、菜名锁定和进度写入。
  * [POS]: 独立验证 Worker 停机时的模型请求取消路径。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -146,3 +146,38 @@ for (const terminal of [false, true]) {
     )
   })
 }
+
+test('食谱 Worker 锁定菜名并按序写入进度，忽略写入失败', async () => {
+  const stages: string[] = []
+  const mock = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false })
+  let savedName = ''
+  const repository = {
+    claimJob: async () => ({
+      kind: 'claimed',
+      userId: 'user',
+      sourceText: '原文',
+      title: '确定菜名',
+      plateSeedId: null,
+      attemptCount: 1,
+      maxAttempts: 2,
+    }),
+    updateProgressStage: async (_jobId: string, stage: string) => {
+      stages.push(stage)
+      if (stage === 'extracting_ingredients') throw new Error('数据库故障')
+    },
+    recordInvocation: async () => {},
+    completeJob: async ({ content }: { content: { name: string } }) => {
+      savedName = content.name
+    },
+  } as unknown as Repository
+  const worker = createRecipeJobWorker(repository, async (input) => {
+    assert.equal(input.sourceText, '【确定菜名】确定菜名\n\n原文')
+    input.onProgressStage?.('thinking')
+    input.onProgressStage?.('extracting_ingredients')
+    input.onProgressStage?.('structuring_steps')
+    return mock(input)
+  })
+  await worker.processJob('job')
+  assert.equal(savedName, '确定菜名')
+  assert.deepEqual(stages, ['thinking', 'extracting_ingredients', 'structuring_steps', 'saving'])
+})

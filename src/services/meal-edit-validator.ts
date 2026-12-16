@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用模型 JSON、基准营养快照和营养契约。
- * [OUTPUT]: 提供归一化快照、变更声明与脱敏拒绝原因。
+ * [OUTPUT]: 提供无点评快照、变更声明与脱敏拒绝原因。无变更时保留一条待澄清建议。
  * [POS]: Worker 写入营养版本前的模型输出边界。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -51,7 +51,7 @@ const rawFood = rawItem.extend({
 })
 const { before, after, status, foodId, ingredientId, displayText } = mealEditChangeSchema.shape
 const rawOutput = z.object({
-  snapshot: z.object({ name: z.string().trim().min(1), foods: z.array(rawFood), summary: z.string() }).nullable(),
+  snapshot: z.object({ name: z.string().trim().min(1), foods: z.array(rawFood) }).nullable(),
   changes: z
     .array(
       z.object({
@@ -65,7 +65,6 @@ const rawOutput = z.object({
     )
     .refine((changes) => changes.every((change) => change.status === 'add' || change.before !== null)),
   unresolved: z.array(z.string().trim()).transform((items) => items.filter(Boolean)),
-  summary: z.string().trim().min(1),
 })
 
 export class MealEditValidationError extends Error {
@@ -275,7 +274,8 @@ export function validateMealEditOutput(
 } {
   const parsed = rawOutput.safeParse(raw)
   if (!parsed.success) schemaFailure('OUTPUT_SCHEMA', parsed.error)
-  const { snapshot, summary, unresolved } = parsed.data
+  const { snapshot, unresolved } = parsed.data
+  const noChangeUnresolved = unresolved.slice(0, 1).map((item) => Array.from(item).slice(0, 40).join(''))
   const baseFoods = byId(baseSnapshot.foods)
   const baseIds = new Map(
     baseSnapshot.foods.flatMap((food) => [food, ...food.ingredients]).map(({ id }) => [id.toLowerCase(), id]),
@@ -304,7 +304,7 @@ export function validateMealEditOutput(
         `changes.${index}`,
       )
     }
-    return { snapshot: null, response: { changes, summary, unresolved } }
+    return { snapshot: null, response: { changes: [], unresolved: noChangeUnresolved } }
   }
 
   const foods = snapshot.foods.map((food, index) =>
@@ -354,8 +354,9 @@ export function validateMealEditOutput(
     ),
   }
 
-  const response = { changes, summary, unresolved }
+  const response = { changes, unresolved }
   if (!isDeepStrictEqual(next.foods, baseSnapshot.foods)) return { snapshot: next, response }
-  if (next.name === baseSnapshot.name) return { snapshot: null, response }
-  return { snapshot: { ...next, summary: baseSnapshot.summary }, response }
+  if (next.name === baseSnapshot.name)
+    return { snapshot: null, response: { changes: [], unresolved: noChangeUnresolved } }
+  return { snapshot: next, response }
 }
