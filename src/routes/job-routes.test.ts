@@ -373,14 +373,15 @@ test('只允许关联本账号的失败食谱生成任务', async () => {
 })
 
 test('详情返回状态和可见食谱，列表支持状态、分页和稳定排序', async () => {
-  const queued = await seedJob(accountA, { createdAt: new Date('2026-01-01T00:00:00Z') })
+  const now = Date.now()
+  const queued = await seedJob(accountA, { createdAt: new Date(now - 40_000) })
   const failed = await seedJob(accountA, {
     status: 'failed',
-    createdAt: new Date('2026-01-02T00:00:00Z'),
+    createdAt: new Date(now - 30_000),
     errorCode: 'RECIPE_GENERATE_FAILED',
     errorMessage: '食谱生成失败',
   })
-  const succeeded = await seedJob(accountA, { status: 'succeeded', createdAt: new Date('2026-01-03T00:00:00Z') })
+  const succeeded = await seedJob(accountA, { status: 'succeeded', createdAt: new Date(now - 20_000) })
   const content = recipeContentSchema.parse({
     name: sourceText,
     servings: { stated: null, estimated_people: 1 },
@@ -467,13 +468,14 @@ test('详情返回状态和可见食谱，列表支持状态、分页和稳定�
   const deleted = await readJobResponse(await request(`${basePath}/${succeeded}`, accountA), 200)
   assert.equal(deleted.resultRecipeId, recipe.id)
 
-  const sameTime = new Date('2026-01-04T00:00:00Z')
+  const sameTime = new Date(now - 10_000)
   const fixtures = Array.from({ length: 21 }, (_, i) => ({
     userId: accountA.id,
     jobType: 'recipe_generate' as const,
     clientRequestId: randomUUID(),
     inputPayload: { sourceText },
     status: i % 2 ? ('processing' as const) : ('queued' as const),
+    startedAt: i % 2 ? sameTime : null,
     createdAt: sameTime,
   }))
   const inserted = await db.insert(aiJobs).values(fixtures).returning({ id: aiJobs.id, status: aiJobs.status })

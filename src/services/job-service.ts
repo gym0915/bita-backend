@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 使用任务仓储、配额策略、任务契约和食谱版本。
- * [OUTPUT]: 校验重试来源和继承输入后的幂等载荷。确认分诊并返回脱敏候选、菜名和进度。
+ * [INPUT]: 使用任务仓储、超时懒判定、配额策略、任务契约和食谱版本。
+ * [OUTPUT]: 校验重试和继承输入后的幂等载荷。读、提交和分诊确认前触发超时懒判定。
  * [POS]: 向提交事务传入并发槽位、配额策略和尝试次数。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -86,6 +86,7 @@ export function createJobService(
     mealJobMaxAttempts = 2,
     checkQuota = async () => {},
     resolveMaxActiveJobs = async () => userMaxActiveJobs,
+    expireUserJobs = async () => {},
   }: {
     userMaxActiveJobs: number
     recipeJobMaxAttempts: number
@@ -93,10 +94,12 @@ export function createJobService(
     mealJobMaxAttempts?: number
     checkQuota?: (userId: string, jobType: AiJobType) => Promise<void>
     resolveMaxActiveJobs?: MaxActiveJobsResolver
+    expireUserJobs?: (userId: string) => Promise<unknown>
   },
 ) {
   async function submitJob(input: Parameters<JobRepository['submit']>[0]) {
     const { userId, jobType, payload, retryOfJobId } = input
+    await expireUserJobs(userId)
     const isRecipe = jobType === 'recipe_generate' || jobType === 'recipe_triage'
     const { created, job, editId } = await repository.submit(input, {
       resolveMaxActiveJobs: isRecipe ? resolveMaxActiveJobs : async () => userMaxActiveMealJobs,
@@ -142,12 +145,14 @@ export function createJobService(
       })
     },
     async confirmTriage(userId: string, jobId: string, input: z.infer<typeof confirmTriageSchema>) {
+      await expireUserJobs(userId)
       return repository.confirmTriage(userId, jobId, input, await resolveMaxActiveJobs(userId), recipeJobMaxAttempts)
     },
     submitMealJob(userId: string, input: MealJobInput & { clientRequestId: string; retryOfJobId?: string }) {
       return submitJob({ ...input, userId, maxAttempts: mealJobMaxAttempts })
     },
     async detail(userId: string, id: string) {
+      await expireUserJobs(userId)
       const row = await repository.findOwnedJob(userId, id)
       if (!row) throw new AppError('JOB_NOT_FOUND')
       const job = serializeJob(row)
@@ -173,6 +178,7 @@ export function createJobService(
       return result ? { job, result } : { job }
     },
     async list(userId: string, options: z.infer<typeof listJobsQuerySchema>) {
+      await expireUserJobs(userId)
       const rows = await repository.listJobs(userId, options)
       const remainingSlots = rows.some((row) => row.jobType === 'recipe_triage')
         ? Math.max(0, (await resolveMaxActiveJobs(userId)) - (await repository.activeRecipeCount(userId)))

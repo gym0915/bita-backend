@@ -1,14 +1,14 @@
 /**
- * [INPUT]: 使用数据库、AI 任务入队、认证配置和可选对象存储。
+ * [INPUT]: 使用数据库、AI 任务入队、超时阈值、认证配置和可选对象存储。
  * [OUTPUT]: 组装鉴权、任务、食记重置、同步、媒体与健康检查路由。
- * [POS]: HTTP 入口为各业务服务注入仓储。日志只记录注册路径、状态码和耗时。
+ * [POS]: HTTP 入口为各业务服务注入仓储与超时懒判定。日志只记录注册路径、状态码和耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 
 import { sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { routePath } from 'hono/route'
-import { type getStorageConfig, MEDIA_STORAGE_DEFAULTS } from './config.js'
+import { type getStorageConfig, JOB_TIMEOUT_DEFAULTS, MEDIA_STORAGE_DEFAULTS } from './config.js'
 import type { createDatabase } from './db/client.js'
 import { createS3ObjectStorage, type ObjectStorage } from './lib/object-storage.js'
 import { errorResponse, handleError } from './middleware/error-handler.js'
@@ -24,6 +24,7 @@ import { createMediaRoutes } from './routes/media-routes.js'
 import { createSyncRoutes } from './routes/sync-routes.js'
 import { createAuthService } from './services/auth-service.js'
 import { createJobService } from './services/job-service.js'
+import { createJobTimeoutSweeper } from './services/job-timeout-sweeper.js'
 import { createMealService } from './services/meal-service.js'
 import { createMediaObjectCleanup, createMediaService } from './services/media-service.js'
 import { createSyncService } from './services/sync-service.js'
@@ -37,13 +38,23 @@ export function createApp({
 }: {
   db: ReturnType<typeof createDatabase>['db']
   settings: Parameters<typeof createAuthService>[1] &
-    Parameters<typeof createJobService>[1] & { storage?: ReturnType<typeof getStorageConfig> }
+    Parameters<typeof createJobService>[1] & {
+      jobQueueTimeoutMs?: number
+      jobProcessingStaleMs?: number
+      storage?: ReturnType<typeof getStorageConfig>
+    }
   enqueueRecipeJob: EnqueueRecipeJob
   enqueueAiJob?: EnqueueAiJob
   objectStorage?: ObjectStorage
 }) {
   const auth = createAuthService(createAuthRepository(db), settings)
-  const jobs = createJobService(createJobRepository(db, enqueueRecipeJob, enqueueAiJob), settings)
+  const jobRepo = createJobRepository(db, enqueueRecipeJob, enqueueAiJob)
+  const timeoutSweeper = createJobTimeoutSweeper(jobRepo, {
+    queueTimeoutMs: settings.jobQueueTimeoutMs ?? JOB_TIMEOUT_DEFAULTS.queueTimeoutMs,
+    processingStaleMs: settings.jobProcessingStaleMs ?? JOB_TIMEOUT_DEFAULTS.processingStaleMs,
+  })
+  const expireUserJobs = (userId: string) => timeoutSweeper.expireUser(userId)
+  const jobs = createJobService(jobRepo, { ...settings, expireUserJobs })
   const storage = objectStorage ?? (settings.storage && createS3ObjectStorage(settings.storage))
   const mediaRepo = createMediaRepository(db)
   const sync = createSyncService(
@@ -73,7 +84,7 @@ export function createApp({
   })
   app.route('/api/v1', createAuthRoutes(auth, settings.devAuthEnabled))
   app.route('/api/v1', createJobRoutes(auth, jobs))
-  app.route('/api/v1', createMealRoutes(auth, createMealService(createMealRepository(db))))
+  app.route('/api/v1', createMealRoutes(auth, createMealService(createMealRepository(db), expireUserJobs)))
   app.route('/api/v1', createSyncRoutes(auth, sync))
   if (storage) {
     const mediaConfig = settings.storage ?? MEDIA_STORAGE_DEFAULTS

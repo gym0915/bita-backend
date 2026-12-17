@@ -99,14 +99,31 @@ test('API 无需模型密钥，可配置任务上限与尝试次数', () => {
   const defaults = getConfig(env)
   assert.equal(defaults.userMaxActiveJobs, 5)
   assert.equal(defaults.recipeJobMaxAttempts, 2)
+  assert.equal(defaults.jobQueueTimeoutMs, 120_000)
+  assert.equal(defaults.jobTimeoutSweepIntervalMs, 30_000)
+  assert.equal(defaults.jobProcessingStaleMs, 480_000)
   assert.equal(getConfig({ ...env, USER_MAX_ACTIVE_JOBS: '20' }).userMaxActiveJobs, 20)
   assert.equal(getConfig({ ...env, RECIPE_JOB_MAX_ATTEMPTS: '1' }).recipeJobMaxAttempts, 1)
+  assert.equal(getConfig({ ...env, JOB_QUEUE_TIMEOUT_MS: '15000' }).jobQueueTimeoutMs, 15_000)
+  assert.equal(getConfig({ ...env, JOB_TIMEOUT_SWEEP_INTERVAL_MS: '0' }).jobTimeoutSweepIntervalMs, 0)
+  assert.equal(getConfig({ ...env, AI_TOTAL_TIMEOUT_MS: '180000' }).jobProcessingStaleMs, 300_000)
+  assert.equal(
+    getConfig({ ...env, AI_TOTAL_TIMEOUT_MS: '180000', JOB_PROCESSING_STALE_MS: '60000' }).jobProcessingStaleMs,
+    60_000,
+  )
   for (const [key, value] of [
     ['USER_MAX_ACTIVE_JOBS', '0'],
     ['USER_MAX_ACTIVE_JOBS', '21'],
     ['USER_MAX_ACTIVE_JOBS', '1.5'],
     ['RECIPE_JOB_MAX_ATTEMPTS', '0'],
     ['RECIPE_JOB_MAX_ATTEMPTS', '6'],
+    ['JOB_QUEUE_TIMEOUT_MS', '4999'],
+    ['JOB_QUEUE_TIMEOUT_MS', '600001'],
+    ['JOB_TIMEOUT_SWEEP_INTERVAL_MS', '300001'],
+    ['AI_TOTAL_TIMEOUT_MS', '9999'],
+    ['AI_TOTAL_TIMEOUT_MS', '480001'],
+    ['JOB_PROCESSING_STALE_MS', '9999'],
+    ['JOB_PROCESSING_STALE_MS', '1800001'],
   ]) {
     assert.throws(() => getConfig({ ...env, [key]: value }), new RegExp(key))
   }

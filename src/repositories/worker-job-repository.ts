@@ -1,10 +1,10 @@
 /**
  * [INPUT]: 使用任务、食谱、媒体和调用表，以及食记仓储与同步发号器。
- * [OUTPUT]: 领取任务及菜名、更新整理进度、读取编辑基准并提交任务终态。
- * [POS]: 按尝试次数隔离消费者。在账号锁内提交任务和对应实体或编辑记录。
+ * [OUTPUT]: 领取任务及菜名、更新整理进度、读取编辑基准并按状态和尝试次数提交终态。
+ * [POS]: 按尝试次数隔离消费者并拦截已超时终态覆盖。在账号锁内提交实体和编辑记录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { and, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import { aiJobs, meals, mediaAssets, promptInvocations, recipes } from '../db/schema.js'
 import { AppError, errors } from '../lib/errors.js'
@@ -73,10 +73,6 @@ const [recipeGenerate] = JOB_TYPES
 
 function recipeJob(jobId: string) {
   return and(eq(aiJobs.id, jobId), eq(aiJobs.jobType, recipeGenerate))
-}
-
-function activeRecipeJob(jobId: string) {
-  return and(recipeJob(jobId), inArray(aiJobs.status, ['queued', 'processing']))
 }
 
 export function createWorkerJobRepository(db: Database) {
@@ -341,12 +337,14 @@ export function createWorkerJobRepository(db: Database) {
     completeJob({
       jobId,
       userId,
+      attemptCount,
       sourceText,
       plateSeedId,
       content,
     }: {
       jobId: string
       userId: string
+      attemptCount?: number
       sourceText: string
       plateSeedId?: string | null
       content: RecipeContent
@@ -359,8 +357,21 @@ export function createWorkerJobRepository(db: Database) {
             .from(recipes)
             .where(eq(recipes.sourceJobId, jobId))
           const ownedJob = and(recipeJob(jobId), eq(aiJobs.userId, ownerId))
-          const [job] = await tx.select({ id: aiJobs.id }).from(aiJobs).where(ownedJob)
+          const [job] = await tx
+            .select({ id: aiJobs.id, status: aiJobs.status, attemptCount: aiJobs.attemptCount })
+            .from(aiJobs)
+            .where(ownedJob)
+            .for('update')
           if (!job || (existing && existing.userId !== ownerId)) throw new Error('当前账号的来源任务或食谱无效')
+          if (
+            job.status === 'succeeded' &&
+            existing &&
+            (attemptCount === undefined || job.attemptCount === attemptCount)
+          )
+            return existing.id
+          if (job.status !== 'processing' || (attemptCount !== undefined && job.attemptCount !== attemptCount)) {
+            return null
+          }
 
           let recipeId = existing?.id
           if (!recipeId) {
@@ -394,7 +405,8 @@ export function createWorkerJobRepository(db: Database) {
             .where(
               and(
                 ownedJob,
-                or(ne(aiJobs.status, 'succeeded'), sql`${aiJobs.resultRecipeId} IS DISTINCT FROM ${recipeId}`),
+                eq(aiJobs.status, 'processing'),
+                attemptCount === undefined ? undefined : eq(aiJobs.attemptCount, attemptCount),
               ),
             )
           return recipeId
@@ -405,10 +417,12 @@ export function createWorkerJobRepository(db: Database) {
 
     async markJobFailed({
       jobId,
+      attemptCount,
       errorCode,
       errorMessage,
     }: {
       jobId: string
+      attemptCount?: number
       errorCode: string
       errorMessage: string
     }) {
@@ -421,7 +435,13 @@ export function createWorkerJobRepository(db: Database) {
           completedAt: sql`now()`,
           updatedAt: sql`now()`,
         })
-        .where(activeRecipeJob(jobId))
+        .where(
+          and(
+            recipeJob(jobId),
+            eq(aiJobs.status, 'processing'),
+            attemptCount === undefined ? undefined : eq(aiJobs.attemptCount, attemptCount),
+          ),
+        )
     },
   }
 }
