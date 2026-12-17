@@ -1,23 +1,24 @@
 /**
- * [INPUT]: 使用账号锁、任务、目标实体、编辑记录、媒体表和入队回调。
- * [OUTPUT]: 提交任务、查询账号内任务、确认分诊并同事务派发子任务。
- * [POS]: 复用失败入谱任务的原文、菜名和占位盘图。核对幂等、基准快照、并发槽位与配额。
+ * [INPUT]: 使用账号锁、任务、目标实体、编辑记录、食记与媒体表和入队回调。
+ * [OUTPUT]: 提交任务、查询账号内任务、确认分诊并同事务派发子任务，按阈值原子收口超时任务。
+ * [POS]: 复用失败入谱任务的原文、菜名和占位盘图。核对幂等、基准快照、并发槽位与超时收口联动。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { randomUUID } from 'node:crypto'
-import { and, count, desc, eq, getTableColumns, inArray, isNull, notInArray, sql } from 'drizzle-orm'
+import { and, count, desc, eq, getTableColumns, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm'
 import type { z } from 'zod'
 import type { createDatabase } from '../db/client.js'
 import type { enqueueAiJob, enqueueRecipeGenerateJob } from '../db/queue.js'
 import { aiJobs, mealEdits, meals, mediaAssets, recipes } from '../db/schema.js'
 import { AppError } from '../lib/errors.js'
 import {
+  type AiJobType,
   type confirmTriageSchema,
   type listJobsQuerySchema,
   type MealJobInput,
   triageResultSchema,
 } from '../schemas/jobs.js'
-import { assertNoActiveMealEditInTransaction } from './meal-repository.js'
+import { assertNoActiveMealEditInTransaction, createMealRepository } from './meal-repository.js'
 import { lockUserForSync } from './sync-account-lock.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
@@ -31,6 +32,23 @@ export type EnqueueAiJob = (tx: Transaction, payload: Parameters<typeof enqueueA
 
 const { userId: jobOwner, ...summaryColumns } = getTableColumns(aiJobs)
 const activeStatuses = ['queued', 'processing'] as const
+
+export const JOB_TIMEOUT_ERRORS = {
+  queued: { code: 'JOB_QUEUE_TIMEOUT', message: '服务繁忙，请稍后重试', event: 'job_queue_timed_out' },
+  processing: { code: 'JOB_PROCESSING_TIMEOUT', message: '处理超时，请稍后重试', event: 'job_processing_timed_out' },
+} as const
+
+export type JobTimeoutKind = keyof typeof JOB_TIMEOUT_ERRORS
+export type JobTimeoutThresholds = {
+  queueTimeoutMs: number
+  processingStaleMs: number
+}
+export type ExpiredJobRecord = {
+  jobId: string
+  jobType: AiJobType
+  kind: JobTimeoutKind
+  errorCode: (typeof JOB_TIMEOUT_ERRORS)[JobTimeoutKind]['code']
+}
 
 type Submission = {
   userId: string
@@ -98,6 +116,116 @@ async function validateTarget(tx: Transaction, input: Submission & MealJobInput)
 }
 
 export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJob, enqueueAi?: EnqueueAiJob) {
+  const mealRepository = createMealRepository(db)
+
+  function computeCutoffs(now: Date, thresholds: JobTimeoutThresholds) {
+    return {
+      queueCutoff: new Date(now.getTime() - thresholds.queueTimeoutMs),
+      processingCutoff: new Date(now.getTime() - thresholds.processingStaleMs),
+    }
+  }
+
+  async function expireUserTimedOutJobsInTransaction(
+    userId: string,
+    thresholds: JobTimeoutThresholds,
+    now: Date,
+  ): Promise<ExpiredJobRecord[]> {
+    const { queueCutoff, processingCutoff } = computeCutoffs(now, thresholds)
+    return db.transaction(
+      async (tx) => {
+        await lockUserForSync(tx, userId)
+        const returningColumns = {
+          id: aiJobs.id,
+          jobType: aiJobs.jobType,
+          targetEntityType: aiJobs.targetEntityType,
+          targetEntityId: aiJobs.targetEntityId,
+        }
+        const expiredQueued = await tx
+          .update(aiJobs)
+          .set({
+            status: 'failed',
+            errorCode: JOB_TIMEOUT_ERRORS.queued.code,
+            errorMessage: JOB_TIMEOUT_ERRORS.queued.message,
+            completedAt: now,
+            updatedAt: now,
+          })
+          .where(and(eq(aiJobs.userId, userId), eq(aiJobs.status, 'queued'), lt(aiJobs.createdAt, queueCutoff)))
+          .returning(returningColumns)
+
+        const expiredProcessing = await tx
+          .update(aiJobs)
+          .set({
+            status: 'failed',
+            errorCode: JOB_TIMEOUT_ERRORS.processing.code,
+            errorMessage: JOB_TIMEOUT_ERRORS.processing.message,
+            completedAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(aiJobs.userId, userId),
+              eq(aiJobs.status, 'processing'),
+              lt(sql`coalesce(${aiJobs.startedAt}, ${aiJobs.updatedAt}, ${aiJobs.createdAt})`, processingCutoff),
+            ),
+          )
+          .returning(returningColumns)
+
+        const expiredRows = [
+          ...expiredQueued.map((row) => ({
+            ...row,
+            kind: 'queued' as const,
+            errorCode: JOB_TIMEOUT_ERRORS.queued.code,
+          })),
+          ...expiredProcessing.map((row) => ({
+            ...row,
+            kind: 'processing' as const,
+            errorCode: JOB_TIMEOUT_ERRORS.processing.code,
+          })),
+        ]
+        if (expiredRows.length === 0) return []
+
+        const affectedInitialAnalysisMealIds = new Set<string>()
+        for (const row of expiredRows) {
+          if (row.jobType === 'meal_edit') {
+            await mealRepository.markMealEditFailedInTransaction(tx, {
+              userId,
+              jobId: row.id,
+              errorCode: row.errorCode,
+            })
+          } else if (
+            (row.jobType === 'meal_image_analysis' || row.jobType === 'recipe_nutrition') &&
+            row.targetEntityType === 'meal' &&
+            row.targetEntityId
+          ) {
+            affectedInitialAnalysisMealIds.add(row.targetEntityId)
+          }
+        }
+
+        for (const mealId of affectedInitialAnalysisMealIds) {
+          const [otherAnalysis] = await tx
+            .select({ id: aiJobs.id })
+            .from(aiJobs)
+            .where(
+              and(
+                eq(aiJobs.userId, userId),
+                eq(aiJobs.targetEntityType, 'meal'),
+                eq(aiJobs.targetEntityId, mealId),
+                inArray(aiJobs.jobType, ['meal_image_analysis', 'recipe_nutrition']),
+                inArray(aiJobs.status, activeStatuses),
+              ),
+            )
+            .limit(1)
+          if (!otherAnalysis) {
+            await mealRepository.markInitialRecognitionFailedInTransaction(tx, { userId, mealId })
+          }
+        }
+
+        return expiredRows.map(({ id, jobType, kind, errorCode }) => ({ jobId: id, jobType, kind, errorCode }))
+      },
+      { isolationLevel: 'read committed' },
+    )
+  }
+
   return {
     submit(input: Submission, checks: SubmissionChecks) {
       const { userId, jobType, clientRequestId, retryOfJobId, maxAttempts } = input
@@ -377,6 +505,75 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
         )
         .orderBy(desc(aiJobs.createdAt), desc(aiJobs.id))
         .limit(limit)
+    },
+    async expireUserTimedOutJobs(
+      userId: string,
+      thresholds: JobTimeoutThresholds,
+      now = new Date(),
+    ): Promise<ExpiredJobRecord[]> {
+      const { queueCutoff, processingCutoff } = computeCutoffs(now, thresholds)
+      const [candidate] = await db
+        .select({ id: aiJobs.id })
+        .from(aiJobs)
+        .where(
+          and(
+            eq(aiJobs.userId, userId),
+            or(
+              and(eq(aiJobs.status, 'queued'), lt(aiJobs.createdAt, queueCutoff)),
+              and(
+                eq(aiJobs.status, 'processing'),
+                lt(sql`coalesce(${aiJobs.startedAt}, ${aiJobs.updatedAt}, ${aiJobs.createdAt})`, processingCutoff),
+              ),
+            ),
+          ),
+        )
+        .limit(1)
+      if (!candidate) return []
+      return expireUserTimedOutJobsInTransaction(userId, thresholds, now)
+    },
+    async expireTimedOutJobs(
+      thresholds: JobTimeoutThresholds,
+      now = new Date(),
+      batchSize = 100,
+    ): Promise<{ scannedCount: number; expired: ExpiredJobRecord[] }> {
+      const { queueCutoff, processingCutoff } = computeCutoffs(now, thresholds)
+      const queuedCandidates = await db
+        .select({ id: aiJobs.id, userId: aiJobs.userId })
+        .from(aiJobs)
+        .where(and(eq(aiJobs.status, 'queued'), lt(aiJobs.createdAt, queueCutoff)))
+        .orderBy(aiJobs.createdAt, aiJobs.id)
+        .limit(batchSize)
+      const remaining = batchSize - queuedCandidates.length
+      const processingCandidates =
+        remaining > 0
+          ? await db
+              .select({ id: aiJobs.id, userId: aiJobs.userId })
+              .from(aiJobs)
+              .where(
+                and(
+                  eq(aiJobs.status, 'processing'),
+                  or(
+                    lt(aiJobs.startedAt, processingCutoff),
+                    and(
+                      isNull(aiJobs.startedAt),
+                      lt(sql`coalesce(${aiJobs.updatedAt}, ${aiJobs.createdAt})`, processingCutoff),
+                    ),
+                  ),
+                ),
+              )
+              .orderBy(aiJobs.startedAt, aiJobs.id)
+              .limit(remaining)
+          : []
+
+      const scannedCount = queuedCandidates.length + processingCandidates.length
+      if (scannedCount === 0) return { scannedCount: 0, expired: [] }
+
+      const userIds = [...new Set([...queuedCandidates, ...processingCandidates].map((row) => row.userId))]
+      const expired: ExpiredJobRecord[] = []
+      for (const userId of userIds) {
+        expired.push(...(await expireUserTimedOutJobsInTransaction(userId, thresholds, now)))
+      }
+      return { scannedCount, expired }
     },
   }
 }

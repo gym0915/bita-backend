@@ -147,6 +147,7 @@ test('同账号的并发新建、更新、软删除和 Worker 写入连续发号
     remove(userId, deleted.entityId, 1),
   ]
   const [applied, workerRecipeId] = await Promise.all([Promise.all(mutations.map(apply)), worker.completeJob(job)])
+  assert.ok(workerRecipeId)
   const [workerRecipe] = await db.select().from(recipes).where(eq(recipes.id, workerRecipeId))
   const expectedSeqs = Array.from({ length: 13 }, (_, index) => index + 1)
   const results = [updated, deleted, ...applied, workerRecipe].map(({ syncSeq }) => syncSeq)

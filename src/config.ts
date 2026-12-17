@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置。
- * [OUTPUT]: 提供认证、任务分桶、Worker 模型和对象存储配置。
- * [POS]: API 加载认证、任务和存储配置。视觉 Worker 按生成模式加载对象存储。
+ * [OUTPUT]: 提供认证、任务分桶与超时阈值、Worker 模型和对象存储配置。
+ * [POS]: API 加载认证、任务限额、超时扫盘和存储配置。视觉 Worker 按生成模式加载对象存储。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { config as loadEnv } from 'dotenv'
@@ -39,12 +39,24 @@ const authConfig = z.object({
   REFRESH_TOKEN_TTL_SECONDS: positiveSeconds.prefault('2592000'),
 })
 
+export const JOB_TIMEOUT_DEFAULTS = {
+  queueTimeoutMs: 120_000,
+  sweepIntervalMs: 30_000,
+  aiTotalTimeoutMs: 360_000,
+  processingStaleBufferMs: 120_000,
+  processingStaleMs: 480_000,
+} as const
+
 const jobConfig = z.object({
   USER_MAX_ACTIVE_RECIPE_JOBS: integer(1, 20).optional(),
   USER_MAX_ACTIVE_MEAL_JOBS: integer(1, 50).prefault('10'),
   MEAL_JOB_MAX_ATTEMPTS: integer(1, 5).prefault('2'),
   USER_MAX_ACTIVE_JOBS: integer(1, 20).prefault('5'),
   RECIPE_JOB_MAX_ATTEMPTS: integer(1, 5).prefault('2'),
+  JOB_QUEUE_TIMEOUT_MS: integer(5000, 600_000).prefault(String(JOB_TIMEOUT_DEFAULTS.queueTimeoutMs)),
+  JOB_TIMEOUT_SWEEP_INTERVAL_MS: integer(0, 300_000).prefault(String(JOB_TIMEOUT_DEFAULTS.sweepIntervalMs)),
+  AI_TOTAL_TIMEOUT_MS: integer(10_000, 480_000).prefault(String(JOB_TIMEOUT_DEFAULTS.aiTotalTimeoutMs)),
+  JOB_PROCESSING_STALE_MS: integer(10_000, 1_800_000).optional(),
 })
 
 const storageEndpoint = z.url({ protocol: /^https?$/, hostname: /.+/ }).refine((value) => {
@@ -128,6 +140,10 @@ export function getConfig(settings = env()) {
     userMaxActiveMealJobs: jobs.data.USER_MAX_ACTIVE_MEAL_JOBS,
     mealJobMaxAttempts: jobs.data.MEAL_JOB_MAX_ATTEMPTS,
     recipeJobMaxAttempts: jobs.data.RECIPE_JOB_MAX_ATTEMPTS,
+    jobQueueTimeoutMs: jobs.data.JOB_QUEUE_TIMEOUT_MS,
+    jobTimeoutSweepIntervalMs: jobs.data.JOB_TIMEOUT_SWEEP_INTERVAL_MS,
+    jobProcessingStaleMs:
+      jobs.data.JOB_PROCESSING_STALE_MS ?? jobs.data.AI_TOTAL_TIMEOUT_MS + JOB_TIMEOUT_DEFAULTS.processingStaleBufferMs,
     storage: getStorageConfig(settings),
   }
 }

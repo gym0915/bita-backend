@@ -190,6 +190,8 @@ export const aiJobs = pgTable(
       .where(sql`${table.parentJobId} IS NOT NULL AND ${table.parentCandidateId} IS NOT NULL`),
     index('ai_jobs_user_created_idx').on(table.userId, table.createdAt.desc()),
     index('ai_jobs_user_status_idx').on(table.userId, table.status),
+    index('ai_jobs_queued_created_idx').on(table.createdAt).where(sql`${table.status} = 'queued'`),
+    index('ai_jobs_processing_started_idx').on(table.startedAt).where(sql`${table.status} = 'processing'`),
     index('ai_jobs_user_target_created_idx').on(
       table.userId,
       table.targetEntityType,

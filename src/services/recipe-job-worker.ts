@@ -158,7 +158,7 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
         const terminal = !retryable || attemptCount >= maxAttempts
         if (terminal) {
           await repository
-            .markJobFailed({ jobId, errorCode: code, errorMessage: userMessage })
+            .markJobFailed({ jobId, attemptCount, errorCode: code, errorMessage: userMessage })
             .catch(reportStorageFailure)
         }
         logWorkerEvent({
@@ -203,10 +203,27 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
       }
 
       await recordInvocation(result.invocation, 'succeeded', null)
+      let completedRecipeId: string | null
       try {
-        await repository.completeJob({ jobId, userId, sourceText, plateSeedId, content })
+        completedRecipeId = await repository.completeJob({
+          jobId,
+          userId,
+          attemptCount,
+          sourceText,
+          plateSeedId,
+          content,
+        })
       } catch {
         return finishFailure(storageFailure, result.invocation)
+      }
+
+      if (completedRecipeId === null) {
+        logWorkerEvent({
+          event: 'job_completion_skipped',
+          ...attempt,
+          ...invocationLog(result.invocation),
+        })
+        return
       }
 
       logWorkerEvent({
