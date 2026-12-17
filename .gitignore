@@ -5,6 +5,7 @@
 node_modules/
 dist/
 coverage/
+__pycache__/
 
 # 文档保留在本地
 docs/
@@ -28,15 +29,5 @@ docs/
 *.numbers
 *.key
 
-# Worker 启动时读取的提示词资源
-!/prompts/food-image-nutrition-prompt-v1.2.0.md
-!/prompts/object-recognition-and-plating-prompt-v1.1.0.md
-!/prompts/recipe-data-nutrition-prompt-v1.0.0.md
-!/prompts/food-edit-prompt-v1.0.1.md
-
-!/prompts/food-image-nutrition-prompt-v1.2.1.md
-!/prompts/recipe-data-nutrition-prompt-v1.0.1.md
-!/prompts/recipe-data-nutrition-prompt-v1.0.2.md
-!/prompts/food-edit-prompt-v1.0.2.md
-!/prompts/recipe-triage-prompt-v1.0.0.md
-!/prompts/recipe-structuring-prompt-v1.2.1.md
+# 提示词真源、公共字典与工作台资源
+!/prompts/**/*.md
