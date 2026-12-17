@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用测试 fetch、SSE 流和合法食谱模板。
- * [OUTPUT]: 验证请求格式、流解析、超时、错误分类和用量保留。
+ * [OUTPUT]: 验证请求格式、流解析、进度顺序、错误分类和用量保留。
  * [POS]: 独立验证 DeepSeek 协议，测试期间不发送网络请求。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { RECIPE_PROMPT_VERSION } from '../prompts/recipe-prompt.js'
 import { createDeepSeekRecipeGenerator } from './deepseek-recipe-generator.js'
+import { invokeDeepSeekResponses } from './deepseek-responses-client.js'
 import { createMockRecipeGenerator } from './mock-recipe-generator.js'
 import { RecipeGenerationError, type RecipeGenerationErrorCode, type RecipeModelRoute } from './recipe-generator.js'
 
@@ -245,3 +246,20 @@ for (const [label, code, stream, hasUsage] of [
     )
   })
 }
+
+test('流式阶段按字段出现顺序递增，跳过迟到字段', async () => {
+  const stages: string[] = []
+  const chunks = ['{"ingre', 'dients":[],"steps":[],', '"preparation":[],"tips":[]}']
+  const data = chunks.map((delta) => event('response.output_text.delta', { delta })).join('') + finalEvent()
+  await invokeDeepSeekResponses({
+    route,
+    promptVersion: RECIPE_PROMPT_VERSION,
+    instructions,
+    input: input.sourceText,
+    idleTimeoutMs: 1000,
+    totalTimeoutMs: 2000,
+    fetchImpl: async () => new Response(data, { headers }),
+    onProgressStage: (stage) => stages.push(stage),
+  })
+  assert.deepEqual(stages, ['thinking', 'extracting_ingredients', 'structuring_steps', 'polishing'])
+})

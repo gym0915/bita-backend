@@ -85,6 +85,20 @@
       "when": 1797233498953,
       "tag": "0011_sync_bootstrap_backfill",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797352051903,
+      "tag": "0012_slippery_sandman",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797427296421,
+      "tag": "0013_thin_stark_industries",
+      "breakpoints": true
     }
   ]
 }

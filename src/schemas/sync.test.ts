@@ -156,7 +156,6 @@ test('混合拉取与冲突按实体校验正文和空盘样式', () => {
       plating: null,
       pendingStickerBounds: null,
       edible: null,
-      initialSummary: null,
       imageRecognitionStatus: null,
       currentSnapshotId: null,
       nutritionAnalyses: [],

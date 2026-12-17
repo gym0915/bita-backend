@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用任务仓储、配额策略、任务契约和食谱版本。
- * [OUTPUT]: 校验原文及占位盘图 ID 的幂等载荷和重试来源，返回任务、编辑 ID 与查询产出。
+ * [OUTPUT]: 校验重试来源和继承输入后的幂等载荷。确认分诊并返回脱敏候选、菜名和进度。
  * [POS]: 向提交事务传入并发槽位、配额策略和尝试次数。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,13 +10,16 @@ import { AppError } from '../lib/errors.js'
 import type { createJobRepository } from '../repositories/job-repository.js'
 import {
   type AiJobType,
+  type confirmTriageSchema,
   type createRecipeGenerateJobSchema,
+  type createRecipeTriageJobSchema,
   type listJobsQuerySchema,
   type MealJobInput,
   mealEditResultSchema,
   mealImageAnalysisResultSchema,
   platingRecognitionResultSchema,
   recipeNutritionResultSchema,
+  triageResultSchema,
 } from '../schemas/jobs.js'
 import { RECIPE_SCHEMA_VERSION } from '../schemas/recipe.js'
 
@@ -30,8 +33,17 @@ const resultSchemas = {
   recipe_nutrition: recipeNutritionResultSchema,
 }
 
-function summarizeResult(row: SummaryRow) {
+function summarizeResult(row: SummaryRow, remainingSlots = 0) {
   if (row.status !== 'succeeded' || row.jobType === 'recipe_generate') return undefined
+  if (row.jobType === 'recipe_triage') {
+    const parsed = triageResultSchema.safeParse(row.resultPayload)
+    if (!parsed.success) return undefined
+    return {
+      ...parsed.data,
+      remainingSlots,
+      candidates: parsed.data.candidates.map(({ cleanedText: _cleanedText, ...candidate }) => candidate),
+    }
+  }
   const parsed = resultSchemas[row.jobType].safeParse(row.resultPayload)
   return parsed.success ? parsed.data : undefined
 }
@@ -46,6 +58,14 @@ function serializeJob(row: SummaryRow) {
     clientRequestId: row.clientRequestId,
     retryOfJobId: row.retryOfJobId,
     resultRecipeId: row.resultRecipeId,
+    displayTitle:
+      typeof row.inputPayload === 'object' &&
+      row.inputPayload !== null &&
+      'title' in row.inputPayload &&
+      typeof row.inputPayload.title === 'string'
+        ? row.inputPayload.title
+        : null,
+    progressStage: row.progressStage,
     errorCode: row.errorCode,
     errorMessage: row.errorMessage,
     attemptCount: row.attemptCount,
@@ -77,18 +97,19 @@ export function createJobService(
 ) {
   async function submitJob(input: Parameters<JobRepository['submit']>[0]) {
     const { userId, jobType, payload, retryOfJobId } = input
-    const isRecipe = jobType === 'recipe_generate'
+    const isRecipe = jobType === 'recipe_generate' || jobType === 'recipe_triage'
     const { created, job, editId } = await repository.submit(input, {
       resolveMaxActiveJobs: isRecipe ? resolveMaxActiveJobs : async () => userMaxActiveMealJobs,
       checkQuota: () => checkQuota(userId, jobType),
-      checkExisting(existing) {
+      checkExisting(existing, resolvedPayload) {
         const matches = isRecipe
-          ? typeof existing.inputPayload === 'object' &&
+          ? 'sourceText' in resolvedPayload &&
+            typeof existing.inputPayload === 'object' &&
             existing.inputPayload !== null &&
             'sourceText' in existing.inputPayload &&
-            existing.inputPayload.sourceText === payload.sourceText &&
+            existing.inputPayload.sourceText === resolvedPayload.sourceText &&
             (('plateSeedId' in existing.inputPayload ? existing.inputPayload.plateSeedId : null) ?? null) ===
-              (payload.plateSeedId ?? null)
+              (resolvedPayload.plateSeedId ?? null)
           : isDeepStrictEqual(existing.inputPayload, payload) &&
             (jobType === 'meal_edit' || existing.retryOfJobId === (retryOfJobId ?? null))
         if (!matches) throw new AppError('IDEMPOTENCY_CONFLICT')
@@ -111,6 +132,18 @@ export function createJobService(
         payload: { sourceText, ...(plateSeedId === undefined ? {} : { plateSeedId }) },
       })
     },
+    submitTriage(userId: string, { sourceText, plateSeedId, ...ids }: z.infer<typeof createRecipeTriageJobSchema>) {
+      return submitJob({
+        ...ids,
+        userId,
+        jobType: 'recipe_triage',
+        maxAttempts: recipeJobMaxAttempts,
+        payload: { sourceText, ...(plateSeedId === undefined ? {} : { plateSeedId }) },
+      })
+    },
+    async confirmTriage(userId: string, jobId: string, input: z.infer<typeof confirmTriageSchema>) {
+      return repository.confirmTriage(userId, jobId, input, await resolveMaxActiveJobs(userId), recipeJobMaxAttempts)
+    },
     submitMealJob(userId: string, input: MealJobInput & { clientRequestId: string; retryOfJobId?: string }) {
       return submitJob({ ...input, userId, maxAttempts: mealJobMaxAttempts })
     },
@@ -132,14 +165,21 @@ export function createJobService(
           }
         }
       }
-      const result = summarizeResult(row)
+      const remainingSlots =
+        row.jobType === 'recipe_triage'
+          ? Math.max(0, (await resolveMaxActiveJobs(userId)) - (await repository.activeRecipeCount(userId)))
+          : 0
+      const result = summarizeResult(row, remainingSlots)
       return result ? { job, result } : { job }
     },
     async list(userId: string, options: z.infer<typeof listJobsQuerySchema>) {
       const rows = await repository.listJobs(userId, options)
+      const remainingSlots = rows.some((row) => row.jobType === 'recipe_triage')
+        ? Math.max(0, (await resolveMaxActiveJobs(userId)) - (await repository.activeRecipeCount(userId)))
+        : 0
       return {
         jobs: rows.map((row) => {
-          const result = summarizeResult(row)
+          const result = summarizeResult(row, remainingSlots)
           return { ...serializeJob(row), ...(result ? { result } : {}) }
         }),
       }

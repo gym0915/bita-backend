@@ -242,7 +242,6 @@ test('初始营养写入统计列并推进食记版本，普通更新保留权�
   const totals = { energyKcal: 110.25, proteinG: 5, fatG: 2, carbsG: 17, fiberG: 3 }
   const snapshot = mealNutritionSnapshotSchema.parse({
     name: '早餐',
-    summary: '食物和营养摘要',
     foods: [
       {
         id: randomUUID(),
@@ -289,7 +288,7 @@ test('初始营养写入统计列并推进食记版本，普通更新保留权�
   assert.equal(saved.previousSnapshotId, null)
   assert.equal(saved.formatVersion, 1)
   assert.equal(meal.title, snapshot.name)
-  assert.equal(meal.initialSummary, snapshot.summary)
+  assert.equal(meal.initialSummary, null)
   assert.equal(meal.currentSnapshotId, saved.id)
   assert.equal(meal.edible, true)
   assert.equal(meal.imageRecognitionStatus, 'succeeded')
@@ -350,12 +349,12 @@ test('不可食用识别仅更新食记，越权写入不消耗序号', async (t
   const save = (userId: string, mealId: string) =>
     db.transaction(async (tx) => {
       await lockUserForSync(tx, userId)
-      return repository.saveInedibleRecognitionInTransaction(tx, { userId, mealId, title: '餐具', summary: '没有食物' })
+      return repository.saveInedibleRecognitionInTransaction(tx, { userId, mealId, title: '餐具' })
     })
   await assert.rejects(save(otherUser, original.id), /食记无法保存初始识别结果/)
   const meal = await save(userId, original.id)
   assert.equal(meal.title, '餐具')
-  assert.equal(meal.initialSummary, '没有食物')
+  assert.equal(meal.initialSummary, null)
   assert.equal(meal.edible, false)
   assert.equal(meal.imageRecognitionStatus, 'succeeded')
   assert.equal(meal.currentSnapshotId, null)

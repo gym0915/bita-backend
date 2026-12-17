@@ -520,7 +520,7 @@ test('拉取按食记批量查询活跃快照和可同步对话，冲突返回�
   const second = await createMeal(userId)
   const deleted = await createMeal(userId)
   const other = await createMeal(otherUserId)
-  const snapshotJson = { name: '晚餐', summary: '', foods: [] }
+  const snapshotJson = { name: '晚餐', foods: [] }
   const createdAt = new Date('2026-12-10T01:00:00Z')
   const archivedAt = new Date('2026-12-11T01:00:00Z')
   const seed = (meal: Awaited<ReturnType<typeof createMeal>>) => ({

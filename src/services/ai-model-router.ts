@@ -13,17 +13,17 @@ export type AiModelRoute = RecipeModelRoute & { idleTimeoutMs: number; totalTime
 export type AiModelRouter = (ctx: { jobType: AiJobType; jobId: string; userId: string; now: Date }) => AiModelRoute
 
 type ModelOverride = Partial<Pick<RecipeModelRoute, 'model' | 'reasoningEffort'>>
-type MealRoutes = Partial<Record<Exclude<AiJobType, 'recipe_generate'>, ModelOverride>>
+type MealRoutes = Partial<Record<Exclude<AiJobType, 'recipe_generate' | 'recipe_triage'>, ModelOverride>>
 const mealDefaults = {
   meal_image_analysis: { reasoningEffort: 'high', temperature: 0.2, maxOutputTokens: 16_384 },
   plating_recognition: { reasoningEffort: 'none', temperature: 0.1, maxOutputTokens: 2_048 },
   recipe_nutrition: { reasoningEffort: 'high', temperature: 0.2, maxOutputTokens: 16_384 },
   meal_edit: { reasoningEffort: 'none', temperature: 0.2, maxOutputTokens: 16_384 },
-} satisfies Record<Exclude<AiJobType, 'recipe_generate'>, Partial<AiModelRoute>>
+} satisfies Record<Exclude<AiJobType, 'recipe_generate' | 'recipe_triage'>, Partial<AiModelRoute>>
 
 export function createAiModelRouter(route: AiModelRoute, overrides: MealRoutes = {}): AiModelRouter {
   return ({ jobType }) => {
-    if (jobType === 'recipe_generate') return route
+    if (jobType === 'recipe_generate' || jobType === 'recipe_triage') return route
 
     const defaults = mealDefaults[jobType]
     return {

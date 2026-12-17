@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用任务、食记、营养、编辑、媒体表及同步账号锁与发号器。
- * [OUTPUT]: 保存初始营养、摆盘、对话编辑结果，查询营养上下文并重置到 v1。
+ * [OUTPUT]: 保存初始营养、摆盘和编辑结果。初始点评写入 null。
  * [POS]: 任务仓储与食记服务共用互斥规则。编辑落库复核当前快照，重置归档后续版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -179,7 +179,7 @@ export function createMealRepository(db: Database) {
           currentSnapshotId: snapshotRow.id,
           title: snapshotJson.name,
           edible: true,
-          initialSummary: snapshotJson.summary,
+          initialSummary: null,
         })
         return { meal, snapshot: snapshotRow }
       })
@@ -188,7 +188,7 @@ export function createMealRepository(db: Database) {
     // 调用方持有账号锁。不可食用结果只写食记。
     saveInedibleRecognitionInTransaction(
       tx: Transaction,
-      { userId, mealId, title, summary }: MealIdentity & { title: string | null; summary: string | null },
+      { userId, mealId, title }: MealIdentity & { title: string | null },
     ) {
       return tx.transaction((savepoint) =>
         saveInitialRecognition(
@@ -198,7 +198,7 @@ export function createMealRepository(db: Database) {
             currentSnapshotId: null,
             title,
             edible: false,
-            initialSummary: summary,
+            initialSummary: null,
           },
         ),
       )

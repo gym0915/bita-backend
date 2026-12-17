@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用任务、食谱、媒体和调用表，以及食记仓储与同步发号器。
- * [OUTPUT]: 领取任务及占位盘图 ID、读取编辑基准、独立记账并提交任务终态。
+ * [OUTPUT]: 领取任务及菜名、更新整理进度、读取编辑基准并提交任务终态。
  * [POS]: 按尝试次数隔离消费者。在账号锁内提交任务和对应实体或编辑记录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,13 @@ import { and, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import { aiJobs, meals, mediaAssets, promptInvocations, recipes } from '../db/schema.js'
 import { AppError, errors } from '../lib/errors.js'
-import { type AiJobType, createRecipeGenerateJobSchema, JOB_TYPES, type MealAiJobType } from '../schemas/jobs.js'
+import {
+  type AiJobType,
+  createRecipeGenerateJobSchema,
+  JOB_TYPES,
+  type MealAiJobType,
+  type RecipeProgressStage,
+} from '../schemas/jobs.js'
 import type { PlatingRecognition } from '../schemas/meal.js'
 import type { MealNutritionSnapshot } from '../schemas/meal-nutrition.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
@@ -22,6 +28,7 @@ type ClaimResult =
       userId: string
       sourceText: string | null
       plateSeedId: string | null
+      title: string | null
       attemptCount: number
       maxAttempts: number
     }
@@ -32,7 +39,6 @@ type Attempt = { jobId: string; userId: string; attemptNumber: number; jobType: 
 type InitialRecognition = {
   mealId: string
   name: string
-  summary: string
   snapshot: MealNutritionSnapshot | null
   provider: string
   modelName: string
@@ -132,7 +138,21 @@ export function createWorkerJobRepository(db: Database) {
           : null,
       )
       const plateSeedId = plateSeed.success ? (plateSeed.data ?? null) : null
-      return { kind: 'claimed', userId, attemptCount, maxAttempts, sourceText, plateSeedId }
+      const title =
+        typeof inputPayload === 'object' &&
+        inputPayload !== null &&
+        'title' in inputPayload &&
+        typeof inputPayload.title === 'string'
+          ? inputPayload.title
+          : null
+      return { kind: 'claimed', userId, attemptCount, maxAttempts, sourceText, plateSeedId, title }
+    },
+
+    async updateProgressStage(jobId: string, stage: RecipeProgressStage, attemptCount: number) {
+      await db
+        .update(aiJobs)
+        .set({ progressStage: stage })
+        .where(and(recipeJob(jobId), eq(aiJobs.status, 'processing'), eq(aiJobs.attemptCount, attemptCount)))
     },
 
     claimAiJob,
@@ -209,7 +229,7 @@ export function createWorkerJobRepository(db: Database) {
           }
           resultPayload = plating
         } else {
-          const { mealId, name: title, summary, snapshot, provider, modelName, promptVersion } = output.value
+          const { mealId, name: title, snapshot, provider, modelName, promptVersion } = output.value
           const [meal] = await tx
             .select()
             .from(meals)
@@ -251,13 +271,12 @@ export function createWorkerJobRepository(db: Database) {
             })
             snapshotId = result.snapshot.id
           } else {
-            await mealRepository.saveInedibleRecognitionInTransaction(tx, { userId, mealId, title, summary })
+            await mealRepository.saveInedibleRecognitionInTransaction(tx, { userId, mealId, title })
           }
           resultPayload = {
             mealId,
             snapshotId,
             title,
-            summary,
             ...(output.jobType === 'meal_image_analysis' ? { edible: snapshot !== null } : {}),
           }
         }

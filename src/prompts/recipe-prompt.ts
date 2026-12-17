@@ -1,12 +1,13 @@
 /**
  * [INPUT]: 使用 Node 文件接口读取仓库中的版本化提示词。
- * [OUTPUT]: 提供提示词版本、文件加载函数和指令解析函数。
- * [POS]: Worker 在启动时校验并加载入谱指令。
+ * [OUTPUT]: 提供入谱和分诊提示词版本、加载函数和指令解析函数。
+ * [POS]: Worker 在启动时校验并加载两阶段入谱指令。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { readFile } from 'node:fs/promises'
 
-export const RECIPE_PROMPT_VERSION = 'recipe-structuring-prompt-v1.2.0'
+export const RECIPE_PROMPT_VERSION = 'recipe-structuring-prompt-v1.2.1'
+export const RECIPE_TRIAGE_PROMPT_VERSION = 'recipe-triage-prompt-v1.0.0'
 const sourceHeading = '## 六、待处理的美食文案'
 
 export function parseRecipePrompt(markdown: string): string {
@@ -19,5 +20,10 @@ export function parseRecipePrompt(markdown: string): string {
 
 export async function loadRecipePrompt(): Promise<string> {
   const path = new URL(`../../prompts/${RECIPE_PROMPT_VERSION}.md`, import.meta.url)
+  return parseRecipePrompt(await readFile(path, 'utf8'))
+}
+
+export async function loadRecipeTriagePrompt(): Promise<string> {
+  const path = new URL(`../../prompts/${RECIPE_TRIAGE_PROMPT_VERSION}.md`, import.meta.url)
   return parseRecipePrompt(await readFile(path, 'utf8'))
 }

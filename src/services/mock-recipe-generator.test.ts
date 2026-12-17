@@ -19,7 +19,7 @@ test('固定食谱 v1 模板通过校验，计时和锚点均引用步骤原文'
   assert.deepEqual(invocation, {
     provider: 'mock',
     model: 'mock',
-    promptVersion: 'recipe-structuring-prompt-v1.2.0',
+    promptVersion: 'recipe-structuring-prompt-v1.2.1',
     providerRequestId: null,
     inputTokens: null,
     outputTokens: null,
@@ -133,6 +133,7 @@ test('Worker 默认使用 DeepSeek，只校验自己的配置', () => {
     },
     idleTimeoutMs: 60_000,
     totalTimeoutMs: 360_000,
+    triage: { model: 'deepseek-flash', reasoningEffort: 'none', maxOutputTokens: 8192, totalTimeoutMs: 60_000 },
   })
   for (const [key, value] of [
     ['DATABASE_URL', 'https://localhost/bita_test'],

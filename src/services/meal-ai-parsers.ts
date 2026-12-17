@@ -163,18 +163,16 @@ const imageFood = z.object({
 const imageResult = z
   .object({
     name: nonempty,
-    summary: nonempty,
     edible: z.boolean(),
     foods: z.array(imageFood).max(8),
   })
   .refine(({ edible, foods }) => edible === foods.length > 0)
 
 export function parseMealImageAnalysis(input: unknown) {
-  const { name, summary, edible, foods } = imageResult.parse(input)
-  if (!edible) return { name, summary, edible, snapshot: null }
+  const { name, edible, foods } = imageResult.parse(input)
+  if (!edible) return { name, edible, snapshot: null }
   const snapshot = mealNutritionSnapshotSchema.parse({
     name,
-    summary,
     foods: foods.map((food) => {
       const { value, unit, size } = food.quantity
       const modifier = size === 'large' ? '大' : size === 'small' ? '小' : ''
@@ -205,7 +203,7 @@ export function parseMealImageAnalysis(input: unknown) {
     }),
   })
   computeMealNutritionTotals(snapshot)
-  return { name, summary, edible, snapshot }
+  return { name, edible, snapshot }
 }
 
 const coord = z.int().min(0).max(999)
@@ -276,7 +274,6 @@ export function parsePlatingRecognition(
 const recipeNutrition = nutritionSchema(grams)
 const recipeResult = z.object({
   name: exactName,
-  summary: nonempty,
   edible: z.literal(true),
   foods: z.tuple([
     z.object({
@@ -284,7 +281,7 @@ const recipeResult = z.object({
       category,
       quantity: z.strictObject({ value: z.literal(1), unit: z.literal('portion'), size: z.null() }),
       serving_g: grams,
-      ingredients: z.array(z.object({ name: exactName, category })),
+      ingredients: z.array(z.object({ name: exactName, category, role: z.enum(MEAL_INGREDIENT_ROLES) })),
       ingredient_analysis: z.array(
         z.object({
           ingredient_id: z.uuid(),
@@ -315,7 +312,6 @@ const recipeResult = z.object({
 export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialInput) {
   const {
     name,
-    summary,
     foods: [food],
   } = recipeResult.parse(input)
   const [source] = mealSnapshot.foods
@@ -352,7 +348,7 @@ export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialIn
       name: display.name,
       category: display.category,
       emoji: null,
-      role: 'main',
+      role: display.role,
       estimatedRetainedGrams: retained,
       estimatedEatenGrams: retained,
       nutrition: nutritionValues(analysis.nutrition),
@@ -363,7 +359,6 @@ export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialIn
   while (ingredients.some(({ id }) => id.toLowerCase() === foodId)) foodId = randomUUID()
   return mealNutritionSnapshotSchema.parse({
     name,
-    summary,
     foods: [
       {
         ...visible,

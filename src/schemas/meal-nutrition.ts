@@ -64,7 +64,6 @@ export const mealNutritionFoodSchema = mealNutritionItemSchema
 export const mealNutritionSnapshotSchema = z
   .object({
     name: nonEmptyText,
-    summary: z.string(),
     foods: z.array(mealNutritionFoodSchema),
   })
   .superRefine(({ foods }, ctx) => {
@@ -100,7 +99,6 @@ export const mealEditFollowUpContextSchema = z.object({
 export const mealEditResponsePayloadSchema = z.object({
   changes: z.array(mealEditChangeSchema),
   unresolved: z.array(z.string()),
-  summary: z.string(),
 })
 
 export type MealEditFollowUpContext = z.infer<typeof mealEditFollowUpContextSchema>

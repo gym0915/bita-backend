@@ -1,9 +1,10 @@
 /**
  * [INPUT]: 使用模型路由、版本化指令和原生 fetch。
- * [OUTPUT]: 流式读取 Responses 文本或图像结果、用量和脱敏错误。
+ * [OUTPUT]: 流式读取 Responses 结果、用量和脱敏错误，按字段上报整理进度。
  * [POS]: DeepSeek Responses API 的适配层。外部取消产生可重试错误。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import type { RecipeProgressStage } from '../schemas/jobs.js'
 import {
   RecipeGenerationError,
   type RecipeGenerationErrorCode,
@@ -148,6 +149,7 @@ export async function invokeDeepSeekResponses({
   totalTimeoutMs,
   fetchImpl = fetch,
   signal,
+  onProgressStage,
 }: {
   route: RecipeModelRoute
   promptVersion: string
@@ -158,6 +160,7 @@ export async function invokeDeepSeekResponses({
   totalTimeoutMs: number
   fetchImpl?: typeof fetch
   signal?: AbortSignal
+  onProgressStage?: (stage: RecipeProgressStage) => void
 }) {
   const start = performance.now()
   const invocation: RecipeInvocationMetrics = {
@@ -193,6 +196,7 @@ export async function invokeDeepSeekResponses({
   try {
     const url = new URL(route.baseUrl)
     url.pathname = `${url.pathname.replace(/\/+$/, '')}/responses`
+    onProgressStage?.('thinking')
     const response = await fetchImpl(url.href, {
       method: 'POST',
       headers: {
@@ -224,6 +228,13 @@ export async function invokeDeepSeekResponses({
     let completed = false
     let receivedDelta = false
     let outputText = ''
+    let stageIndex = -1
+    const stages = [
+      { stage: 'extracting_ingredients', keys: ['"ingredients"'] },
+      { stage: 'structuring_prep', keys: ['"preparation"'] },
+      { stage: 'structuring_steps', keys: ['"steps"'] },
+      { stage: 'polishing', keys: ['"time"', '"equipment"', '"tips"'] },
+    ] as const
     await readEventStream(response.body, controller.signal, resetIdle, (line) => {
       if (!line.startsWith('data:')) return
       const data = line.slice(5).trim()
@@ -241,6 +252,12 @@ export async function invokeDeepSeekResponses({
             if (!receivedDelta) outputText = ''
             receivedDelta = true
             outputText += event.delta
+            for (let i = stageIndex + 1; i < stages.length; i += 1) {
+              if (stages[i].keys.some((key) => outputText.includes(key))) {
+                stageIndex = i
+                onProgressStage?.(stages[i].stage)
+              }
+            }
           }
           break
         case 'response.output_text.done':

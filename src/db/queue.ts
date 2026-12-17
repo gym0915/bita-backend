@@ -10,6 +10,7 @@ import type { createDatabase } from './client.js'
 
 export const QUEUE_NAMES = {
   RECIPE_GENERATE: 'recipe_generate',
+  RECIPE_TRIAGE: 'recipe_triage',
   MEAL_IMAGE_ANALYSIS: 'meal_image_analysis',
   PLATING_RECOGNITION: 'plating_recognition',
   RECIPE_NUTRITION: 'recipe_nutrition',
