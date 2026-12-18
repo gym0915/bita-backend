@@ -190,7 +190,7 @@ export function createWorkerJobRepository(db: Database) {
 
         const { userId, jobId } = attempt
         let resultPayload: Record<string, unknown>
-        let mealForPush: { id: string; mealLocalDate: string } | null = null
+        let mealForPush: { id: string; mealLocalDate: string; title: string | null } | null = null
         if (output.jobType === 'meal_edit') {
           try {
             resultPayload = await mealRepository.applyMealEditResultInTransaction(tx, {
@@ -277,8 +277,8 @@ export function createWorkerJobRepository(db: Database) {
             title,
             ...(output.jobType === 'meal_image_analysis' ? { edible: snapshot !== null } : {}),
           }
-          if (output.jobType === 'meal_image_analysis') {
-            mealForPush = { id: meal.id, mealLocalDate: meal.mealLocalDate }
+          if (output.jobType === 'meal_image_analysis' || output.jobType === 'recipe_nutrition') {
+            mealForPush = { id: meal.id, mealLocalDate: meal.mealLocalDate, title: title ?? meal.title ?? null }
           }
         }
         await tx
@@ -293,6 +293,7 @@ export function createWorkerJobRepository(db: Database) {
           })
           .where(active)
         if (mealForPush) {
+          const mealTitle = mealForPush.title?.trim()
           await enqueuePushOutbox(tx, {
             userId,
             jobId,
@@ -301,7 +302,7 @@ export function createWorkerJobRepository(db: Database) {
             targetEntityId: mealForPush.id,
             payload: {
               title: '食不食',
-              body: '食记分析已完成，点击查看',
+              body: mealTitle ? `${mealTitle}分析完毕，点击查看` : '食记分析已完成，点击查看',
               route: {
                 entityType: 'meal',
                 entityId: mealForPush.id,

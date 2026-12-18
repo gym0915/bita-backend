@@ -248,7 +248,7 @@ const llmConfig = z
     DEEPSEEK_TRIAGE_REASONING_EFFORT: z.enum(['none', 'low', 'high', 'max']).default('none'),
     DEEPSEEK_TRIAGE_MAX_OUTPUT_TOKENS: integer(1024, 65536).prefault('8192'),
     AI_TRIAGE_TOTAL_TIMEOUT_MS: integer(10_000, 480_000).prefault('60000'),
-    DEEPSEEK_REASONING_EFFORT: z.enum(['none', 'low', 'high', 'max']).default('high'),
+    DEEPSEEK_REASONING_EFFORT: z.enum(['none', 'low', 'high', 'max']).default('low'),
     DEEPSEEK_TEMPERATURE: envNumber(z.number().min(0).max(2)).prefault('0.2'),
     DEEPSEEK_TOP_P: envNumber(z.number().gt(0).max(1)).prefault('1'),
     DEEPSEEK_MAX_OUTPUT_TOKENS: integer(1024, 65536).prefault('32768'),

@@ -143,7 +143,7 @@ test('Worker 默认使用 DeepSeek，只校验自己的配置', () => {
       baseUrl: 'https://api.deepseek.com',
       apiKey: 'test-key',
       model: 'deepseek-flash',
-      reasoningEffort: 'high',
+      reasoningEffort: 'low',
       temperature: 0.2,
       topP: 1,
       maxOutputTokens: 32768,
