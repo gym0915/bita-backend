@@ -1,0 +1,73 @@
+# [INPUT]: 使用 .env.staging 环境变量与 GHCR 不可变镜像标签 IMAGE_TAG（如 sha-xxxxxxx）。
+# [OUTPUT]: 编排预发环境一次性迁移容器、API 容器、Worker 容器及可选本地预发数据库。
+# [POS]: 预发环境容器编排模板。API 仅绑定 127.0.0.1 供宿主机 Caddy 反代，与生产进程隔离。
+# [PROTOCOL]: Update this header on change, then check AGENTS.md
+name: bita-staging
+
+x-app-common: &app-common
+  image: ghcr.io/gym0915/bita-backend:${IMAGE_TAG:?必须指定不可变镜像标签，如 sha-xxxxxxx}
+  env_file:
+    - ${STAGING_ENV_FILE:-.env.staging}
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  migrate:
+    <<: *app-common
+    profiles: ["migrate"]
+    command: ["node", "dist/scripts/migrate.js"]
+    restart: "no"
+    mem_limit: 256m
+
+  api:
+    <<: *app-common
+    command: ["node", "dist/server.js"]
+    ports:
+      - "127.0.0.1:${STAGING_API_PORT:-8001}:8000"
+    restart: unless-stopped
+    mem_limit: 384m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  worker:
+    <<: *app-common
+    command: ["node", "dist/worker.js"]
+    restart: unless-stopped
+    mem_limit: 512m
+    healthcheck:
+      disable: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # 仅在独立预发主机需要自建 PostgreSQL 时启用：docker compose --profile local-db up -d postgres
+  # 与生产共用 ECS（2GiB）时，建议直接复用既有 PostgreSQL 实例并创建独立 bita_staging 库与独立账号。
+  postgres:
+    profiles: ["local-db"]
+    image: pgvector/pgvector:0.8.7-pg16-trixie
+    environment:
+      POSTGRES_DB: ${STAGING_POSTGRES_DB:-bita_staging}
+      POSTGRES_USER: ${STAGING_POSTGRES_USER:-bita_staging}
+      POSTGRES_PASSWORD: ${STAGING_POSTGRES_PASSWORD:-change-me-in-staging}
+    ports:
+      - "127.0.0.1:${STAGING_PG_PORT:-5433}:5432"
+    volumes:
+      - staging_postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    mem_limit: 512m
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U ${STAGING_POSTGRES_USER:-bita_staging} -d ${STAGING_POSTGRES_DB:-bita_staging}"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  staging_postgres_data:

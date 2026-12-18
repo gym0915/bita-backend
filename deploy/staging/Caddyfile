@@ -1,0 +1,29 @@
+# [INPUT]: 接收公网对预发域名的 HTTPS 请求并转发至本机预发 API 端口。
+# [OUTPUT]: 对外仅暴露 /api/v1/* 与 /health/live，公网访问 /metrics 与 /health/ready 返回 403。
+# [POS]: 预发环境 Caddy 反向代理片段，可合并至宿主机 /etc/caddy/Caddyfile。
+# [PROTOCOL]: Update this header on change, then check AGENTS.md
+
+staging-api.bita.net.cn {
+  encode zstd gzip
+
+  # 仅允许本机/内网探测就绪与指标端点，公网一律拒绝
+  @internal_only {
+    path /metrics /metrics/* /health/ready
+  }
+  respond @internal_only 403
+
+  # 仅放行 API 路由与存活探针
+  @allowed {
+    path /api/v1/* /health/live
+  }
+  handle @allowed {
+    reverse_proxy 127.0.0.1:8001 {
+      header_up Host {host}
+      header_up X-Real-IP {remote_host}
+    }
+  }
+
+  handle {
+    respond 404
+  }
+}

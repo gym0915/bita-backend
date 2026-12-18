@@ -75,9 +75,8 @@ jobs:
       - name: Run database migrations
         run: pnpm db:migrate
 
-      - name: Run CI checks
+      - name: Run CI checks (typecheck, lint, db:check, build, test)
         run: pnpm ci
 
-      - name: Audit production dependencies (warning only)
+      - name: Audit production dependencies (blocking on high/critical)
         run: pnpm audit --prod --audit-level high
-        continue-on-error: true

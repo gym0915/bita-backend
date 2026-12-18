@@ -1,0 +1,101 @@
+name: Release Image
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      deploy_staging:
+        description: "构建后自动部署到预发环境（需已配置 staging Environment Secrets）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: gym0915/bita-backend
+
+jobs:
+  build-and-push:
+    name: Build & Push GHCR Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compute immutable image tag
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "image_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.image_tag }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:main
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-staging:
+    name: Deploy Staging
+    needs: build-and-push
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_staging == true
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Deploy immutable image to staging
+        env:
+          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_staging
+          chmod 600 ~/.ssh/id_staging
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          printf '%s' "$GHCR_READ_TOKEN" | ssh -i ~/.ssh/id_staging -o BatchMode=yes "${SSH_USER}@${SSH_HOST}" \
+            "docker login ghcr.io -u gym0915 --password-stdin >/dev/null"
+
+          ssh -i ~/.ssh/id_staging -o BatchMode=yes "${SSH_USER}@${SSH_HOST}" \
+            "IMAGE_TAG='${IMAGE_TAG}' bash -s" <<'REMOTE'
+          set -euo pipefail
+          cd /opt/bita-staging
+          docker pull "ghcr.io/gym0915/bita-backend:${IMAGE_TAG}"
+          IMAGE_TAG="$IMAGE_TAG" docker compose -f compose.staging.yaml --profile migrate run --rm migrate
+          IMAGE_TAG="$IMAGE_TAG" docker compose -f compose.staging.yaml up -d api worker
+          printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$IMAGE_TAG" >> /opt/bita-staging/deploy-history.log
+          curl -fsS http://127.0.0.1:8001/health/ready >/dev/null
+          REMOTE
