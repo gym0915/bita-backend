@@ -1,6 +1,7 @@
 .env
 .env.*
 !.env.example
+!/deploy/staging/.env.staging.example
 .DS_Store
 node_modules/
 dist/
