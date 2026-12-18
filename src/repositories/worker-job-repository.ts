@@ -19,6 +19,7 @@ import type { PlatingRecognition } from '../schemas/meal.js'
 import type { MealNutritionSnapshot } from '../schemas/meal-nutrition.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
 import { createMealRepository } from './meal-repository.js'
+import { enqueuePushOutbox } from './push-outbox-repository.js'
 import { allocateNextSyncSeq, lockUserForSync } from './sync-repository.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
@@ -189,6 +190,7 @@ export function createWorkerJobRepository(db: Database) {
 
         const { userId, jobId } = attempt
         let resultPayload: Record<string, unknown>
+        let mealForPush: { id: string; mealLocalDate: string } | null = null
         if (output.jobType === 'meal_edit') {
           try {
             resultPayload = await mealRepository.applyMealEditResultInTransaction(tx, {
@@ -275,6 +277,9 @@ export function createWorkerJobRepository(db: Database) {
             title,
             ...(output.jobType === 'meal_image_analysis' ? { edible: snapshot !== null } : {}),
           }
+          if (output.jobType === 'meal_image_analysis') {
+            mealForPush = { id: meal.id, mealLocalDate: meal.mealLocalDate }
+          }
         }
         await tx
           .update(aiJobs)
@@ -287,6 +292,25 @@ export function createWorkerJobRepository(db: Database) {
             updatedAt: sql`now()`,
           })
           .where(active)
+        if (mealForPush) {
+          await enqueuePushOutbox(tx, {
+            userId,
+            jobId,
+            eventType: 'meal_analysis_succeeded',
+            targetEntityType: 'meal',
+            targetEntityId: mealForPush.id,
+            payload: {
+              title: '食不食',
+              body: '食记分析已完成，点击查看',
+              route: {
+                entityType: 'meal',
+                entityId: mealForPush.id,
+                mealLocalDate: mealForPush.mealLocalDate,
+                jobId,
+              },
+            },
+          })
+        }
       })
     },
 
@@ -409,6 +433,24 @@ export function createWorkerJobRepository(db: Database) {
                 attemptCount === undefined ? undefined : eq(aiJobs.attemptCount, attemptCount),
               ),
             )
+
+          const recipeTitle = content.name.trim()
+          await enqueuePushOutbox(tx, {
+            userId: ownerId,
+            jobId,
+            eventType: 'recipe_generate_succeeded',
+            targetEntityType: 'recipe',
+            targetEntityId: recipeId,
+            payload: {
+              title: '食不食',
+              body: recipeTitle ? `${recipeTitle}已整理好，点击查看` : '食谱已整理好，点击查看',
+              route: {
+                entityType: 'recipe',
+                entityId: recipeId,
+                jobId,
+              },
+            },
+          })
           return recipeId
         },
         { isolationLevel: 'read committed' },

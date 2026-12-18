@@ -21,6 +21,21 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
+import {
+  APNS_ENVIRONMENTS,
+  type ApnsEnvironment,
+  DEVICE_DISABLED_REASONS,
+  DEVICE_PLATFORMS,
+  type DeviceDisabledReason,
+  type DevicePlatform,
+  PUSH_EVENT_TYPES,
+  PUSH_OUTBOX_STATUSES,
+  PUSH_TARGET_ENTITY_TYPES,
+  type PushEventType,
+  type PushOutboxStatus,
+  type PushPayload,
+  type PushTargetEntityType,
+} from '../schemas/devices.js'
 import { AI_JOB_TYPES, JOB_STATUSES, type JobStatus, type RecipeProgressStage } from '../schemas/jobs.js'
 import {
   MEAL_RECOGNITION_INPUT_ROLES,
@@ -507,5 +522,81 @@ export const promptInvocations = pgTable(
     uniqueIndex('prompt_invocations_job_attempt_idx').on(table.jobId, table.attemptNumber),
     index('prompt_invocations_user_created_idx').on(table.userId, table.createdAt.desc()),
     index('prompt_invocations_model_created_idx').on(table.model, table.createdAt.desc()),
+  ],
+)
+
+export const userDevices = pgTable(
+  'user_devices',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    sessionId: uuid('session_id')
+      .notNull()
+      .references(() => refreshSessions.id),
+    installationId: text('installation_id').notNull(),
+    platform: text('platform').$type<DevicePlatform>().notNull().default('ios'),
+    apnsEnvironment: text('apns_environment').$type<ApnsEnvironment>().notNull(),
+    bundleId: text('bundle_id').notNull(),
+    pushToken: text('push_token').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    disabledReason: text('disabled_reason').$type<DeviceDisabledReason>(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
+    disabledAt: timestamp('disabled_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('user_devices_platform_check', sql`${table.platform} IN (${enumValues(DEVICE_PLATFORMS)})`),
+    check('user_devices_apns_environment_check', sql`${table.apnsEnvironment} IN (${enumValues(APNS_ENVIRONMENTS)})`),
+    check(
+      'user_devices_disabled_reason_check',
+      sql`${table.disabledReason} IS NULL OR ${table.disabledReason} IN (${enumValues(DEVICE_DISABLED_REASONS)})`,
+    ),
+    check(
+      'user_devices_push_token_check',
+      sql`length(${table.pushToken}) BETWEEN 64 AND 256 AND ${table.pushToken} ~ '^[0-9a-f]+$'`,
+    ),
+    uniqueIndex('user_devices_user_installation_idx').on(table.userId, table.installationId),
+    index('user_devices_push_token_enabled_idx').on(table.pushToken).where(sql`${table.enabled} = true`),
+    index('user_devices_session_id_idx').on(table.sessionId),
+  ],
+)
+
+export const pushOutbox = pgTable(
+  'push_outbox',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    jobId: uuid('job_id')
+      .notNull()
+      .references(() => aiJobs.id, { onDelete: 'cascade' }),
+    eventType: text('event_type').$type<PushEventType>().notNull(),
+    targetEntityType: text('target_entity_type').$type<PushTargetEntityType>().notNull(),
+    targetEntityId: uuid('target_entity_id').notNull(),
+    payloadJson: jsonb('payload_json').$type<PushPayload>().notNull(),
+    status: text('status').$type<PushOutboxStatus>().notNull().default('pending'),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(4),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).defaultNow().notNull(),
+    lastErrorCode: text('last_error_code'),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('push_outbox_event_type_check', sql`${table.eventType} IN (${enumValues(PUSH_EVENT_TYPES)})`),
+    check(
+      'push_outbox_target_entity_type_check',
+      sql`${table.targetEntityType} IN (${enumValues(PUSH_TARGET_ENTITY_TYPES)})`,
+    ),
+    check('push_outbox_status_check', sql`${table.status} IN (${enumValues(PUSH_OUTBOX_STATUSES)})`),
+    check('push_outbox_attempt_count_check', sql`${table.attemptCount} >= 0`),
+    check('push_outbox_max_attempts_check', sql`${table.maxAttempts} >= 1`),
+    uniqueIndex('push_outbox_job_event_idx').on(table.jobId, table.eventType),
+    index('push_outbox_pending_next_attempt_idx').on(table.nextAttemptAt).where(sql`${table.status} = 'pending'`),
   ],
 )

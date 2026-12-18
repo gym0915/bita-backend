@@ -357,6 +357,11 @@ export function createAiJobWorker(
         console.log(snapshotJson)
         console.log('================================================================================\n')
       }
+      if (modelJob.jobType === 'meal_edit' && process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
+        console.log(`\n========== [食记修改用户输入] jobId=${jobId} ==========`)
+        console.log(modelJob.payload.message)
+        console.log('====================================================================\n')
+      }
       try {
         const response = await generate({
           ...modelJob,
@@ -365,6 +370,15 @@ export function createAiJobWorker(
           ...buildRequest(modelJob, prompts, image),
           signal,
         })
+        if (
+          modelJob.jobType === 'meal_edit' &&
+          process.env.NODE_ENV !== 'production' &&
+          !process.env.NODE_TEST_CONTEXT
+        ) {
+          console.log(`\n========== [食记修改模型输出] jobId=${jobId} ==========`)
+          console.log(JSON.stringify(response.content, null, 2))
+          console.log('====================================================================\n')
+        }
         invocation = response.invocation
         output = parseOutput(modelJob, response.content, invocation, asset, editId)
       } catch (error) {
