@@ -4,6 +4,7 @@
  * [POS]: API 加载认证、任务限额、超时扫盘和存储配置。视觉 Worker 按生成模式加载对象存储。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import fs from 'node:fs'
 import { config as loadEnv } from 'dotenv'
 import { z } from 'zod'
 
@@ -121,6 +122,78 @@ export function getDevUserConfig(settings = env()) {
   }
 }
 
+const deviceConfig = z.object({
+  APNS_ALLOWED_BUNDLE_IDS: z.string().trim().optional(),
+})
+
+export function parseAllowedBundleIds(raw?: string): string[] {
+  if (!raw) return ['com.guqinghua.bita']
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+export type PushConfig =
+  | { mode: 'disabled' }
+  | { mode: 'mock'; pollIntervalMs: number }
+  | {
+      mode: 'apns'
+      pollIntervalMs: number
+      teamId: string
+      keyId: string
+      privateKeyPem: string
+      defaultTopic: string
+    }
+
+const pushBaseConfig = z.object({
+  PUSH_MODE: z.enum(['disabled', 'mock', 'apns']).default('disabled'),
+  PUSH_POLL_INTERVAL_MS: integer(200, 60_000).prefault('2000'),
+})
+
+const apnsEnvConfig = z
+  .object({
+    APNS_TEAM_ID: z.string().trim().min(1),
+    APNS_KEY_ID: z.string().trim().min(1),
+    APNS_PRIVATE_KEY_BASE64: z.string().trim().min(1).optional(),
+    APNS_PRIVATE_KEY_PATH: z.string().trim().min(1).optional(),
+    APNS_DEFAULT_TOPIC: z.string().trim().min(1).default('com.guqinghua.bita'),
+  })
+  .refine((data) => Boolean(data.APNS_PRIVATE_KEY_BASE64 || data.APNS_PRIVATE_KEY_PATH), {
+    path: ['APNS_PRIVATE_KEY_BASE64'],
+  })
+
+export function getPushConfig(
+  settings = env(),
+  readFileSyncFn: (path: string, encoding: BufferEncoding) => string = (path, encoding) =>
+    fs.readFileSync(path, encoding),
+): PushConfig {
+  const base = parseWorkerEnv(pushBaseConfig, settings)
+  if (base.PUSH_MODE === 'disabled') return { mode: 'disabled' }
+  if (base.PUSH_MODE === 'mock') return { mode: 'mock', pollIntervalMs: base.PUSH_POLL_INTERVAL_MS }
+
+  const apns = parseWorkerEnv(apnsEnvConfig, settings)
+  let privateKeyPem: string
+  if (apns.APNS_PRIVATE_KEY_BASE64) {
+    privateKeyPem = Buffer.from(apns.APNS_PRIVATE_KEY_BASE64, 'base64').toString('utf8')
+  } else if (apns.APNS_PRIVATE_KEY_PATH) {
+    privateKeyPem = readFileSyncFn(apns.APNS_PRIVATE_KEY_PATH, 'utf8')
+  } else {
+    throw new Error('Worker 配置无效：APNS_PRIVATE_KEY_BASE64')
+  }
+  if (!privateKeyPem.includes('BEGIN PRIVATE KEY')) {
+    throw new Error('Worker 配置无效：APNS_PRIVATE_KEY_BASE64')
+  }
+  return {
+    mode: 'apns',
+    pollIntervalMs: base.PUSH_POLL_INTERVAL_MS,
+    teamId: apns.APNS_TEAM_ID,
+    keyId: apns.APNS_KEY_ID,
+    privateKeyPem,
+    defaultTopic: apns.APNS_DEFAULT_TOPIC,
+  }
+}
+
 export function getConfig(settings = env()) {
   const host = settings.HOST ?? '127.0.0.1'
   const rawPort = settings.PORT ?? '8000'
@@ -131,6 +204,11 @@ export function getConfig(settings = env()) {
   if (!jobs.success) {
     const fields = jobs.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`任务配置无效：${fields.join(', ')}`)
+  }
+  const devices = deviceConfig.safeParse(settings)
+  if (!devices.success) {
+    const fields = devices.error.issues.map((issue) => issue.path.join('.'))
+    throw new Error(`设备配置无效：${fields.join(', ')}`)
   }
   return {
     ...devUser,
@@ -144,6 +222,7 @@ export function getConfig(settings = env()) {
     jobTimeoutSweepIntervalMs: jobs.data.JOB_TIMEOUT_SWEEP_INTERVAL_MS,
     jobProcessingStaleMs:
       jobs.data.JOB_PROCESSING_STALE_MS ?? jobs.data.AI_TOTAL_TIMEOUT_MS + JOB_TIMEOUT_DEFAULTS.processingStaleBufferMs,
+    apnsAllowedBundleIds: parseAllowedBundleIds(devices.data.APNS_ALLOWED_BUNDLE_IDS),
     storage: getStorageConfig(settings),
   }
 }

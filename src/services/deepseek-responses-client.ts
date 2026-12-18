@@ -282,6 +282,11 @@ export async function invokeDeepSeekResponses({
       const content = extractJsonObject(outputText)
       return { content, invocation: metrics() }
     } catch {
+      if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
+        console.error('\n========== [模型原始输出无法解析为 JSON] ==========')
+        console.error(outputText)
+        console.error('==================================================\n')
+      }
       throw invalidOutput('OUTPUT_JSON_OBJECT_INVALID')
     }
   } catch (error) {

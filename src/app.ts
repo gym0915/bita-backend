@@ -13,16 +13,19 @@ import type { createDatabase } from './db/client.js'
 import { createS3ObjectStorage, type ObjectStorage } from './lib/object-storage.js'
 import { errorResponse, handleError } from './middleware/error-handler.js'
 import { createAuthRepository } from './repositories/auth-repository.js'
+import { createDeviceRepository } from './repositories/device-repository.js'
 import { createJobRepository, type EnqueueAiJob, type EnqueueRecipeJob } from './repositories/job-repository.js'
 import { createMealRepository } from './repositories/meal-repository.js'
 import { createMediaRepository } from './repositories/media-repository.js'
 import { createSyncRepository } from './repositories/sync-repository.js'
 import { createAuthRoutes } from './routes/auth-routes.js'
+import { createDeviceRoutes } from './routes/device-routes.js'
 import { createJobRoutes } from './routes/job-routes.js'
 import { createMealRoutes } from './routes/meal-routes.js'
 import { createMediaRoutes } from './routes/media-routes.js'
 import { createSyncRoutes } from './routes/sync-routes.js'
 import { createAuthService } from './services/auth-service.js'
+import { createDeviceService } from './services/device-service.js'
 import { createJobService } from './services/job-service.js'
 import { createJobTimeoutSweeper } from './services/job-timeout-sweeper.js'
 import { createMealService } from './services/meal-service.js'
@@ -41,6 +44,7 @@ export function createApp({
     Parameters<typeof createJobService>[1] & {
       jobQueueTimeoutMs?: number
       jobProcessingStaleMs?: number
+      apnsAllowedBundleIds?: readonly string[]
       storage?: ReturnType<typeof getStorageConfig>
     }
   enqueueRecipeJob: EnqueueRecipeJob
@@ -48,6 +52,9 @@ export function createApp({
   objectStorage?: ObjectStorage
 }) {
   const auth = createAuthService(createAuthRepository(db), settings)
+  const devices = createDeviceService(createDeviceRepository(db), {
+    allowedBundleIds: settings.apnsAllowedBundleIds,
+  })
   const jobRepo = createJobRepository(db, enqueueRecipeJob, enqueueAiJob)
   const timeoutSweeper = createJobTimeoutSweeper(jobRepo, {
     queueTimeoutMs: settings.jobQueueTimeoutMs ?? JOB_TIMEOUT_DEFAULTS.queueTimeoutMs,
@@ -83,6 +90,7 @@ export function createApp({
     }
   })
   app.route('/api/v1', createAuthRoutes(auth, settings.devAuthEnabled))
+  app.route('/api/v1', createDeviceRoutes(auth, devices))
   app.route('/api/v1', createJobRoutes(auth, jobs))
   app.route('/api/v1', createMealRoutes(auth, createMealService(createMealRepository(db), expireUserJobs)))
   app.route('/api/v1', createSyncRoutes(auth, sync))

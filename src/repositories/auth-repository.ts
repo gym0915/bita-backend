@@ -6,7 +6,14 @@
  */
 import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
-import { refreshSessions, rotatedRefreshTokens, sessionTakeovers, userIdentities, users } from '../db/schema.js'
+import {
+  refreshSessions,
+  rotatedRefreshTokens,
+  sessionTakeovers,
+  userDevices,
+  userIdentities,
+  users,
+} from '../db/schema.js'
 
 const devProvider = 'dev_password'
 type Database = ReturnType<typeof createDatabase>['db']
@@ -23,14 +30,14 @@ function incrementSessionVersion(tx: Transaction, userId: string) {
     .where(eq(users.id, userId))
 }
 
-function revokeSession(
+async function revokeSession(
   tx: Transaction,
   userId: string,
   sessionId: string,
   reason: 'logout' | 'token_reuse' | 'expired' | 'relogin' | 'takeover',
   now: Date,
 ) {
-  return tx
+  const revoked = await tx
     .update(refreshSessions)
     .set({ revokedAt: now, revokedReason: reason })
     .where(
@@ -42,6 +49,18 @@ function revokeSession(
       ),
     )
     .returning({ id: refreshSessions.id })
+  if (revoked.length > 0) {
+    await tx
+      .update(userDevices)
+      .set({
+        enabled: false,
+        disabledReason: reason === 'logout' ? 'logout' : 'session_revoked',
+        disabledAt: now,
+        updatedAt: now,
+      })
+      .where(and(eq(userDevices.sessionId, sessionId), eq(userDevices.enabled, true)))
+  }
+  return revoked
 }
 
 async function lockSessionState(tx: Transaction, userId: string) {

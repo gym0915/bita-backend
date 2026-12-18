@@ -164,6 +164,7 @@ export function createAuthService(
         account: record.account,
         displayName: record.user.displayName,
         sessionId: claims.sid,
+        installationId: record.session.installationId,
       }
     },
     async refresh(refreshToken: string) {
