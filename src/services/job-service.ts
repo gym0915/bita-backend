@@ -126,29 +126,54 @@ export function createJobService(
   }
 
   return {
-    submit(userId: string, { sourceText, plateSeedId, ...ids }: z.infer<typeof createRecipeGenerateJobSchema>) {
+    submit(
+      userId: string,
+      { sourceText, plateSeedId, ...ids }: z.infer<typeof createRecipeGenerateJobSchema>,
+      traceId?: string | null,
+    ) {
       return submitJob({
         ...ids,
+        traceId,
         userId,
         jobType: 'recipe_generate',
         maxAttempts: recipeJobMaxAttempts,
         payload: { sourceText, ...(plateSeedId === undefined ? {} : { plateSeedId }) },
       })
     },
-    submitTriage(userId: string, { sourceText, plateSeedId, ...ids }: z.infer<typeof createRecipeTriageJobSchema>) {
+    submitTriage(
+      userId: string,
+      { sourceText, plateSeedId, ...ids }: z.infer<typeof createRecipeTriageJobSchema>,
+      traceId?: string | null,
+    ) {
       return submitJob({
         ...ids,
+        traceId,
         userId,
         jobType: 'recipe_triage',
         maxAttempts: recipeJobMaxAttempts,
         payload: { sourceText, ...(plateSeedId === undefined ? {} : { plateSeedId }) },
       })
     },
-    async confirmTriage(userId: string, jobId: string, input: z.infer<typeof confirmTriageSchema>) {
+    async confirmTriage(
+      userId: string,
+      jobId: string,
+      input: z.infer<typeof confirmTriageSchema>,
+      traceId?: string | null,
+    ) {
       await expireUserJobs(userId)
-      return repository.confirmTriage(userId, jobId, input, await resolveMaxActiveJobs(userId), recipeJobMaxAttempts)
+      return repository.confirmTriage(
+        userId,
+        jobId,
+        input,
+        await resolveMaxActiveJobs(userId),
+        recipeJobMaxAttempts,
+        traceId,
+      )
     },
-    submitMealJob(userId: string, input: MealJobInput & { clientRequestId: string; retryOfJobId?: string }) {
+    submitMealJob(
+      userId: string,
+      input: MealJobInput & { clientRequestId: string; retryOfJobId?: string; traceId?: string | null },
+    ) {
       return submitJob({ ...input, userId, maxAttempts: mealJobMaxAttempts })
     },
     async detail(userId: string, id: string) {

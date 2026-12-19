@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getDatabaseUrl } from '../config.js'
 import { createDatabase } from '../db/client.js'
+import { createLogger } from '../lib/logger.js'
 
 export function resolveMigrationsFolder(baseUrl = import.meta.url): string {
   return fileURLToPath(new URL('../../drizzle', baseUrl))
@@ -29,12 +30,17 @@ export async function runMigrations(
 const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
 if (isEntrypoint) {
+  const logger = createLogger('migrate')
   runMigrations()
     .then(() => {
-      console.log('数据库迁移完成')
+      logger.info({ event: 'db_migrate_succeeded' })
     })
     .catch((error) => {
-      console.error('数据库迁移失败', error instanceof Error ? error.message : '')
+      logger.error({
+        event: 'db_migrate_failed',
+        errorCode: 'DB_MIGRATE_FAILED',
+        errorName: error instanceof Error ? error.name : undefined,
+      })
       process.exit(1)
     })
 }

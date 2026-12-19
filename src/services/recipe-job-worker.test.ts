@@ -359,13 +359,21 @@ test('首次失败保持 processing，第二次失败收口并允许提交新任
   )
 
   const allowedKeys = new Set([
+    'ts',
+    'level',
+    'service',
+    'requestId',
     'event',
     'jobId',
+    'jobType',
     'status',
     'attemptCount',
     'maxAttempts',
     'durationMs',
+    'provider',
     'model',
+    'promptVersion',
+    'providerRequestId',
     'totalTokens',
     'errorCode',
   ])

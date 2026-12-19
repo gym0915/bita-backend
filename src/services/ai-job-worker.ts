@@ -5,6 +5,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { matchesImageFileHeader } from '../lib/image-file-header.js'
+import { runWithLogContext } from '../lib/logger.js'
 import type { ObjectStorage } from '../lib/object-storage.js'
 import {
   type loadAiPrompts,
@@ -211,207 +212,219 @@ export function createAiJobWorker(
       }
       const claim = await repository.claimAiJob(jobId, jobType, attemptNumber).catch(storageFailure)
       if (!claim) return
-      const { userId, maxAttempts } = claim
-      const attempt = { jobId, jobType, userId, attemptNumber }
-      const attemptLog = { jobId, attemptCount: attemptNumber, maxAttempts }
-      logWorkerEvent({ event: 'job_processing', ...attemptLog, status: 'processing' })
+      const { userId, maxAttempts, traceId } = claim
+      return runWithLogContext({ requestId: traceId ?? undefined }, async () => {
+        const attempt = { jobId, jobType, userId, attemptNumber }
+        const attemptLog = { jobId, jobType, attemptCount: attemptNumber, maxAttempts }
+        logWorkerEvent({ event: 'job_processing', ...attemptLog, status: 'processing' })
 
-      const invocationLog = (metrics?: AiInvocationMetrics) => ({
-        model: metrics?.model,
-        totalTokens: metrics?.totalTokens,
-        durationMs: duration(),
-      })
-
-      async function recordInvocation(
-        metrics: AiInvocationMetrics,
-        status: 'succeeded' | 'failed',
-        errorCode: string | null,
-      ) {
-        try {
-          await repository.recordInvocation({ ...metrics, ...attempt, status, errorCode })
-        } catch {
-          logWorkerEvent(
-            {
-              event: 'job_invocation_write_failed',
-              ...attemptLog,
-              ...invocationLog(metrics),
-              errorCode: 'WORKER_INVOCATION_WRITE_FAILED',
-            },
-            'warn',
-          )
-        }
-      }
-
-      async function finishFailure(
-        code: keyof typeof messages,
-        retryable: boolean,
-        metrics?: AiInvocationMetrics,
-        validation?: OutputValidationDiagnostic,
-      ) {
-        const terminal = !retryable || attemptNumber >= maxAttempts
-        if (terminal) {
-          await repository
-            .markMealJobFailed(attempt, { errorCode: code, errorMessage: messages[code] })
-            .catch(storageFailure)
-        }
-        logWorkerEvent({
-          event: terminal ? 'job_failed' : 'job_retry',
-          ...attemptLog,
-          ...invocationLog(metrics),
-          status: terminal ? 'failed' : 'processing',
-          errorCode: code,
-          ...validation,
+        const invocationLog = (metrics?: AiInvocationMetrics) => ({
+          provider: metrics?.provider,
+          model: metrics?.model,
+          promptVersion: metrics?.promptVersion,
+          providerRequestId: metrics?.providerRequestId ?? undefined,
+          totalTokens: metrics?.totalTokens,
+          durationMs: duration(),
         })
-        if (!terminal) throw queueFailure(code)
-      }
 
-      async function finishResult(output: Parameters<Repository['completeMealJob']>[1], metrics?: AiInvocationMetrics) {
-        try {
-          const conflict = await repository.completeMealJob(attempt, output)
-          if (conflict) {
-            logWorkerEvent({
-              event: 'job_failed',
-              ...attemptLog,
-              ...invocationLog(metrics),
-              status: 'failed',
-              errorCode: conflict,
-            })
-            return
-          }
-        } catch {
-          return finishFailure('WORKER_DB_ERROR', true, metrics)
-        }
-        logWorkerEvent({
-          event: 'job_succeeded',
-          ...attemptLog,
-          ...invocationLog(metrics),
-          status: 'succeeded',
-        })
-      }
-
-      const job = readInput(jobType, claim)
-      if (!job) return finishFailure('JOB_INPUT_INVALID', false)
-
-      let image: ResponsesInput = []
-      let asset: Asset | undefined
-      if (job.jobType === 'plating_recognition' || job.jobType === 'meal_image_analysis') {
-        asset = await repository.findReadyImage(userId, job.payload.imageAssetId).catch(storageFailure)
-        if (!asset) return finishFailure('MEDIA_OBJECT_MISSING', false)
-        const { mimeType } = asset
-        if (mimeType !== 'image/jpeg' && mimeType !== 'image/png' && mimeType !== 'image/webp') {
-          return finishFailure('MEDIA_FORMAT_UNSUPPORTED', false)
-        }
-
-        if (storage) {
-          let object: Awaited<ReturnType<ObjectStorage['getObject']>>
+        async function recordInvocation(
+          metrics: AiInvocationMetrics,
+          status: 'succeeded' | 'failed',
+          errorCode: string | null,
+        ) {
           try {
-            object = await storage.getObject(asset.objectKey)
+            await repository.recordInvocation({ ...metrics, ...attempt, status, errorCode })
           } catch {
-            return finishFailure('MEDIA_READ_FAILED', true)
+            logWorkerEvent(
+              {
+                event: 'job_invocation_write_failed',
+                ...attemptLog,
+                ...invocationLog(metrics),
+                errorCode: 'WORKER_INVOCATION_WRITE_FAILED',
+              },
+              'warn',
+            )
           }
-          if (!object?.bytes.length) return finishFailure('MEDIA_OBJECT_MISSING', false)
-          if (!matchesImageFileHeader(object.bytes, mimeType)) return finishFailure('MEDIA_FORMAT_UNSUPPORTED', false)
-          image = [
-            {
-              role: 'user',
-              content: [
-                {
-                  type: 'input_image',
-                  image_url: `data:${mimeType};base64,${Buffer.from(object.bytes).toString('base64')}`,
-                },
-              ],
-            },
-          ]
         }
-      }
 
-      let modelJob: ModelJob
-      let editId: string | undefined
-      if (job.jobType === 'meal_edit') {
-        const { mealId, baseSnapshotId } = job.payload
-        const context = await repository
-          .findMealEditContext({ userId, jobId, mealId, baseSnapshotId })
-          .catch(storageFailure)
-        const snapshot = mealNutritionSnapshotSchema.safeParse(context?.snapshot)
-        if (!context || !snapshot.success) return finishFailure('JOB_INPUT_INVALID', false)
-        editId = context.edit.id
-        const { instructionText: message, followUpContextJson: followUp } = context.edit
-        modelJob = {
-          ...job,
-          snapshot: snapshot.data,
-          payload: { ...job.payload, message, followUp },
+        async function finishFailure(
+          code: keyof typeof messages,
+          retryable: boolean,
+          metrics?: AiInvocationMetrics,
+          validation?: OutputValidationDiagnostic,
+        ) {
+          const terminal = !retryable || attemptNumber >= maxAttempts
+          if (terminal) {
+            await repository
+              .markMealJobFailed(attempt, { errorCode: code, errorMessage: messages[code] })
+              .catch(storageFailure)
+          }
+          logWorkerEvent({
+            event: terminal ? 'job_failed' : 'job_retry',
+            ...attemptLog,
+            ...invocationLog(metrics),
+            status: terminal ? 'failed' : 'processing',
+            errorCode: code,
+            ...validation,
+          })
+          if (!terminal) throw queueFailure(code)
         }
-      } else {
-        modelJob = job
-      }
 
-      let invocation: AiInvocationMetrics | undefined
-      let output: Parameters<Repository['completeMealJob']>[1]
-      if (
-        modelJob.jobType === 'recipe_nutrition' &&
-        process.env.NODE_ENV !== 'production' &&
-        !process.env.NODE_TEST_CONTEXT
-      ) {
-        const snapshotJson = JSON.stringify(modelJob.payload.mealSnapshot)
-        console.log(`\n========== [食谱营养分析输入] jobId=${jobId} (${snapshotJson.length} 字符) ==========`)
-        console.log(snapshotJson)
-        console.log('================================================================================\n')
-      }
-      if (modelJob.jobType === 'meal_edit' && process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
-        console.log(`\n========== [食记修改用户输入] jobId=${jobId} ==========`)
-        console.log(modelJob.payload.message)
-        console.log('====================================================================\n')
-      }
-      try {
-        const response = await generate({
-          ...modelJob,
-          jobId,
-          userId,
-          ...buildRequest(modelJob, prompts, image),
-          signal,
-        })
+        async function finishResult(
+          output: Parameters<Repository['completeMealJob']>[1],
+          metrics?: AiInvocationMetrics,
+        ) {
+          try {
+            const conflict = await repository.completeMealJob(attempt, output)
+            if (conflict) {
+              logWorkerEvent({
+                event: 'job_failed',
+                ...attemptLog,
+                ...invocationLog(metrics),
+                status: 'failed',
+                errorCode: conflict,
+              })
+              return
+            }
+          } catch {
+            return finishFailure('WORKER_DB_ERROR', true, metrics)
+          }
+          logWorkerEvent({
+            event: 'job_succeeded',
+            ...attemptLog,
+            ...invocationLog(metrics),
+            status: 'succeeded',
+          })
+        }
+
+        const job = readInput(jobType, claim)
+        if (!job) return finishFailure('JOB_INPUT_INVALID', false)
+
+        let image: ResponsesInput = []
+        let asset: Asset | undefined
+        if (job.jobType === 'plating_recognition' || job.jobType === 'meal_image_analysis') {
+          asset = await repository.findReadyImage(userId, job.payload.imageAssetId).catch(storageFailure)
+          if (!asset) return finishFailure('MEDIA_OBJECT_MISSING', false)
+          const { mimeType } = asset
+          if (mimeType !== 'image/jpeg' && mimeType !== 'image/png' && mimeType !== 'image/webp') {
+            return finishFailure('MEDIA_FORMAT_UNSUPPORTED', false)
+          }
+
+          if (storage) {
+            let object: Awaited<ReturnType<ObjectStorage['getObject']>>
+            try {
+              object = await storage.getObject(asset.objectKey)
+            } catch {
+              return finishFailure('MEDIA_READ_FAILED', true)
+            }
+            if (!object?.bytes.length) return finishFailure('MEDIA_OBJECT_MISSING', false)
+            if (!matchesImageFileHeader(object.bytes, mimeType)) return finishFailure('MEDIA_FORMAT_UNSUPPORTED', false)
+            image = [
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'input_image',
+                    image_url: `data:${mimeType};base64,${Buffer.from(object.bytes).toString('base64')}`,
+                  },
+                ],
+              },
+            ]
+          }
+        }
+
+        let modelJob: ModelJob
+        let editId: string | undefined
+        if (job.jobType === 'meal_edit') {
+          const { mealId, baseSnapshotId } = job.payload
+          const context = await repository
+            .findMealEditContext({ userId, jobId, mealId, baseSnapshotId })
+            .catch(storageFailure)
+          const snapshot = mealNutritionSnapshotSchema.safeParse(context?.snapshot)
+          if (!context || !snapshot.success) return finishFailure('JOB_INPUT_INVALID', false)
+          editId = context.edit.id
+          const { instructionText: message, followUpContextJson: followUp } = context.edit
+          modelJob = {
+            ...job,
+            snapshot: snapshot.data,
+            payload: { ...job.payload, message, followUp },
+          }
+        } else {
+          modelJob = job
+        }
+
+        let invocation: AiInvocationMetrics | undefined
+        let output: Parameters<Repository['completeMealJob']>[1]
+        if (
+          modelJob.jobType === 'recipe_nutrition' &&
+          process.env.NODE_ENV !== 'production' &&
+          !process.env.NODE_TEST_CONTEXT
+        ) {
+          const snapshotJson = JSON.stringify(modelJob.payload.mealSnapshot)
+          console.log(`\n========== [食谱营养分析输入] jobId=${jobId} (${snapshotJson.length} 字符) ==========`)
+          console.log(snapshotJson)
+          console.log('================================================================================\n')
+        }
         if (
           modelJob.jobType === 'meal_edit' &&
           process.env.NODE_ENV !== 'production' &&
           !process.env.NODE_TEST_CONTEXT
         ) {
-          console.log(`\n========== [食记修改模型输出] jobId=${jobId} ==========`)
-          console.log(JSON.stringify(response.content, null, 2))
+          console.log(`\n========== [食记修改用户输入] jobId=${jobId} ==========`)
+          console.log(modelJob.payload.message)
           console.log('====================================================================\n')
         }
-        invocation = response.invocation
-        output = parseOutput(modelJob, response.content, invocation, asset, editId)
-      } catch (error) {
-        if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
-          console.error(`\n========== [AI 任务失败原因] jobId=${jobId} jobType=${modelJob.jobType} ==========`)
-          if (error instanceof AiGenerationError) {
-            console.error({ code: error.code, message: error.message, validation: error.validation })
-          } else if (error instanceof Error) {
-            console.error({ name: error.name, message: error.message })
-          } else {
-            console.error(error)
+        try {
+          const response = await generate({
+            ...modelJob,
+            jobId,
+            userId,
+            ...buildRequest(modelJob, prompts, image),
+            signal,
+          })
+          if (
+            modelJob.jobType === 'meal_edit' &&
+            process.env.NODE_ENV !== 'production' &&
+            !process.env.NODE_TEST_CONTEXT
+          ) {
+            console.log(`\n========== [食记修改模型输出] jobId=${jobId} ==========`)
+            console.log(JSON.stringify(response.content, null, 2))
+            console.log('====================================================================\n')
           }
-          console.error('====================================================================\n')
+          invocation = response.invocation
+          output = parseOutput(modelJob, response.content, invocation, asset, editId)
+        } catch (error) {
+          if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
+            console.error(`\n========== [AI 任务失败原因] jobId=${jobId} jobType=${modelJob.jobType} ==========`)
+            if (error instanceof AiGenerationError) {
+              console.error({ code: error.code, message: error.message, validation: error.validation })
+            } else if (error instanceof Error) {
+              console.error({ name: error.name, message: error.message })
+            } else {
+              console.error(error)
+            }
+            console.error('====================================================================\n')
+          }
+          const failure =
+            error instanceof AiGenerationError
+              ? error
+              : invocation
+                ? AiGenerationError.fromCode('AI_OUTPUT_INVALID', invocation)
+                : null
+          if (!failure) return finishFailure('AI_UPSTREAM_ERROR', true)
+          await recordInvocation(failure.invocation, 'failed', failure.code)
+          const validation =
+            modelJob.jobType === 'meal_edit' && failure.code === 'AI_OUTPUT_INVALID'
+              ? error instanceof MealEditValidationError
+                ? error.validation
+                : failure.validation
+              : undefined
+          return finishFailure(failure.code, failure.retryable, failure.invocation, validation)
         }
-        const failure =
-          error instanceof AiGenerationError
-            ? error
-            : invocation
-              ? AiGenerationError.fromCode('AI_OUTPUT_INVALID', invocation)
-              : null
-        if (!failure) return finishFailure('AI_UPSTREAM_ERROR', true)
-        await recordInvocation(failure.invocation, 'failed', failure.code)
-        const validation =
-          modelJob.jobType === 'meal_edit' && failure.code === 'AI_OUTPUT_INVALID'
-            ? error instanceof MealEditValidationError
-              ? error.validation
-              : failure.validation
-            : undefined
-        return finishFailure(failure.code, failure.retryable, failure.invocation, validation)
-      }
 
-      await recordInvocation(invocation, 'succeeded', null)
-      return finishResult(output, invocation)
+        await recordInvocation(invocation, 'succeeded', null)
+        return finishResult(output, invocation)
+      })
     },
   }
 }

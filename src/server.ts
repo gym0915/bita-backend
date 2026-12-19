@@ -9,6 +9,7 @@ import { createApp } from './app.js'
 import { getConfig } from './config.js'
 import { createDatabase } from './db/client.js'
 import { createQueue, enqueueAiJob, enqueueRecipeGenerateJob, startQueue } from './db/queue.js'
+import { apiLogger } from './lib/logger.js'
 import { createS3ObjectStorage } from './lib/object-storage.js'
 import { createJobRepository } from './repositories/job-repository.js'
 import { createJobTimeoutSweeper, startJobTimeoutSweeper } from './services/job-timeout-sweeper.js'
@@ -17,7 +18,11 @@ let settings: ReturnType<typeof getConfig>
 try {
   settings = getConfig()
 } catch (error) {
-  console.error(error instanceof Error ? error.message : '配置无效')
+  apiLogger.error({
+    event: 'api_config_invalid',
+    errorCode: 'API_CONFIG_INVALID',
+    errorMessage: error instanceof Error ? error.message : '配置无效',
+  })
   process.exit(1)
 }
 
@@ -40,8 +45,8 @@ async function closeServices() {
 try {
   await startQueue(boss)
 } catch {
-  console.error('AI 任务队列启动失败')
-  await closeServices().catch(() => console.error('服务资源关闭失败'))
+  apiLogger.error({ event: 'api_queue_start_failed', errorCode: 'API_QUEUE_START_FAILED' })
+  await closeServices().catch(() => apiLogger.error({ event: 'api_shutdown_failed', errorCode: 'API_SHUTDOWN_FAILED' }))
   process.exit(1)
 }
 
@@ -62,7 +67,7 @@ const app = createApp({
   enqueueRecipeJob: enqueueRecipe,
 })
 const server = serve({ fetch: app.fetch, hostname: settings.host, port: settings.port }, () => {
-  console.log('API 已启动 (staging-drill)')
+  apiLogger.info({ event: 'api_started', host: settings.host, port: settings.port, version: settings.appVersion })
 })
 
 let closing = false
@@ -73,7 +78,7 @@ function shutdown(exitCode: number) {
     void closeServices().then(
       () => process.exit(error ? 1 : exitCode),
       () => {
-        console.error('服务资源关闭失败')
+        apiLogger.error({ event: 'api_shutdown_failed', errorCode: 'API_SHUTDOWN_FAILED' })
         process.exit(1)
       },
     )
@@ -81,7 +86,12 @@ function shutdown(exitCode: number) {
 }
 
 server.on('error', () => {
-  console.error('API 监听失败，请检查 HOST 和 PORT')
+  apiLogger.error({
+    event: 'api_listen_failed',
+    errorCode: 'API_LISTEN_FAILED',
+    host: settings.host,
+    port: settings.port,
+  })
   shutdown(1)
 })
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

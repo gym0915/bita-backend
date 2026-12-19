@@ -126,6 +126,12 @@ const deviceConfig = z.object({
   APNS_ALLOWED_BUNDLE_IDS: z.string().trim().optional(),
 })
 
+const observabilityConfig = z.object({
+  APP_VERSION: z.string().trim().min(1).optional(),
+  GIT_SHA: z.string().trim().min(1).optional(),
+  METRICS_AUTH_TOKEN: z.string().trim().min(1).optional(),
+})
+
 export function parseAllowedBundleIds(raw?: string): string[] {
   if (!raw) return ['com.guqinghua.bita']
   return raw
@@ -210,10 +216,17 @@ export function getConfig(settings = env()) {
     const fields = devices.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`设备配置无效：${fields.join(', ')}`)
   }
+  const observability = observabilityConfig.safeParse(settings)
+  if (!observability.success) {
+    const fields = observability.error.issues.map((issue) => issue.path.join('.'))
+    throw new Error(`可观测性配置无效：${fields.join(', ')}`)
+  }
   return {
     ...devUser,
     host,
     port: Number(rawPort),
+    appVersion: observability.data.APP_VERSION ?? observability.data.GIT_SHA ?? 'dev',
+    metricsAuthToken: observability.data.METRICS_AUTH_TOKEN,
     userMaxActiveJobs: jobs.data.USER_MAX_ACTIVE_RECIPE_JOBS ?? jobs.data.USER_MAX_ACTIVE_JOBS,
     userMaxActiveMealJobs: jobs.data.USER_MAX_ACTIVE_MEAL_JOBS,
     mealJobMaxAttempts: jobs.data.MEAL_JOB_MAX_ATTEMPTS,

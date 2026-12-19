@@ -32,8 +32,22 @@ test('单用户懒判定按超时类型输出结构化日志', async (t) => {
   assert.deepEqual(result, expired)
   assert.equal(expireUserTimedOutJobs.mock.callCount(), 1)
   assert.deepEqual(expireUserTimedOutJobs.mock.calls[0].arguments, ['user-1', thresholds, now])
+  assert.equal(logs.length, 2)
+  const parsed = logs.map((line) => JSON.parse(line))
+  for (const entry of parsed) {
+    assert.ok(entry.ts)
+    assert.equal(entry.level, 'info')
+    assert.equal(entry.service, 'api')
+  }
   assert.deepEqual(
-    logs.map((line) => JSON.parse(line)),
+    parsed.map(({ event, jobId, jobType, status, errorCode, source }) => ({
+      event,
+      jobId,
+      jobType,
+      status,
+      errorCode,
+      source,
+    })),
     [
       {
         event: 'job_queue_timed_out',

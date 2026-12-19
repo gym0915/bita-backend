@@ -9,6 +9,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { createDatabase } from '../db/client.js'
 import { aiJobs } from '../db/schema.js'
+import { runWithLogContext } from '../lib/logger.js'
 import { RECIPE_TRIAGE_PROMPT_VERSION } from '../prompts/recipe-prompt.js'
 import type { EnqueueRecipeJob } from '../repositories/job-repository.js'
 import { lockUserForSync } from '../repositories/sync-account-lock.js'
@@ -97,147 +98,163 @@ export function createRecipeTriageWorker(
     async processJob(jobId: string, attempt: number, signal?: AbortSignal) {
       const job = await repository.claimAiJob(jobId, 'recipe_triage', attempt)
       if (!job) return
-      logWorkerEvent({ event: 'job_claimed', jobId, attemptCount: attempt })
-      const input = createRecipeTriageJobSchema
-        .pick({ sourceText: true, plateSeedId: true })
-        .safeParse(job.inputPayload)
-      let invocation: RecipeInvocationMetrics | undefined
-      try {
-        if (!input.success) throw new Error('JOB_INPUT_INVALID')
-        const generated = await generate(input.data.sourceText, signal)
-        invocation = generated.invocation
-        const parsed = rawResult.safeParse(generated.content)
-        if (!parsed.success) throw RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', generated.invocation)
-        const raw = parsed.data
-        const candidates = raw.candidates.slice(0, 20).map((candidate) => ({
-          candidateId: candidate.candidate_id,
-          title: candidate.title,
-          summary: candidate.summary,
-          relationType: candidate.relation_type,
-          cleanedText: candidate.cleaned_text,
-        }))
-        await repository.recordInvocation({
-          ...invocation,
-          jobId,
-          userId: job.userId,
-          jobType: 'recipe_triage',
-          attemptNumber: attempt,
-          status: 'succeeded',
-          errorCode: null,
-        })
-        await db.transaction(async (tx) => {
-          await lockUserForSync(tx, job.userId)
-          const [current] = await tx
-            .select()
-            .from(aiJobs)
-            .where(
-              and(
-                eq(aiJobs.id, jobId),
-                eq(aiJobs.userId, job.userId),
-                eq(aiJobs.status, 'processing'),
-                eq(aiJobs.attemptCount, attempt),
-              ),
-            )
-            .for('update')
-          if (!current) return
-          let autoDispatchedJobId: string | null = null
-          if (raw.is_recipe && candidates.length === 1) {
-            const [child] = await tx
-              .insert(aiJobs)
-              .values({
-                userId: job.userId,
-                jobType: 'recipe_generate',
-                clientRequestId: randomUUID(),
-                maxAttempts: job.maxAttempts,
-                parentJobId: jobId,
-                parentCandidateId: candidates[0].candidateId,
-                inputPayload: {
-                  sourceText: candidates[0].cleanedText,
-                  title: candidates[0].title,
-                  plateSeedId: input.data.plateSeedId ?? null,
-                },
-                progressStage: 'queued',
-              })
-              .returning()
-            await enqueue(tx, { jobId: child.id, retryLimit: job.maxAttempts - 1 })
-            autoDispatchedJobId = child.id
-          }
-          await tx
-            .update(aiJobs)
-            .set({
-              status: 'succeeded',
-              completedAt: sql`now()`,
-              updatedAt: sql`now()`,
-              resultPayload: {
-                isRecipe: raw.is_recipe,
-                rejectReason: raw.reject_reason,
-                truncated: raw.truncated || raw.candidates.length > 20,
-                candidates,
-                outcome: !raw.is_recipe ? 'rejected' : candidates.length === 1 ? 'auto_dispatched' : 'needs_selection',
-                autoDispatchedJobId,
-                confirmedAt: null,
-                confirmedClientRequestId: null,
-              },
-            })
-            .where(eq(aiJobs.id, jobId))
-        })
-        logWorkerEvent({
-          event: 'job_succeeded',
-          jobId,
-          attemptCount: attempt,
-          model: invocation.model,
-          durationMs: invocation.latencyMs,
-        })
-        if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
-          console.log(`\n========== [Stage 1 分诊对照] jobId=${jobId} isRecipe=${raw.is_recipe} ==========`)
-          console.log(`--- 原文 (${input.data.sourceText.length} 字) ---`)
-          console.log(input.data.sourceText)
-          if (!raw.is_recipe) {
-            console.log(`--- 拒绝原因 ---\n${raw.reject_reason ?? ''}`)
-          } else {
-            for (const c of candidates) {
-              console.log(
-                `--- 候选 [${c.candidateId}] ${c.title} (${c.relationType}, ${c.cleanedText.length} 字) | ${c.summary} ---`,
-              )
-              console.log(c.cleanedText)
-            }
-          }
-          console.log('====================================================================\n')
-        }
-      } catch (error) {
-        const failure = error instanceof RecipeGenerationError ? error : undefined
-        const code = failure?.code ?? 'AI_UPSTREAM_ERROR'
-        const metrics = failure?.invocation ?? invocation
-        logWorkerEvent({
-          event: 'job_failed',
-          jobId,
-          attemptCount: attempt,
-          errorCode: code,
-        })
-        if (metrics)
+      return runWithLogContext({ requestId: job.traceId ?? undefined }, async () => {
+        logWorkerEvent({ event: 'job_claimed', jobId, jobType: 'recipe_triage', attemptCount: attempt })
+        const input = createRecipeTriageJobSchema
+          .pick({ sourceText: true, plateSeedId: true })
+          .safeParse(job.inputPayload)
+        let invocation: RecipeInvocationMetrics | undefined
+        try {
+          if (!input.success) throw new Error('JOB_INPUT_INVALID')
+          const generated = await generate(input.data.sourceText, signal)
+          invocation = generated.invocation
+          const parsed = rawResult.safeParse(generated.content)
+          if (!parsed.success) throw RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', generated.invocation)
+          const raw = parsed.data
+          const candidates = raw.candidates.slice(0, 20).map((candidate) => ({
+            candidateId: candidate.candidate_id,
+            title: candidate.title,
+            summary: candidate.summary,
+            relationType: candidate.relation_type,
+            cleanedText: candidate.cleaned_text,
+          }))
           await repository.recordInvocation({
-            ...metrics,
+            ...invocation,
             jobId,
             userId: job.userId,
             jobType: 'recipe_triage',
             attemptNumber: attempt,
-            status: 'failed',
+            status: 'succeeded',
+            errorCode: null,
+          })
+          await db.transaction(async (tx) => {
+            await lockUserForSync(tx, job.userId)
+            const [current] = await tx
+              .select()
+              .from(aiJobs)
+              .where(
+                and(
+                  eq(aiJobs.id, jobId),
+                  eq(aiJobs.userId, job.userId),
+                  eq(aiJobs.status, 'processing'),
+                  eq(aiJobs.attemptCount, attempt),
+                ),
+              )
+              .for('update')
+            if (!current) return
+            let autoDispatchedJobId: string | null = null
+            if (raw.is_recipe && candidates.length === 1) {
+              const [child] = await tx
+                .insert(aiJobs)
+                .values({
+                  userId: job.userId,
+                  jobType: 'recipe_generate',
+                  clientRequestId: randomUUID(),
+                  traceId: job.traceId ?? null,
+                  maxAttempts: job.maxAttempts,
+                  parentJobId: jobId,
+                  parentCandidateId: candidates[0].candidateId,
+                  inputPayload: {
+                    sourceText: candidates[0].cleanedText,
+                    title: candidates[0].title,
+                    plateSeedId: input.data.plateSeedId ?? null,
+                  },
+                  progressStage: 'queued',
+                })
+                .returning()
+              await enqueue(tx, { jobId: child.id, retryLimit: job.maxAttempts - 1 })
+              autoDispatchedJobId = child.id
+            }
+            await tx
+              .update(aiJobs)
+              .set({
+                status: 'succeeded',
+                completedAt: sql`now()`,
+                updatedAt: sql`now()`,
+                resultPayload: {
+                  isRecipe: raw.is_recipe,
+                  rejectReason: raw.reject_reason,
+                  truncated: raw.truncated || raw.candidates.length > 20,
+                  candidates,
+                  outcome: !raw.is_recipe
+                    ? 'rejected'
+                    : candidates.length === 1
+                      ? 'auto_dispatched'
+                      : 'needs_selection',
+                  autoDispatchedJobId,
+                  confirmedAt: null,
+                  confirmedClientRequestId: null,
+                },
+              })
+              .where(eq(aiJobs.id, jobId))
+          })
+          logWorkerEvent({
+            event: 'job_succeeded',
+            jobId,
+            jobType: 'recipe_triage',
+            attemptCount: attempt,
+            provider: invocation.provider,
+            model: invocation.model,
+            promptVersion: invocation.promptVersion,
+            totalTokens: invocation.totalTokens,
+            durationMs: invocation.latencyMs,
+          })
+          if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
+            console.log(`\n========== [Stage 1 分诊对照] jobId=${jobId} isRecipe=${raw.is_recipe} ==========`)
+            console.log(`--- 原文 (${input.data.sourceText.length} 字) ---`)
+            console.log(input.data.sourceText)
+            if (!raw.is_recipe) {
+              console.log(`--- 拒绝原因 ---\n${raw.reject_reason ?? ''}`)
+            } else {
+              for (const c of candidates) {
+                console.log(
+                  `--- 候选 [${c.candidateId}] ${c.title} (${c.relationType}, ${c.cleanedText.length} 字) | ${c.summary} ---`,
+                )
+                console.log(c.cleanedText)
+              }
+            }
+            console.log('====================================================================\n')
+          }
+        } catch (error) {
+          const failure = error instanceof RecipeGenerationError ? error : undefined
+          const code = failure?.code ?? 'AI_UPSTREAM_ERROR'
+          const metrics = failure?.invocation ?? invocation
+          logWorkerEvent({
+            event: 'job_failed',
+            jobId,
+            jobType: 'recipe_triage',
+            attemptCount: attempt,
+            provider: metrics?.provider,
+            model: metrics?.model,
+            promptVersion: metrics?.promptVersion,
+            totalTokens: metrics?.totalTokens,
             errorCode: code,
           })
-        const retry = (failure?.retryable ?? true) && attempt < job.maxAttempts
-        if (!retry)
-          await db
-            .update(aiJobs)
-            .set({
+          if (metrics)
+            await repository.recordInvocation({
+              ...metrics,
+              jobId,
+              userId: job.userId,
+              jobType: 'recipe_triage',
+              attemptNumber: attempt,
               status: 'failed',
               errorCode: code,
-              errorMessage: failure?.userMessage ?? '食谱分诊失败，请稍后重试',
-              completedAt: sql`now()`,
-              updatedAt: sql`now()`,
             })
-            .where(and(eq(aiJobs.id, jobId), eq(aiJobs.status, 'processing'), eq(aiJobs.attemptCount, attempt)))
-        if (retry) throw new Error(code)
-      }
+          const retry = (failure?.retryable ?? true) && attempt < job.maxAttempts
+          if (!retry)
+            await db
+              .update(aiJobs)
+              .set({
+                status: 'failed',
+                errorCode: code,
+                errorMessage: failure?.userMessage ?? '食谱分诊失败，请稍后重试',
+                completedAt: sql`now()`,
+                updatedAt: sql`now()`,
+              })
+              .where(and(eq(aiJobs.id, jobId), eq(aiJobs.status, 'processing'), eq(aiJobs.attemptCount, attempt)))
+          if (retry) throw new Error(code)
+        }
+      })
     },
   }
 }

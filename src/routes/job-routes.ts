@@ -7,6 +7,7 @@
 import { Hono } from 'hono'
 import type { ZodType } from 'zod'
 import { AppError } from '../lib/errors.js'
+import { getLogContext } from '../lib/logger.js'
 import { type AuthEnv, createAuthMiddleware } from '../middleware/auth-middleware.js'
 import {
   confirmTriageSchema,
@@ -28,6 +29,11 @@ function validate<T>(schema: ZodType<T>, input: unknown) {
   return result.data
 }
 
+function getRequestId(c: { get(key: string): unknown }) {
+  const value = c.get('requestId')
+  return typeof value === 'string' ? value : (getLogContext()?.requestId ?? null)
+}
+
 export function createJobRoutes(auth: AuthService, jobs: ReturnType<typeof createJobService>) {
   const routes = new Hono<AuthEnv>()
   const requireAuth = createAuthMiddleware(auth)
@@ -35,18 +41,18 @@ export function createJobRoutes(auth: AuthService, jobs: ReturnType<typeof creat
   routes.post('/jobs/recipe-generate', requireAuth, async (c) => {
     const body: unknown = await c.req.json().catch(() => undefined)
     const input = validate(createRecipeGenerateJobSchema, body)
-    const { job, created } = await jobs.submit(c.var.auth.userId, input)
+    const { job, created } = await jobs.submit(c.var.auth.userId, input, getRequestId(c))
     return c.json({ job }, created ? 202 : 200)
   })
   routes.post('/jobs/recipe-triage', requireAuth, async (c) => {
     const input = validate(createRecipeTriageJobSchema, await c.req.json().catch(() => undefined))
-    const { job, created } = await jobs.submitTriage(c.var.auth.userId, input)
+    const { job, created } = await jobs.submitTriage(c.var.auth.userId, input, getRequestId(c))
     return c.json({ job }, created ? 202 : 200)
   })
   routes.post('/jobs/recipe-triage/:id/confirm', requireAuth, async (c) => {
     const { id } = validate(jobIdParamSchema, c.req.param())
     const input = validate(confirmTriageSchema, await c.req.json().catch(() => undefined))
-    const { created, ...result } = await jobs.confirmTriage(c.var.auth.userId, id, input)
+    const { created, ...result } = await jobs.confirmTriage(c.var.auth.userId, id, input, getRequestId(c))
     return c.json(result, created ? 202 : 200)
   })
   routes.post('/jobs/meal-image-analysis', requireAuth, async (c) => {
@@ -58,6 +64,7 @@ export function createJobRoutes(auth: AuthService, jobs: ReturnType<typeof creat
       jobType: 'meal_image_analysis',
       clientRequestId,
       retryOfJobId,
+      traceId: getRequestId(c),
       payload,
     })
     return c.json({ job }, created ? 202 : 200)
@@ -71,6 +78,7 @@ export function createJobRoutes(auth: AuthService, jobs: ReturnType<typeof creat
       jobType: 'plating_recognition',
       clientRequestId,
       retryOfJobId,
+      traceId: getRequestId(c),
       payload,
     })
     return c.json({ job }, created ? 202 : 200)
@@ -84,6 +92,7 @@ export function createJobRoutes(auth: AuthService, jobs: ReturnType<typeof creat
       jobType: 'recipe_nutrition',
       clientRequestId,
       retryOfJobId,
+      traceId: getRequestId(c),
       payload,
     })
     return c.json({ job }, created ? 202 : 200)
@@ -97,6 +106,7 @@ export function createJobRoutes(auth: AuthService, jobs: ReturnType<typeof creat
       jobType: 'meal_edit',
       clientRequestId,
       retryOfJobId,
+      traceId: getRequestId(c),
       payload,
     })
     return c.json({ job, editId }, created ? 202 : 200)

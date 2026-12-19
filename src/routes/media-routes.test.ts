@@ -522,32 +522,44 @@ test('日志和错误响应脱敏，物理删除失败后按幂等删除重试',
   assert.ok((await assetRow(account, asset.id)).storageDeletedAt)
   assert.equal(await storage.headObject(objectKey), null)
 
-  assert.deepEqual(
-    errorsLog.mock.calls.map(({ arguments: args }) => args),
-    [['请求处理失败']],
-  )
-  assert.deepEqual(
-    warnings.mock.calls.map(({ arguments: args }) => args),
-    [['媒体对象存储清理延迟，待补偿重试']],
-  )
+  assert.equal(errorsLog.mock.callCount(), 1)
+  const errorEntry = JSON.parse(String(errorsLog.mock.calls[0].arguments[0]))
+  assert.equal(errorEntry.event, 'http_unhandled_error')
+  assert.equal(errorEntry.level, 'error')
+  assert.equal(errorEntry.service, 'api')
+
+  assert.equal(warnings.mock.callCount(), 1)
+  const warnEntry = JSON.parse(String(warnings.mock.calls[0].arguments[0]))
+  assert.equal(warnEntry.event, 'media_cleanup_deferred')
+  assert.equal(warnEntry.level, 'warn')
+  assert.equal(warnEntry.service, 'api')
+
   const logText = logs.mock.calls
     .concat(errorsLog.mock.calls, warnings.mock.calls)
     .map((call) => call.arguments.join(' '))
     .join('\n')
   for (const secret of sensitive) assert.equal(logText.includes(secret), false)
+  const parsedLogs = logs.mock.calls.map((call) => JSON.parse(String(call.arguments[0])))
   assert.ok(
-    logs.mock.calls.some(
-      (call) =>
-        call.arguments[0] ===
-        JSON.stringify({
-          event: 'media_upload_completed',
-          purpose: 'display',
-          mimeType: 'image/png',
-          byteSize: bytes.length,
-        }),
+    parsedLogs.some(
+      (entry) =>
+        entry.event === 'media_upload_completed' &&
+        entry.purpose === 'display' &&
+        entry.mimeType === 'image/png' &&
+        entry.byteSize === bytes.length,
     ),
   )
-  assert.match(logText, /POST \/api\/v1\/media\/:id\/complete 200 \d+ms/)
+  assert.ok(
+    parsedLogs.some(
+      (entry) =>
+        entry.event === 'http_request' &&
+        entry.method === 'POST' &&
+        entry.route === '/api/v1/media/:id/complete' &&
+        entry.status === 200 &&
+        typeof entry.durationMs === 'number' &&
+        typeof entry.requestId === 'string',
+    ),
+  )
 })
 
 // 两张 2 × 2 测试图均含半透明像素。HEIC 使用 macOS 图像编码器，WebP 使用 cwebp。
@@ -649,10 +661,10 @@ test('GC 回收超期 pending 和待补偿对象，保留边界内上传及旧�
   assert.equal((await assetRow(account, ready.id)).status, 'ready')
   assert.ok(await storage.headObject(ready.objectKey))
   assert.equal((await assetRow(account, retry.id)).storageDeletedAt, null)
-  assert.deepEqual(
-    warn.mock.calls.map((call) => call.arguments),
-    [['媒体对象存储清理延迟，待补偿重试']],
-  )
+  assert.equal(warn.mock.callCount(), 1)
+  const gcWarnEntry = JSON.parse(String(warn.mock.calls[0].arguments[0]))
+  assert.equal(gcWarnEntry.event, 'media_cleanup_deferred')
+  assert.equal(gcWarnEntry.errorCode, 'MEDIA_CLEANUP_DEFERRED')
 
   unavailable = false
   await sweep(now)

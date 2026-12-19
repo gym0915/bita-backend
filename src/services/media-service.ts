@@ -7,6 +7,7 @@
 import type { getStorageConfig } from '../config.js'
 import { AppError } from '../lib/errors.js'
 import { matchesImageFileHeader } from '../lib/image-file-header.js'
+import { apiLogger } from '../lib/logger.js'
 import type { ObjectStorage } from '../lib/object-storage.js'
 import type { createMediaRepository } from '../repositories/media-repository.js'
 import { type MediaAssetDto, type MediaUploadRequest, mediaMimeTypeSchema } from '../schemas/media.js'
@@ -43,7 +44,7 @@ export function createMediaObjectCleanup(
       await storage.deleteObject(objectKey)
       await repo.markStorageDeleted(assetId)
     } catch {
-      console.warn('媒体对象存储清理延迟，待补偿重试')
+      apiLogger.warn({ event: 'media_cleanup_deferred', errorCode: 'MEDIA_CLEANUP_DEFERRED' })
     }
   }
 }
@@ -92,7 +93,7 @@ export function createMediaService(repo: MediaRepository, storage: ObjectStorage
       if (!result) throw new AppError('MEDIA_DELETED')
       if (result.deduplicated) await cleanUpObject(asset.id, result.redundantObjectKey)
       const { purpose, mimeType, byteSize } = asset
-      console.log(JSON.stringify({ event: 'media_upload_completed', purpose, mimeType, byteSize }))
+      apiLogger.info({ event: 'media_upload_completed', purpose, mimeType, byteSize })
       return { asset: toDto(result.asset), deduplicated: result.deduplicated }
     },
 

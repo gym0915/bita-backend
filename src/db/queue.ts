@@ -6,6 +6,7 @@
  */
 import { sql } from 'drizzle-orm'
 import { fromDrizzle, PgBoss } from 'pg-boss'
+import { apiLogger } from '../lib/logger.js'
 import type { createDatabase } from './client.js'
 
 export const QUEUE_NAMES = {
@@ -27,7 +28,10 @@ const DEFAULT_QUEUE_OPTIONS = {
 type Database = ReturnType<typeof createDatabase>['db']
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 
-export function createQueue(databaseUrl: string, onError = () => console.error('pg-boss 队列发生错误')) {
+export function createQueue(
+  databaseUrl: string,
+  onError = () => apiLogger.error({ event: 'queue_error', errorCode: 'QUEUE_ERROR' }),
+) {
   const boss = new PgBoss({ connectionString: databaseUrl, schema: 'pgboss' })
   boss.on('error', () => onError())
   return boss

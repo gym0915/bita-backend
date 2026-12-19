@@ -1,9 +1,10 @@
 /**
  * [INPUT]: 使用 push-outbox 仓储、device 仓储与 APNs 客户端。
  * [OUTPUT]: 提供发件箱批量消费服务与定时轮询启动/停止函数。
- * [POS]: Worker 推送消费核心。负责设备自愈停用、指数退避重试与严格脱敏日志。
+ * [POS]: Worker 推送消费核心。负责设备自愈停用、指数退避重试与带 requestId 的脱敏结构化日志。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { workerLogger } from '../lib/logger.js'
 import type { DeviceRepository } from '../repositories/device-repository.js'
 import type { PushOutboxRepository } from '../repositories/push-outbox-repository.js'
 import type { ApnsClient } from './apns-client.js'
@@ -19,7 +20,8 @@ export function createPushDispatcherService(
   outboxRepo: PushOutboxRepository,
   deviceRepo: DeviceRepository,
   apnsClient: ApnsClient,
-  log: (entry: { event: string; [key: string]: unknown }) => void = (entry) => console.log(JSON.stringify(entry)),
+  log: (entry: { event: string; requestId?: string; [key: string]: unknown }) => void = (entry) =>
+    workerLogger.info(entry),
 ) {
   return {
     async processBatch(limit = 20, now = new Date()) {
@@ -47,6 +49,7 @@ export function createPushDispatcherService(
 
           log({
             event: 'push_delivery_attempt',
+            requestId: item.traceId ?? undefined,
             pushId: item.id,
             jobId: item.jobId,
             apnsStatus: result.status,

@@ -6,8 +6,12 @@
  */
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
+import { apiLogger } from '../lib/logger.js'
 
-export function createDatabase(databaseUrl: string, onError = () => console.error('数据库空闲连接断开')) {
+export function createDatabase(
+  databaseUrl: string,
+  onError = () => apiLogger.error({ event: 'db_pool_error', errorCode: 'DB_POOL_ERROR' }),
+) {
   const pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 3000 })
   pool.on('error', () => onError())
   return { pool, db: drizzle(pool) }

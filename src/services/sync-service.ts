@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用多实体同步仓储、响应契约及可选媒体清理回调。
+ * [INPUT]: 使用多实体同步仓储、响应契约、可选媒体清理回调与同步变更指标回调。
  * [OUTPUT]: 提交推送变更并清理对象。返回增量、首屏快照和历史回填。
  * [POS]: 增量、冲突、引导和回填共用食谱与食记序列化。食记不输出点评。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -139,8 +139,17 @@ function serializeMeal(
 }
 
 type CleanUpObject = (assetId: string, objectKey: string) => Promise<void>
+type SyncPushMutationStatus = 'applied' | 'conflict' | 'rejected'
+type SyncServiceOptions = {
+  onPushMutation?: (entry: { entityType: 'recipe' | 'meal'; status: SyncPushMutationStatus }) => void
+}
 
-export function createSyncService(repository: SyncRepository, cleanUpObject?: CleanUpObject) {
+export function createSyncService(
+  repository: SyncRepository,
+  cleanUpObject?: CleanUpObject,
+  options?: SyncServiceOptions,
+) {
+  const onPushMutation = options?.onPushMutation
   return {
     async push(userId: string, { mutations }: z.infer<typeof syncPushRequestSchema>): Promise<PushResponse> {
       const results: PushResponse['results'] = []
@@ -156,6 +165,7 @@ export function createSyncService(repository: SyncRepository, cleanUpObject?: Cl
             operation === 'upsert' ? { ...input, operation, payload: mutation.payload } : { ...input, operation },
           )
           if (mealResult.status === 'conflict') {
+            onPushMutation?.({ entityType, status: 'conflict' })
             results.push({
               ...identity,
               entityType,
@@ -180,6 +190,7 @@ export function createSyncService(repository: SyncRepository, cleanUpObject?: Cl
               : { ...input, operation },
           )
           if (result.status === 'conflict') {
+            onPushMutation?.({ entityType, status: 'conflict' })
             results.push({
               ...identity,
               entityType,
@@ -194,6 +205,7 @@ export function createSyncService(repository: SyncRepository, cleanUpObject?: Cl
             if (cleanUpObject) {
               for (const { id, objectKey } of result.deletedAssets) await cleanUpObject(id, objectKey)
             }
+            onPushMutation?.({ entityType, status: 'applied' })
             results.push({
               ...identity,
               entityId: result.entityId,
@@ -203,6 +215,7 @@ export function createSyncService(repository: SyncRepository, cleanUpObject?: Cl
             })
             break
           case 'rejected':
+            onPushMutation?.({ entityType, status: 'rejected' })
             results.push({ ...identity, status: result.status, reason: result.reason })
             break
         }

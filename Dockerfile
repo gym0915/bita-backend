@@ -17,9 +17,11 @@ RUN pnpm build && pnpm prune --prod
 FROM node:24-slim AS runner
 WORKDIR /app
 
+ARG GIT_SHA=dev
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=8000
+ENV APP_VERSION=$GIT_SHA
 
 RUN groupadd --system --gid 1001 bita \
   && useradd --system --uid 1001 --gid bita --home /app --shell /usr/sbin/nologin bita
@@ -27,6 +29,7 @@ RUN groupadd --system --gid 1001 bita \
 COPY --from=builder --chown=bita:bita /app/package.json ./package.json
 COPY --from=builder --chown=bita:bita /app/node_modules ./node_modules
 COPY --from=builder --chown=bita:bita /app/dist ./dist
+COPY --chown=bita:bita scripts/alert-probe.mjs ./scripts/alert-probe.mjs
 COPY --chown=bita:bita prompts ./prompts
 COPY --chown=bita:bita drizzle ./drizzle
 

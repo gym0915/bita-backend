@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用任务、食谱、媒体和调用表，以及食记仓储与同步发号器。
- * [OUTPUT]: 领取任务及菜名、更新整理进度、读取编辑基准并按状态和尝试次数提交终态。
+ * [OUTPUT]: 领取任务、菜名及 traceId、更新整理进度、读取编辑基准并按状态和尝试次数提交终态，入箱后输出脱敏追踪日志。
  * [POS]: 按尝试次数隔离消费者并拦截已超时终态覆盖。在账号锁内提交实体和编辑记录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,6 +8,7 @@ import { and, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import { aiJobs, meals, mediaAssets, promptInvocations, recipes } from '../db/schema.js'
 import { AppError, errors } from '../lib/errors.js'
+import { workerLogger } from '../lib/logger.js'
 import {
   type AiJobType,
   createRecipeGenerateJobSchema,
@@ -27,6 +28,7 @@ type ClaimResult =
   | {
       kind: 'claimed'
       userId: string
+      traceId: string | null
       sourceText: string | null
       plateSeedId: string | null
       title: string | null
@@ -100,6 +102,7 @@ export function createWorkerJobRepository(db: Database) {
       )
       .returning({
         userId: aiJobs.userId,
+        traceId: aiJobs.traceId,
         inputPayload: aiJobs.inputPayload,
         attemptCount: aiJobs.attemptCount,
         maxAttempts: aiJobs.maxAttempts,
@@ -121,7 +124,7 @@ export function createWorkerJobRepository(db: Database) {
         return { kind: existing ? 'already_terminal' : 'not_found' }
       }
 
-      const { inputPayload, userId, attemptCount, maxAttempts } = job
+      const { inputPayload, userId, traceId, attemptCount, maxAttempts } = job
       const sourceText =
         typeof inputPayload === 'object' &&
         inputPayload !== null &&
@@ -142,7 +145,7 @@ export function createWorkerJobRepository(db: Database) {
         typeof inputPayload.title === 'string'
           ? inputPayload.title
           : null
-      return { kind: 'claimed', userId, attemptCount, maxAttempts, sourceText, plateSeedId, title }
+      return { kind: 'claimed', userId, traceId, attemptCount, maxAttempts, sourceText, plateSeedId, title }
     },
 
     async updateProgressStage(jobId: string, stage: RecipeProgressStage, attemptCount: number) {
@@ -181,11 +184,21 @@ export function createWorkerJobRepository(db: Database) {
         })
     },
 
-    completeMealJob(attempt: Attempt, output: MealJobOutput) {
-      return db.transaction(async (tx) => {
+    async completeMealJob(attempt: Attempt, output: MealJobOutput) {
+      const pendingPushLogs: Array<{
+        traceId: string | null
+        eventType: 'meal_analysis_succeeded'
+        targetEntityType: 'meal'
+        targetEntityId: string
+      }> = []
+      const conflict = await db.transaction(async (tx) => {
         await lockUserForSync(tx, attempt.userId)
         const active = currentAttempt(attempt)
-        const [job] = await tx.select({ id: aiJobs.id }).from(aiJobs).where(active).for('update')
+        const [job] = await tx
+          .select({ id: aiJobs.id, traceId: aiJobs.traceId })
+          .from(aiJobs)
+          .where(active)
+          .for('update')
         if (!job) return
 
         const { userId, jobId } = attempt
@@ -311,8 +324,26 @@ export function createWorkerJobRepository(db: Database) {
               },
             },
           })
+          pendingPushLogs.push({
+            traceId: job.traceId,
+            eventType: 'meal_analysis_succeeded',
+            targetEntityType: 'meal',
+            targetEntityId: mealForPush.id,
+          })
         }
+        return undefined
       })
+      for (const item of pendingPushLogs) {
+        workerLogger.info({
+          event: 'push_outbox_enqueued',
+          requestId: item.traceId ?? undefined,
+          jobId: attempt.jobId,
+          eventType: item.eventType,
+          targetEntityType: item.targetEntityType,
+          targetEntityId: item.targetEntityId,
+        })
+      }
+      return conflict
     },
 
     markMealJobFailed(attempt: Attempt, { errorCode, errorMessage }: { errorCode: string; errorMessage: string }) {
@@ -359,7 +390,7 @@ export function createWorkerJobRepository(db: Database) {
       })
     },
 
-    completeJob({
+    async completeJob({
       jobId,
       userId,
       attemptCount,
@@ -374,7 +405,13 @@ export function createWorkerJobRepository(db: Database) {
       plateSeedId?: string | null
       content: RecipeContent
     }) {
-      return db.transaction(
+      const pendingPushLogs: Array<{
+        traceId: string | null
+        eventType: 'recipe_generate_succeeded'
+        targetEntityType: 'recipe'
+        targetEntityId: string
+      }> = []
+      const recipeId = await db.transaction(
         async (tx) => {
           const ownerId = await lockUserForSync(tx, userId)
           const [existing] = await tx
@@ -383,7 +420,12 @@ export function createWorkerJobRepository(db: Database) {
             .where(eq(recipes.sourceJobId, jobId))
           const ownedJob = and(recipeJob(jobId), eq(aiJobs.userId, ownerId))
           const [job] = await tx
-            .select({ id: aiJobs.id, status: aiJobs.status, attemptCount: aiJobs.attemptCount })
+            .select({
+              id: aiJobs.id,
+              status: aiJobs.status,
+              attemptCount: aiJobs.attemptCount,
+              traceId: aiJobs.traceId,
+            })
             .from(aiJobs)
             .where(ownedJob)
             .for('update')
@@ -452,10 +494,27 @@ export function createWorkerJobRepository(db: Database) {
               },
             },
           })
+          pendingPushLogs.push({
+            traceId: job.traceId,
+            eventType: 'recipe_generate_succeeded',
+            targetEntityType: 'recipe',
+            targetEntityId: recipeId,
+          })
           return recipeId
         },
         { isolationLevel: 'read committed' },
       )
+      for (const item of pendingPushLogs) {
+        workerLogger.info({
+          event: 'push_outbox_enqueued',
+          requestId: item.traceId ?? undefined,
+          jobId,
+          eventType: item.eventType,
+          targetEntityType: item.targetEntityType,
+          targetEntityId: item.targetEntityId,
+        })
+      }
+      return recipeId
     },
 
     async markJobFailed({

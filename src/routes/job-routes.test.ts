@@ -565,7 +565,15 @@ test('非法请求返回预设中文提示，日志只记录路由模板', async
     '任务 ID 必须是有效的 UUID',
   )
   assert.equal(log.mock.callCount(), 1)
-  assert.match(String(log.mock.calls[0].arguments[0]), /^GET \/api\/v1\/jobs\/:id 400 \d+ms$/)
+  const rawLogLine = String(log.mock.calls[0].arguments[0])
+  assert.equal(rawLogLine.includes('raw-path'), false)
+  assert.equal(rawLogLine.includes('raw-query'), false)
+  const logEntry = JSON.parse(rawLogLine) as Record<string, unknown>
+  assert.equal(logEntry.event, 'http_request')
+  assert.equal(logEntry.method, 'GET')
+  assert.equal(logEntry.route, '/api/v1/jobs/:id')
+  assert.equal(logEntry.status, 400)
+  assert.equal(typeof logEntry.durationMs, 'number')
 
   for (const status of ['', 'queued,invalid']) {
     await expectError(

@@ -7,6 +7,7 @@
 import { getPushConfig, getWorkerConfig } from './config.js'
 import { createDatabase } from './db/client.js'
 import { createQueue, enqueueRecipeGenerateJob, QUEUE_NAMES, startQueue } from './db/queue.js'
+import { workerLogger } from './lib/logger.js'
 import { createS3ObjectStorage } from './lib/object-storage.js'
 import { loadAiPrompts } from './prompts/ai-prompts.js'
 import { loadRecipePrompt, loadRecipeTriagePrompt } from './prompts/recipe-prompt.js'
@@ -23,7 +24,7 @@ import { createMediaGcService, startMediaGc } from './services/media-gc-service.
 import { createMockAiGenerator } from './services/mock-ai-generators.js'
 import { createMockRecipeGenerator } from './services/mock-recipe-generator.js'
 import { createPushDispatcherService, startPushDispatcher } from './services/push-dispatcher-service.js'
-import { createRecipeJobWorker, logWorkerEvent } from './services/recipe-job-worker.js'
+import { createRecipeJobWorker } from './services/recipe-job-worker.js'
 import {
   createMockTriageGenerator,
   createRecipeTriageWorker,
@@ -34,7 +35,7 @@ const settings = (() => {
   try {
     return getWorkerConfig(undefined, { enableMealJobs: true })
   } catch {
-    logWorkerEvent({ event: 'worker_start_failed', errorCode: 'WORKER_CONFIG_INVALID' })
+    workerLogger.error({ event: 'worker_start_failed', errorCode: 'WORKER_CONFIG_INVALID' })
     process.exit(1)
   }
 })()
@@ -43,7 +44,7 @@ const pushConfig = (() => {
   try {
     return getPushConfig()
   } catch {
-    logWorkerEvent({ event: 'worker_start_failed', errorCode: 'WORKER_PUSH_CONFIG_INVALID' })
+    workerLogger.error({ event: 'worker_start_failed', errorCode: 'WORKER_PUSH_CONFIG_INVALID' })
     process.exit(1)
   }
 })()
@@ -53,15 +54,15 @@ const [instructions, prompts, triageInstructions] = await Promise.all([
   loadAiPrompts(),
   loadRecipeTriagePrompt(),
 ]).catch(() => {
-  logWorkerEvent({ event: 'worker_start_failed', errorCode: 'WORKER_PROMPT_INVALID' })
+  workerLogger.error({ event: 'worker_start_failed', errorCode: 'WORKER_PROMPT_INVALID' })
   process.exit(1)
 })
 
 const { db, pool } = createDatabase(settings.databaseUrl, () => {
-  logWorkerEvent({ event: 'worker_database_error', errorCode: 'WORKER_DB_ERROR' })
+  workerLogger.error({ event: 'worker_database_error', errorCode: 'WORKER_DB_ERROR' })
 })
 const boss = createQueue(settings.databaseUrl, () => {
-  logWorkerEvent({ event: 'worker_queue_error', errorCode: 'WORKER_QUEUE_ERROR' })
+  workerLogger.error({ event: 'worker_queue_error', errorCode: 'WORKER_QUEUE_ERROR' })
 })
 const { generateRecipe, generateMeal } = (() => {
   if (settings.mode === 'mock') {
@@ -123,7 +124,7 @@ async function start() {
       async (jobs) => {
         for (const item of jobs) {
           const payload = jobIdParamSchema.safeParse({ id: item.data?.jobId })
-          if (!payload.success) logWorkerEvent({ event: 'job_invalid_payload', errorCode: 'INVALID_JOB_ID' })
+          if (!payload.success) workerLogger.warn({ event: 'job_invalid_payload', errorCode: 'INVALID_JOB_ID' })
           else if (queue === QUEUE_NAMES.RECIPE_GENERATE)
             await recipeWorker.processJob(payload.data.id, shutdownController.signal)
           else if (queue === QUEUE_NAMES.RECIPE_TRIAGE)
@@ -141,19 +142,19 @@ async function start() {
       createPushOutboxRepository(db),
       createDeviceRepository(db),
       apnsClient,
-      (entry) => logWorkerEvent(entry),
+      (entry) => workerLogger.info(entry),
     )
     stopPushDispatcher = startPushDispatcher(dispatcher, pushConfig.pollIntervalMs, () => {
-      logWorkerEvent({ event: 'push_dispatch_error', errorCode: 'PUSH_DISPATCH_ERROR' })
+      workerLogger.warn({ event: 'push_dispatch_error', errorCode: 'PUSH_DISPATCH_ERROR' })
     })
   }
-  logWorkerEvent({ event: 'worker_started' })
+  workerLogger.info({ event: 'worker_started' })
 }
 
 const startup = start().then(
   () => true,
   () => {
-    logWorkerEvent({ event: 'worker_start_failed', errorCode: 'WORKER_START_FAILED' })
+    workerLogger.error({ event: 'worker_start_failed', errorCode: 'WORKER_START_FAILED' })
     return false
   },
 )
@@ -172,10 +173,10 @@ async function shutdown() {
       await Promise.all([mediaGcStopped, pushDispatcherStopped])
       await pool.end()
     }
-    logWorkerEvent({ event: 'worker_stopped' })
+    workerLogger.info({ event: 'worker_stopped' })
     process.exitCode = started ? 0 : 1
   } catch {
-    logWorkerEvent({ event: 'worker_stop_failed', errorCode: 'WORKER_STOP_FAILED' })
+    workerLogger.error({ event: 'worker_stop_failed', errorCode: 'WORKER_STOP_FAILED' })
     process.exit(1)
   }
 }

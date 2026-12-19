@@ -4,6 +4,7 @@
  * [POS]: 由 API 进程挂载，兜底 Worker 停止或崩溃导致的排队超时和僵尸处理中任务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { apiLogger } from '../lib/logger.js'
 import {
   type createJobRepository,
   type ExpiredJobRecord,
@@ -19,16 +20,14 @@ type Repository = Pick<ReturnType<typeof createJobRepository>, 'expireUserTimedO
 
 export function logJobTimeoutEvents(expired: ExpiredJobRecord[], source: TimeoutSource) {
   for (const item of expired) {
-    console.log(
-      JSON.stringify({
-        event: JOB_TIMEOUT_ERRORS[item.kind].event,
-        jobId: item.jobId,
-        jobType: item.jobType,
-        status: 'failed',
-        errorCode: item.errorCode,
-        source,
-      }),
-    )
+    apiLogger.info({
+      event: JOB_TIMEOUT_ERRORS[item.kind].event,
+      jobId: item.jobId,
+      jobType: item.jobType,
+      status: 'failed',
+      errorCode: item.errorCode,
+      source,
+    })
   }
 }
 
@@ -65,7 +64,7 @@ export function startJobTimeoutSweeper(sweep: ReturnType<typeof createJobTimeout
   function run() {
     if (running) return
     running = sweep(new Date(), controller.signal)
-      .catch(() => console.warn('任务超时扫盘批次失败，待下轮重试'))
+      .catch(() => apiLogger.warn({ event: 'job_timeout_sweep_failed', errorCode: 'JOB_TIMEOUT_SWEEP_FAILED' }))
       .finally(() => {
         running = undefined
       })
