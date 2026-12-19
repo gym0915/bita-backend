@@ -62,7 +62,7 @@ const app = createApp({
   enqueueRecipeJob: enqueueRecipe,
 })
 const server = serve({ fetch: app.fetch, hostname: settings.host, port: settings.port }, () => {
-  console.log('API 已启动')
+  console.log('API 已启动 (staging-drill)')
 })
 
 let closing = false
