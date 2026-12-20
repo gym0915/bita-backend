@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义认证、任务与整理进度、食谱、食记、营养快照、媒体、调用和同步幂等表。
+ * [OUTPUT]: 定义 Apple 与开发身份、账号状态、任务与整理进度、食谱、食记、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。食记指向当前营养快照。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -84,7 +84,10 @@ export const users = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [check('users_last_sync_seq_check', sql`${table.lastSyncSeq} >= 0`)],
+  (table) => [
+    check('users_status_check', sql`${table.status} IN ('active', 'deleting', 'deleted')`),
+    check('users_last_sync_seq_check', sql`${table.lastSyncSeq} >= 0`),
+  ],
 )
 
 export const userIdentities = pgTable(
@@ -96,11 +99,17 @@ export const userIdentities = pgTable(
       .references(() => users.id),
     provider: text('provider').notNull(),
     providerSubject: text('provider_subject').notNull(),
+    email: text('email'),
+    emailVerified: boolean('email_verified').notNull().default(false),
+    isPrivateEmail: boolean('is_private_email').notNull().default(false),
     passwordHash: text('password_hash'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('user_identities_provider_subject_idx').on(table.provider, table.providerSubject)],
+  (table) => [
+    check('user_identities_provider_check', sql`${table.provider} IN ('dev_password', 'apple')`),
+    uniqueIndex('user_identities_provider_subject_idx').on(table.provider, table.providerSubject),
+  ],
 )
 
 export const refreshSessions = pgTable(
