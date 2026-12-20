@@ -1,15 +1,19 @@
 /**
- * [INPUT]: 使用认证仓储、令牌有效期和加密函数。
- * [OUTPUT]: 提供建号、单设备登录、接管、鉴权、刷新和退出。
+ * [INPUT]: 使用 Apple 验签、认证仓储、令牌有效期和加密函数。
+ * [OUTPUT]: 提供 Apple 和开发登录、建号、单设备登录、接管、鉴权、刷新和退出。
  * [POS]: HTTP 和 CLI 共用的认证业务层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { randomUUID } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import type { getConfig } from '../config.js'
 import { createOpaqueToken, digestOpaqueToken, hashPassword, verifyPassword } from '../lib/crypto.js'
 import { AppError } from '../lib/errors.js'
 import { createAccessTokens } from '../lib/jwt.js'
 import type { createAuthRepository, LockedSession } from '../repositories/auth-repository.js'
+
+import { type AppleConfig, createAppleVerifier } from './apple-auth-verifier.js'
+
+const fruits = ['苹果', '草莓', '蜜桃', '蓝莓', '芒果', '橙子', '葡萄', '荔枝', '柚子', '樱桃', '西瓜', '猕猴桃']
 
 function activeUser(user: { status: string; deletedAt: Date | null }) {
   return user.status === 'active' && user.deletedAt === null
@@ -20,8 +24,10 @@ export function createAuthService(
   config: Pick<
     ReturnType<typeof getConfig>,
     'devAuthEnabled' | 'jwtSecret' | 'accessTokenTtl' | 'refreshTokenTtl' | 'takeoverTokenTtl'
-  >,
+  > &
+    AppleConfig,
 ) {
+  const verifyApple = createAppleVerifier(config)
   const jwt = createAccessTokens(config.jwtSecret, config.accessTokenTtl)
   const refreshExpiry = (now: Date) => new Date(now.getTime() + config.refreshTokenTtl * 1000)
   async function issueTokens(userId: string, sessionId: string) {
@@ -32,7 +38,7 @@ export function createAuthService(
     }
   }
 
-  async function createSession(locked: LockedSession, installationId: string, account: string | null, now: Date) {
+  async function createSession(locked: LockedSession, installationId: string, now: Date) {
     const sessionId = randomUUID()
     const refreshToken = createOpaqueToken()
     await locked.createSession({
@@ -42,7 +48,8 @@ export function createAuthService(
       expiresAt: refreshExpiry(now),
     })
     const { id: userId, displayName } = locked.user
-    return { user: { userId, account, displayName }, sessionId, refreshToken }
+    const { account, provider, email } = await locked.profile()
+    return { user: { userId, account, displayName, provider, email }, sessionId, refreshToken }
   }
 
   async function loginResponse(session: Awaited<ReturnType<typeof createSession>>) {
@@ -53,6 +60,40 @@ export function createAuthService(
     }
   }
 
+  async function login(userId: string, installationId: string, apple?: Awaited<ReturnType<typeof verifyApple>>) {
+    const result = await repository.withSessionLock(userId, async (locked) => {
+      const { user, session } = locked
+      if (!user || !activeUser(user)) throw new AppError(apple ? 'ACCOUNT_DELETED' : 'INVALID_CREDENTIALS')
+      if (apple?.email) {
+        const { sub, ...details } = apple
+        await locked.fillAppleEmail(sub, details)
+      }
+      const now = new Date()
+      if (session && session.expiresAt > now && session.installationId !== installationId) {
+        const takeoverToken = createOpaqueToken()
+        const expiresIn = config.takeoverTokenTtl
+        await locked.replaceTakeover(
+          {
+            installationId,
+            targetSessionId: session.id,
+            expectedSessionVersion: user.sessionVersion,
+            tokenHash: digestOpaqueToken(takeoverToken),
+            expiresAt: new Date(now.getTime() + expiresIn * 1000),
+          },
+          now,
+        )
+        return {
+          code: 'TAKEOVER_REQUIRED' as const,
+          message: '继续登录后，其他设备将退出登录',
+          takeoverToken,
+          expiresIn,
+        }
+      }
+      if (session) await locked.revoke(session.id, session.expiresAt <= now ? 'expired' : 'relogin', now)
+      return createSession(locked, installationId, now)
+    })
+    return 'code' in result ? result : loginResponse(result)
+  }
   return {
     async createDevUser({
       account,
@@ -82,34 +123,28 @@ export function createAuthService(
         throw new AppError('INVALID_CREDENTIALS')
       }
 
-      const result = await repository.withSessionLock(identity.user.id, async (locked) => {
-        const { user, session } = locked
-        if (!user || !activeUser(user)) throw new AppError('INVALID_CREDENTIALS')
-        const now = new Date()
-        if (session && session.expiresAt > now && session.installationId !== installationId) {
-          const takeoverToken = createOpaqueToken()
-          const expiresIn = config.takeoverTokenTtl
-          await locked.replaceTakeover(
-            {
-              installationId,
-              targetSessionId: session.id,
-              expectedSessionVersion: user.sessionVersion,
-              tokenHash: digestOpaqueToken(takeoverToken),
-              expiresAt: new Date(now.getTime() + expiresIn * 1000),
-            },
-            now,
-          )
-          return {
-            code: 'TAKEOVER_REQUIRED' as const,
-            message: '继续登录后，其他设备将退出登录',
-            takeoverToken,
-            expiresIn,
-          }
-        }
-        if (session) await locked.revoke(session.id, session.expiresAt <= now ? 'expired' : 'relogin', now)
-        return createSession(locked, installationId, account, now)
-      })
-      return 'code' in result ? result : loginResponse(result)
+      return login(identity.user.id, installationId)
+    },
+    appleEnabled: config.appleAuthMode === 'mock' || config.appleAuthMode === 'apple',
+    async appleLogin({
+      identityToken,
+      rawNonce,
+      installationId,
+      displayName,
+    }: {
+      identityToken: string
+      rawNonce: string
+      installationId: string
+      displayName?: string
+    }) {
+      const apple = await verifyApple(identityToken, rawNonce)
+      const { sub, ...details } = apple
+      const identity = await repository.resolveAppleUser(
+        sub,
+        details,
+        displayName || `${fruits[randomInt(fruits.length)]}用户`,
+      )
+      return login(identity.userId, installationId, apple)
     },
     async confirmTakeover({ takeoverToken, installationId }: { takeoverToken: string; installationId: string }) {
       const tokenHash = digestOpaqueToken(takeoverToken)
@@ -140,7 +175,7 @@ export function createAuthService(
         }
         await locked.revoke(session.id, 'takeover', now)
         await locked.consumeTakeover(takeover.id, now)
-        return createSession(locked, installationId, await locked.findDevAccount(), now)
+        return createSession(locked, installationId, now)
       })
       if (result === 'TAKEOVER_CONFLICT') throw new AppError(result)
       return loginResponse(result)
@@ -162,6 +197,10 @@ export function createAuthService(
       return {
         userId: record.user.id,
         account: record.account,
+        provider: record.provider,
+        email: record.email,
+        isPrivateEmail: record.isPrivateEmail,
+        status: record.user.status,
         displayName: record.user.displayName,
         sessionId: claims.sid,
         installationId: record.session.installationId,
