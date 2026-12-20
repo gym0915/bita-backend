@@ -323,7 +323,10 @@ export function createMealRepository(db: Database) {
         eq(mealEdits.mealId, mealId),
         eq(mealEdits.baseSnapshotId, baseSnapshotId),
       )
-      const [edit] = await tx.select({ id: mealEdits.id }).from(mealEdits).where(editFilter)
+      const [edit] = await tx
+        .select({ id: mealEdits.id, instructionText: mealEdits.instructionText })
+        .from(mealEdits)
+        .where(editFilter)
       if (!base || !edit) throw new AppError('MEAL_SNAPSHOT_CONFLICT')
 
       let resultSnapshotId: string | null = null
@@ -363,7 +366,15 @@ export function createMealRepository(db: Database) {
         .update(mealEdits)
         .set({ status: editStatus, resultSnapshotId, responseJson: response, updatedAt: sql`now()` })
         .where(editFilter)
-      return { mealId, editId, editStatus, baseSnapshotId, resultSnapshotId, response }
+      return {
+        mealId,
+        editId,
+        editStatus,
+        instructionText: edit.instructionText,
+        baseSnapshotId,
+        resultSnapshotId,
+        response,
+      }
     },
 
     async markMealEditFailedInTransaction(

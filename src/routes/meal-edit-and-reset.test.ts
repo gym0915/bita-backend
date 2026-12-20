@@ -506,6 +506,7 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
     mealId: meal.id,
     editId: first.editId,
     editStatus: 'succeeded',
+    instructionText: message,
     baseSnapshotId: v1.id,
     resultSnapshotId: v2.id,
     response: {
@@ -541,8 +542,14 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
   const second = await readSubmission(await submit(user, secondInput))
   const secondResult = await waitForResult(user, second.job.id)
   assert.deepEqual(
-    [secondResult.editId, secondResult.editStatus, secondResult.resultSnapshotId, secondResult.response.unresolved],
-    [second.editId, 'unchanged', null, ['请说明青菜是否食用']],
+    [
+      secondResult.editId,
+      secondResult.editStatus,
+      secondResult.instructionText,
+      secondResult.resultSnapshotId,
+      secondResult.response.unresolved,
+    ],
+    [second.editId, 'unchanged', '还有其他食物吗？', null, ['请说明青菜是否食用']],
   )
   assert.deepEqual((await getEdit(second.editId)).followUpContextJson, followUp)
   assert.equal(calls.length, 2)
