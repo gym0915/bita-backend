@@ -167,6 +167,7 @@ export const aiJobs = pgTable(
     status: text('status').$type<JobStatus>().notNull().default('queued'),
     progressStage: text('progress_stage').$type<RecipeProgressStage>(),
     clientRequestId: uuid('client_request_id').notNull(),
+    traceId: text('trace_id'),
     retryOfJobId: uuid('retry_of_job_id').references((): AnyPgColumn => aiJobs.id, { onDelete: 'set null' }),
     parentJobId: uuid('parent_job_id').references((): AnyPgColumn => aiJobs.id),
     parentCandidateId: text('parent_candidate_id'),

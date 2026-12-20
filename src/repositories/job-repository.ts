@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用账号锁、任务、目标实体、编辑记录、食记与媒体表和入队回调。
- * [OUTPUT]: 提交任务、查询账号内任务、确认分诊并同事务派发子任务，按阈值原子收口超时任务。
+ * [OUTPUT]: 提交任务并落库 traceId、查询账号内任务、确认分诊并同事务派发子任务，按阈值原子收口超时任务。
  * [POS]: 复用失败入谱任务的原文、菜名和占位盘图。核对幂等、基准快照、并发槽位与超时收口联动。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -53,6 +53,7 @@ export type ExpiredJobRecord = {
 type Submission = {
   userId: string
   clientRequestId: string
+  traceId?: string | null
   retryOfJobId?: string
   maxAttempts: number
 } & (
@@ -331,6 +332,7 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
               userId,
               jobType,
               clientRequestId,
+              traceId: input.traceId ?? null,
               retryOfJobId,
               maxAttempts,
               inputPayload: payload,
@@ -385,6 +387,7 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
       input: z.infer<typeof confirmTriageSchema>,
       maxActiveJobs: number,
       maxAttempts: number,
+      traceId?: string | null,
     ) {
       return db.transaction(async (tx) => {
         await lockUserForSync(tx, userId)
@@ -442,6 +445,7 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
               userId,
               jobType: 'recipe_generate',
               clientRequestId: randomUUID(),
+              traceId: traceId ?? job.traceId ?? null,
               maxAttempts,
               parentJobId: jobId,
               parentCandidateId: candidate.candidateId,

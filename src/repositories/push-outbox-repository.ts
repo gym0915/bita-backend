@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle 连接、pushOutbox 表与推送载荷类型。
- * [OUTPUT]: 提供事务内防重入箱、FOR UPDATE SKIP LOCKED 批量认领及状态回写方法。
+ * [OUTPUT]: 提供事务内防重入箱、FOR UPDATE SKIP LOCKED 批量认领（含 ai_jobs.trace_id）及状态回写方法。
  * [POS]: 推送发件箱数据访问层。被 worker-job-repository 和 push-dispatcher-service 调用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -48,6 +48,7 @@ export function createPushOutboxRepository(db: Database) {
           id: string
           user_id: string
           job_id: string
+          trace_id: string | null
           event_type: PushEventType
           target_entity_type: PushTargetEntityType
           target_entity_id: string
@@ -73,6 +74,7 @@ export function createPushOutboxRepository(db: Database) {
             p.id,
             p.user_id,
             p.job_id,
+            (SELECT j.trace_id FROM ai_jobs j WHERE j.id = p.job_id) AS trace_id,
             p.event_type,
             p.target_entity_type,
             p.target_entity_id,
@@ -85,6 +87,7 @@ export function createPushOutboxRepository(db: Database) {
           id: row.id,
           userId: row.user_id,
           jobId: row.job_id,
+          traceId: row.trace_id,
           eventType: row.event_type,
           targetEntityType: row.target_entity_type,
           targetEntityId: row.target_entity_id,

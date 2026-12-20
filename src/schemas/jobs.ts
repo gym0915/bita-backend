@@ -155,6 +155,7 @@ export const mealEditResultSchema = z.object({
   mealId: z.uuid(),
   editId: z.uuid(),
   editStatus: z.enum(['succeeded', 'unchanged']),
+  instructionText: z.string().trim().min(1),
   baseSnapshotId: z.uuid(),
   resultSnapshotId: z.uuid().nullable(),
   response: mealEditResponsePayloadSchema,

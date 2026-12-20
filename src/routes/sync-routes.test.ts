@@ -116,7 +116,14 @@ test('结构校验覆盖整批，合法批次按顺序独立提交并返回结�
     [1, 'POST', pushPath],
     [2, 'GET', pullPath],
   ] as const) {
-    assert.match(String(log.mock.calls[index].arguments[0]), new RegExp(`^${method} ${path} 400 \\d+ms$`))
+    const rawLine = String(log.mock.calls[index].arguments[0])
+    assert.equal(rawLine.includes('private-value'), false)
+    const entry = JSON.parse(rawLine) as Record<string, unknown>
+    assert.equal(entry.event, 'http_request')
+    assert.equal(entry.method, method)
+    assert.equal(entry.route, path)
+    assert.equal(entry.status, 400)
+    assert.equal(typeof entry.durationMs, 'number')
   }
   assert.deepEqual(await syncState(account.id), empty)
 
@@ -620,10 +627,10 @@ test('S3 删除失败保留待清理标记，批次继续应用后续变更', as
   assert.equal(asset.status, 'deleted')
   assert.equal(asset.storageDeletedAt, null)
   assert.ok(await storage.headObject(image.objectKey))
-  assert.deepEqual(
-    warning.mock.calls.map((call) => call.arguments),
-    [['媒体对象存储清理延迟，待补偿重试']],
-  )
+  assert.equal(warning.mock.callCount(), 1)
+  const cleanupWarn = JSON.parse(String(warning.mock.calls[0].arguments[0])) as Record<string, unknown>
+  assert.equal(cleanupWarn.event, 'media_cleanup_deferred')
+  assert.equal(cleanupWarn.errorCode, 'MEDIA_CLEANUP_DEFERRED')
 })
 
 test('未配置对象存储时仍可同步食记，解绑资产保留待清理状态', async (t) => {

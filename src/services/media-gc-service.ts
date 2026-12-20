@@ -4,6 +4,7 @@
  * [POS]: 先标记过期孤儿资产，再补偿物理删除。Worker 停机取消对象删除并等待回收退出。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { workerLogger } from '../lib/logger.js'
 import type { ObjectStorage } from '../lib/object-storage.js'
 import type { createMediaRepository } from '../repositories/media-repository.js'
 import { createMediaObjectCleanup } from './media-service.js'
@@ -55,7 +56,7 @@ export function startMediaGc(sweep: ReturnType<typeof createMediaGcService>, int
   function run() {
     if (running) return
     running = sweep(new Date(), controller.signal)
-      .catch(() => console.warn('媒体回收批次失败，待下轮重试'))
+      .catch(() => workerLogger.warn({ event: 'media_gc_sweep_failed', errorCode: 'MEDIA_GC_SWEEP_FAILED' }))
       .finally(() => {
         running = undefined
       })
