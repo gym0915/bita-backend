@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用媒体、AI 任务和账号表、sync-account-lock 的账号锁及对象键生成函数。
+ * [INPUT]: 创建资产前锁定活跃账号。使用媒体、AI 任务和账号表、sync-account-lock 的账号锁及对象键生成函数。
  * [OUTPUT]: 提供媒体复用、实体引用、无引用软删除和分批回收。
  * [POS]: 媒体绑定和软删除共用资产锁。就绪资产回收用账号锁协调 AI 任务提交。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -80,11 +80,14 @@ export function createMediaRepository(db: Database) {
       const { userId, sha256, mimeType, byteSize, width, height, purpose } = input
       const id = randomUUID()
       const objectKey = buildMediaObjectKey(userId, id, mimeType)
-      const [asset] = await db
-        .insert(mediaAssets)
-        .values({ id, userId, objectKey, sha256, mimeType, byteSize, width, height, purpose })
-        .returning()
-      return asset
+      return db.transaction(async (tx) => {
+        await lockUserForSync(tx, userId)
+        const [asset] = await tx
+          .insert(mediaAssets)
+          .values({ id, userId, objectKey, sha256, mimeType, byteSize, width, height, purpose })
+          .returning()
+        return asset
+      })
     },
 
     async findAssetByIdForUser(userId: string, assetId: string) {
