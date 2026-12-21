@@ -19,20 +19,6 @@ import { hashPassword } from '../lib/crypto.js'
 
 const APPLE_ISSUER = 'https://appleid.apple.com'
 const BUNDLE_ID = 'com.guqinghua.bita'
-const FRUIT_DEFAULT_NAMES = new Set([
-  '苹果用户',
-  '草莓用户',
-  '蜜桃用户',
-  '蓝莓用户',
-  '芒果用户',
-  '橙子用户',
-  '葡萄用户',
-  '荔枝用户',
-  '柚子用户',
-  '樱桃用户',
-  '西瓜用户',
-  '猕猴桃用户',
-])
 
 type AppleAuthMode = 'disabled' | 'mock' | 'apple'
 
@@ -266,10 +252,10 @@ after(async () => {
 })
 
 // ============================================================================
-// 1. 首次 Apple 登录自动建号、水果词表兜底与 displayName 优先级
+// 1. 首次 Apple 登录自动建号、固定昵称兜底与 displayName 优先级
 // ============================================================================
 
-test('首次 Apple 登录自动建号并返回 provider=apple，未传 displayName 命中水果词表，传入则去首尾空白', async () => {
+test('首次 Apple 登录自动建号并返回 provider=apple，优先使用去除首尾空白的 Apple 名字', async () => {
   const app = buildApp({ appleAuthMode: 'mock' })
 
   const subDefault = trackSubject(`apple-default-${randomUUID()}`)
@@ -285,7 +271,7 @@ test('首次 Apple 登录自动建号并返回 provider=apple，未传 displayNa
   assert.equal(bodyDefault.user.provider, 'apple')
   assert.equal(bodyDefault.user.account, null)
   assert.equal(bodyDefault.user.email, relayEmail)
-  assert.ok(FRUIT_DEFAULT_NAMES.has(bodyDefault.user.displayName), `意外的默认昵称: ${bodyDefault.user.displayName}`)
+  assert.equal(bodyDefault.user.displayName, '食不食用户')
   assert.equal(bodyDefault.expiresIn, baseSettings.accessTokenTtl)
   assert.ok(bodyDefault.sessionId)
   assert.ok(bodyDefault.accessToken)
@@ -299,6 +285,17 @@ test('首次 Apple 登录自动建号并返回 provider=apple，未传 displayNa
   assert.equal(identityDefault.userId, bodyDefault.user.userId)
   assert.equal(identityDefault.email, relayEmail)
   assert.equal(identityDefault.isPrivateEmail, true)
+
+  const blankNonce = createRawNonce()
+  const blankSubject = trackSubject(`apple-blank-${randomUUID()}`)
+  const blank = await postJson(app, '/api/v1/auth/apple', {
+    identityToken: createMockAppleToken(blankSubject, blankNonce),
+    rawNonce: blankNonce,
+    installationId: randomUUID(),
+    displayName: '   ',
+  })
+  assert.equal(blank.status, 200)
+  assert.equal(((await blank.json()) as LoginSuccessPayload).user.displayName, '食不食用户')
 
   const subNamed = trackSubject(`apple-named-${randomUUID()}`)
   const nonceNamed = createRawNonce()
