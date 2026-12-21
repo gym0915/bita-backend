@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义 Apple 与开发身份、账号状态、任务与整理进度、食谱、食记、营养快照、媒体、调用和同步幂等表。
+ * [OUTPUT]: 定义 Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。食记指向当前营养快照。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -87,6 +87,37 @@ export const users = pgTable(
   (table) => [
     check('users_status_check', sql`${table.status} IN ('active', 'deleting', 'deleted')`),
     check('users_last_sync_seq_check', sql`${table.lastSyncSeq} >= 0`),
+  ],
+)
+
+export const accountDeletionJobs = pgTable(
+  'account_deletion_jobs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    provider: text('provider').notNull(),
+    status: text('status').notNull().default('cleaning_data'),
+    appleRevokeStatus: text('apple_revoke_status').notNull(),
+    statusTokenHash: text('status_token_hash').notNull(),
+    statusTokenExpiresAt: timestamp('status_token_expires_at', { withTimezone: true }).notNull(),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).defaultNow().notNull(),
+    lastErrorCode: text('last_error_code'),
+    requestedAt: timestamp('requested_at', { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('account_deletion_jobs_user_id_idx').on(table.userId),
+    index('account_deletion_jobs_pending_idx').on(table.nextAttemptAt).where(sql`${table.status} = 'cleaning_data'`),
+    check('account_deletion_jobs_status_check', sql`${table.status} IN ('cleaning_data', 'completed', 'failed')`),
+    check(
+      'account_deletion_jobs_revoke_check',
+      sql`${table.appleRevokeStatus} IN ('not_applicable', 'succeeded', 'skipped_mock')`,
+    ),
+    check('account_deletion_jobs_attempt_count_check', sql`${table.attemptCount} >= 0`),
   ],
 )
 

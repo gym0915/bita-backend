@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用统一日志器、上下文绑定与脱敏函数。
- * [OUTPUT]: 验证单行 JSON 格式、上下文 requestId 继承、Apple 凭证、敏感字段黑名单与密钥/签名模式脱敏。
+ * [OUTPUT]: 验证单行 JSON 格式、上下文 requestId 继承、Apple 凭证与注销查询凭证、敏感字段黑名单与密钥/签名模式脱敏。
  * [POS]: 保障生产日志在任何路径下均不会泄露凭据、令牌、签名 URL 或用户原文。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -52,6 +52,10 @@ test('强制脱敏黑名单键名，且不误伤安全指标字段', (t) => {
     token: 'raw-token',
     refreshToken: 'refresh-123',
     accessToken: 'access-123',
+    statusToken: 'sensitive',
+    statusTokenHash: 'sensitive',
+    'X-Deletion-Status-Token': 'sensitive',
+    APPLE_PRIVATE_KEY_BASE64: 'sensitive',
     identityToken: 'sensitive',
     rawNonce: 'sensitive',
     authorizationCode: 'sensitive',
@@ -82,6 +86,10 @@ test('强制脱敏黑名单键名，且不误伤安全指标字段', (t) => {
     'token',
     'refreshToken',
     'accessToken',
+    'statusToken',
+    'statusTokenHash',
+    'X-Deletion-Status-Token',
+    'APPLE_PRIVATE_KEY_BASE64',
     'identityToken',
     'rawNonce',
     'authorizationCode',
