@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 S3 双端点配置、AWS SDK 和媒体 MIME 白名单。
- * [OUTPUT]: 生成媒体对象键。提供仅创建对象的 PUT 签名、下载签名、核验、限量读取和可取消的删除。
+ * [OUTPUT]: 生成媒体对象键。提供按端点兼容性生成的 PUT 签名、下载签名、核验、限量读取和可取消的删除。
  * [POS]: 内部端点执行对象操作。对外端点仅用于签名。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -78,6 +78,11 @@ export function createS3ObjectStorage(config: ReturnType<typeof getStorageConfig
   const internalClient = new S3Client({ ...clientSettings, endpoint: config.internalEndpoint })
   const publicClient = new S3Client({ ...clientSettings, endpoint: config.publicEndpoint })
 
+  // 阿里云 OSS 的 S3 接口不支持条件 PUT。
+  const isAliyunOss = [config.publicEndpoint, config.internalEndpoint].some((endpoint) =>
+    new URL(endpoint).hostname.endsWith('.aliyuncs.com'),
+  )
+
   async function presign(
     command: PutObjectCommand | GetObjectCommand,
     expiresIn: number,
@@ -105,22 +110,27 @@ export function createS3ObjectStorage(config: ReturnType<typeof getStorageConfig
       if (!Number.isInteger(contentLength) || contentLength <= 0 || contentLength > config.maxBytes) {
         throw new Error('对象上传字节数无效')
       }
+      const headers: PresignedUpload['headers'] = {
+        'Content-Type': contentType,
+        'Content-Length': String(contentLength),
+      }
+      if (!isAliyunOss) headers['If-None-Match'] = '*'
       const command = new PutObjectCommand({
         Bucket: config.bucket,
         Key: objectKey,
         ContentType: contentType,
         ContentLength: contentLength,
-        IfNoneMatch: '*',
+        IfNoneMatch: headers['If-None-Match'],
       })
       const signed = await presign(
         command,
         expiresInSeconds ?? config.uploadUrlTtlSeconds,
-        new Set(['content-type', 'content-length', 'if-none-match']),
+        new Set(Object.keys(headers).map((name) => name.toLowerCase())),
       )
       return {
         method: 'PUT',
         ...signed,
-        headers: { 'Content-Type': contentType, 'Content-Length': String(contentLength), 'If-None-Match': '*' },
+        headers,
       }
     },
 
