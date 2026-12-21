@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 S3 配置、本地 SeaweedFS 和临时媒体对象。
  * [OUTPUT]: 验证对象键、配置边界、双端点签名、对象读取上限和删除。
- * [POS]: 通过实际 HTTP 请求验证 SeaweedFS 兼容性。
+ * [POS]: 离线验证 OSS 签名。通过 HTTP 请求验证 SeaweedFS 兼容性。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict'
@@ -61,6 +61,25 @@ test('API 校验 S3 配置与默认值，迁移、建号和 Worker 独立加载�
     ['MEDIA_MAX_BYTES', '1023'],
   ]) {
     assert.throws(() => getStorageConfig({ ...storageEnv, [key]: value }), new RegExp(key))
+  }
+})
+
+test('阿里云 OSS 公网或内网端点的 PUT 签名和客户端请求头均省略 If-None-Match', async () => {
+  for (const endpoints of [
+    { publicEndpoint: 'https://oss-cn-shanghai.aliyuncs.com', internalEndpoint: 'https://storage.example.test' },
+    {
+      publicEndpoint: 'https://assets.example.test',
+      internalEndpoint: 'https://oss-cn-shanghai-internal.aliyuncs.com',
+    },
+  ]) {
+    const storage = createS3ObjectStorage({ ...getStorageConfig(storageEnv), ...endpoints, forcePathStyle: false })
+    const upload = await storage.createPresignedUpload({
+      objectKey: buildMediaObjectKey(randomUUID(), randomUUID(), 'image/png'),
+      contentType: 'image/png',
+      contentLength: 100,
+    })
+    assert.deepEqual(upload.headers, { 'Content-Type': 'image/png', 'Content-Length': '100' })
+    assert.equal(new URL(upload.url).searchParams.get('X-Amz-SignedHeaders'), 'content-length;content-type;host')
   }
 })
 
