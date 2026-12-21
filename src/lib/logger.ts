@@ -35,6 +35,7 @@ const EXACT_SENSITIVE_KEYS = new Set([
   'statustokenhash',
   'xdeletionstatustoken',
   'appleprivatekeybase64',
+  'appleprivatekeypem',
   'takeovertoken',
   'pushtoken',
   'devicetoken',

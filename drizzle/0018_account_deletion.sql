@@ -37,7 +37,7 @@ COMMENT ON COLUMN account_deletion_jobs.status_token_hash IS '短期只读进度
 --> statement-breakpoint
 COMMENT ON COLUMN account_deletion_jobs.status_token_expires_at IS '进度查询凭证过期时间';
 --> statement-breakpoint
-COMMENT ON COLUMN account_deletion_jobs.attempt_count IS '清理失败次数';
+COMMENT ON COLUMN account_deletion_jobs.attempt_count IS '清理已尝试次数';
 --> statement-breakpoint
 COMMENT ON COLUMN account_deletion_jobs.next_attempt_at IS '下次可认领任务的时间，清理期间表示租约到期时间';
 --> statement-breakpoint

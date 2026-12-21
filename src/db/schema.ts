@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用 Drizzle PostgreSQL 类型及共享摆盘、食记、营养和任务契约。
+ * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
  * [OUTPUT]: 定义 Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。食记指向当前营养快照。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -21,6 +21,12 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
+import {
+  ACCOUNT_DELETION_STATUSES,
+  type AccountDeletionStatus,
+  APPLE_REVOKE_STATUSES,
+  type AppleRevokeStatus,
+} from '../schemas/account-deletion.js'
 import {
   APNS_ENVIRONMENTS,
   type ApnsEnvironment,
@@ -98,8 +104,8 @@ export const accountDeletionJobs = pgTable(
       .notNull()
       .references(() => users.id),
     provider: text('provider').notNull(),
-    status: text('status').notNull().default('cleaning_data'),
-    appleRevokeStatus: text('apple_revoke_status').notNull(),
+    status: text('status').$type<AccountDeletionStatus>().notNull().default('cleaning_data'),
+    appleRevokeStatus: text('apple_revoke_status').$type<AppleRevokeStatus>().notNull(),
     statusTokenHash: text('status_token_hash').notNull(),
     statusTokenExpiresAt: timestamp('status_token_expires_at', { withTimezone: true }).notNull(),
     attemptCount: integer('attempt_count').notNull().default(0),
@@ -112,10 +118,10 @@ export const accountDeletionJobs = pgTable(
   (table) => [
     uniqueIndex('account_deletion_jobs_user_id_idx').on(table.userId),
     index('account_deletion_jobs_pending_idx').on(table.nextAttemptAt).where(sql`${table.status} = 'cleaning_data'`),
-    check('account_deletion_jobs_status_check', sql`${table.status} IN ('cleaning_data', 'completed', 'failed')`),
+    check('account_deletion_jobs_status_check', sql`${table.status} IN (${enumValues(ACCOUNT_DELETION_STATUSES)})`),
     check(
       'account_deletion_jobs_revoke_check',
-      sql`${table.appleRevokeStatus} IN ('not_applicable', 'succeeded', 'skipped_mock')`,
+      sql`${table.appleRevokeStatus} IN (${enumValues(APPLE_REVOKE_STATUSES)})`,
     ),
     check('account_deletion_jobs_attempt_count_check', sql`${table.attemptCount} >= 0`),
   ],
