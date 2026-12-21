@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Worker 配置、Mock 生成器和食谱 v1 内容校验。
- * [OUTPUT]: 验证 Mock 食谱、模式兼容、模型配置和存储隔离。
+ * [OUTPUT]: 验证注销轮询默认间隔。验证 Mock 食谱、模式兼容、模型配置和存储隔离。
  * [POS]: 覆盖 Worker 配置和生成器的单元测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -137,6 +137,7 @@ test('Worker 默认使用 DeepSeek，只校验自己的配置', () => {
   assert.deepEqual(getWorkerConfig({ ...llm, MOCK_FAIL_ENABLED: 'irrelevant' }), {
     databaseUrl,
     workerConcurrency: 3,
+    accountDeletionPollIntervalMs: 5000,
     mode: 'llm',
     route: {
       provider: 'deepseek',
@@ -201,6 +202,7 @@ test('Mock 仅在非生产环境启用，且无需 DeepSeek 密钥', () => {
   assert.deepEqual(getWorkerConfig(env), {
     databaseUrl,
     workerConcurrency: 3,
+    accountDeletionPollIntervalMs: 5000,
     mode: 'mock',
     mockDelayMs: 4000,
     mockFailEnabled: false,
@@ -215,6 +217,7 @@ test('Mock 仅在非生产环境启用，且无需 DeepSeek 密钥', () => {
     {
       databaseUrl,
       workerConcurrency: 10,
+      accountDeletionPollIntervalMs: 5000,
       mode: 'mock',
       mockDelayMs: 0,
       mockFailEnabled: true,

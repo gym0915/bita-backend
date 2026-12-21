@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle 连接及账号、会话与接管凭证表。
- * [OUTPUT]: 按 Apple 主体建号，查询身份和会话，按统一锁序执行会话变更。
+ * [OUTPUT]: 按 Apple 主体建号，查询身份和会话，按统一锁序执行会话变更与设备停用。
  * [POS]: 认证业务访问 PostgreSQL 的入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -44,7 +44,7 @@ async function revokeSession(
   tx: Transaction,
   userId: string,
   sessionId: string,
-  reason: 'logout' | 'token_reuse' | 'expired' | 'relogin' | 'takeover',
+  reason: 'logout' | 'token_reuse' | 'expired' | 'relogin' | 'takeover' | 'account_deleted',
   now: Date,
 ) {
   const revoked = await tx
@@ -64,7 +64,7 @@ async function revokeSession(
       .update(userDevices)
       .set({
         enabled: false,
-        disabledReason: reason === 'logout' ? 'logout' : 'session_revoked',
+        disabledReason: reason === 'logout' || reason === 'account_deleted' ? reason : 'session_revoked',
         disabledAt: now,
         updatedAt: now,
       })
@@ -83,7 +83,7 @@ async function lockSessionState(tx: Transaction, userId: string) {
   return {
     user,
     session,
-    revoke: (sessionId: string, reason: 'expired' | 'relogin' | 'takeover', now: Date) =>
+    revoke: (sessionId: string, reason: 'expired' | 'relogin' | 'takeover' | 'account_deleted', now: Date) =>
       revokeSession(tx, userId, sessionId, reason, now),
     async createSession(values: Omit<typeof refreshSessions.$inferInsert, 'userId'>) {
       await incrementSessionVersion(tx, userId)

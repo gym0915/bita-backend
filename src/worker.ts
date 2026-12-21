@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Worker 配置、版本化提示词、对象存储和 pg-boss。
- * [OUTPUT]: 注册分诊、入谱、视觉、营养和食记对话修改队列消费者。启动媒体回收。
- * [POS]: 独立 Worker 入口。先校验提示词，再注册队列。停机取消模型请求并停止回收，再关闭队列和数据库。
+ * [OUTPUT]: 注册分诊、入谱、视觉、营养和食记对话修改队列消费者。启动媒体回收、推送消费与账号注销清理。
+ * [POS]: 独立 Worker 入口。先校验提示词，再注册队列。停机取消模型请求并停止后台轮询，再关闭队列和数据库。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { getPushConfig, getWorkerConfig } from './config.js'
@@ -16,6 +16,7 @@ import { createMediaRepository } from './repositories/media-repository.js'
 import { createPushOutboxRepository } from './repositories/push-outbox-repository.js'
 import { createWorkerJobRepository } from './repositories/worker-job-repository.js'
 import { jobIdParamSchema } from './schemas/jobs.js'
+import { runAccountDeletionBatch, startAccountDeletionWorker } from './services/account-deletion-worker.js'
 import { createAiJobWorker, createResponsesAiGenerator } from './services/ai-job-worker.js'
 import { createAiModelRouter } from './services/ai-model-router.js'
 import { createApnsClient, createMockApnsClient } from './services/apns-client.js'
@@ -102,6 +103,7 @@ const storage = settings.storage && createS3ObjectStorage(settings.storage)
 const mealWorker = createAiJobWorker(repository, generateMeal, prompts, storage)
 let stopMediaGc: ReturnType<typeof startMediaGc> | undefined
 let stopPushDispatcher: ReturnType<typeof startPushDispatcher> | undefined
+let stopAccountDeletionWorker: ReturnType<typeof startAccountDeletionWorker> | undefined
 
 const consumedQueues = [
   QUEUE_NAMES.RECIPE_GENERATE,
@@ -136,6 +138,13 @@ async function start() {
   }
   if (closing) return
   if (storage) stopMediaGc = startMediaGc(createMediaGcService(createMediaRepository(db), storage))
+  stopAccountDeletionWorker = startAccountDeletionWorker(
+    (signal) => runAccountDeletionBatch(db, storage, { signal }),
+    settings.accountDeletionPollIntervalMs,
+    () => {
+      workerLogger.warn({ event: 'account_deletion_poll_error', errorCode: 'ACCOUNT_DELETION_POLL_ERROR' })
+    },
+  )
   if (pushConfig.mode !== 'disabled') {
     const apnsClient = pushConfig.mode === 'mock' ? createMockApnsClient() : createApnsClient(pushConfig)
     const dispatcher = createPushDispatcherService(
@@ -167,10 +176,11 @@ async function shutdown() {
     const started = await startup
     const mediaGcStopped = stopMediaGc?.()
     const pushDispatcherStopped = stopPushDispatcher?.()
+    const accountDeletionStopped = stopAccountDeletionWorker?.()
     try {
       await boss.stop({ graceful: true, timeout: 30_000 })
     } finally {
-      await Promise.all([mediaGcStopped, pushDispatcherStopped])
+      await Promise.all([mediaGcStopped, pushDispatcherStopped, accountDeletionStopped])
       await pool.end()
     }
     workerLogger.info({ event: 'worker_stopped' })
