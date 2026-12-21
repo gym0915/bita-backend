@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 node:async_hooks 维护请求上下文，按字段黑名单与正则模式执行强制脱敏。
  * [OUTPUT]: 提供 createLogger、apiLogger、workerLogger、脱敏辅助函数与上下文透传工具。
- * [POS]: 全服务统一单行 JSON 日志入口。阻止密码、令牌、模型密钥、私钥、连接串与签名链接写入日志。
+ * [POS]: 全服务统一单行 JSON 日志入口。阻止 Apple 凭证、密码、令牌、模型密钥、私钥、连接串与签名链接写入日志。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -35,6 +35,10 @@ const EXACT_SENSITIVE_KEYS = new Set([
   'pushtoken',
   'devicetoken',
   'idtoken',
+  'identitytoken',
+  'rawnonce',
+  'authorizationcode',
+  'applerefreshtoken',
   'authtoken',
   'bearertoken',
   'secret',

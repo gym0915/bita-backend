@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置。
- * [OUTPUT]: 提供认证、任务分桶与超时阈值、Worker 模型和对象存储配置。
+ * [OUTPUT]: 提供 Apple 与开发认证、任务分桶与超时阈值、Worker 模型和对象存储配置。
  * [POS]: API 加载认证、任务限额、超时扫盘和存储配置。视觉 Worker 按生成模式加载对象存储。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -31,9 +31,15 @@ const integer = (min: number, max: number) =>
   z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(min).max(max))
 const envNumber = (schema: z.ZodNumber) => z.string().trim().min(1).transform(Number).pipe(schema)
 
+export const APPLE_JWKS_URL_DEFAULT = 'https://appleid.apple.com/auth/keys'
+const defaultBundleId = 'com.guqinghua.bita'
+
 const authConfig = z.object({
   NODE_ENV: nodeEnvironment,
   DEV_AUTH_ENABLED: z.enum(['true', 'false']).default('false'),
+  APPLE_AUTH_MODE: z.enum(['disabled', 'mock', 'apple']).default('disabled'),
+  APPLE_ALLOWED_AUDIENCES: z.string().default(defaultBundleId).transform(splitBundleIds),
+  APPLE_JWKS_URL: z.url({ protocol: /^https?$/ }).default(APPLE_JWKS_URL_DEFAULT),
   JWT_SECRET: z.string().min(32),
   ACCESS_TOKEN_TTL_SECONDS: positiveSeconds.prefault('900'),
   TAKEOVER_TOKEN_TTL_SECONDS: positiveSeconds.prefault('300'),
@@ -112,7 +118,13 @@ export function getDevUserConfig(settings = env()) {
     const fields = auth.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`认证配置无效：${fields.join(', ')}`)
   }
+  const appleAllowedAudiences = auth.data.APPLE_ALLOWED_AUDIENCES
+  if (auth.data.APPLE_AUTH_MODE === 'apple' && !appleAllowedAudiences.length)
+    throw new Error('认证配置无效：APPLE_ALLOWED_AUDIENCES')
   return {
+    appleAuthMode: auth.data.APPLE_AUTH_MODE,
+    appleAllowedAudiences,
+    appleJwksUrl: auth.data.APPLE_JWKS_URL,
     databaseUrl,
     devAuthEnabled: auth.data.NODE_ENV === 'development' && auth.data.DEV_AUTH_ENABLED === 'true',
     jwtSecret: auth.data.JWT_SECRET,
@@ -133,7 +145,10 @@ const observabilityConfig = z.object({
 })
 
 export function parseAllowedBundleIds(raw?: string): string[] {
-  if (!raw) return ['com.guqinghua.bita']
+  return raw ? splitBundleIds(raw) : [defaultBundleId]
+}
+
+function splitBundleIds(raw: string) {
   return raw
     .split(',')
     .map((item) => item.trim())
@@ -163,7 +178,7 @@ const apnsEnvConfig = z
     APNS_KEY_ID: z.string().trim().min(1),
     APNS_PRIVATE_KEY_BASE64: z.string().trim().min(1).optional(),
     APNS_PRIVATE_KEY_PATH: z.string().trim().min(1).optional(),
-    APNS_DEFAULT_TOPIC: z.string().trim().min(1).default('com.guqinghua.bita'),
+    APNS_DEFAULT_TOPIC: z.string().trim().min(1).default(defaultBundleId),
   })
   .refine((data) => Boolean(data.APNS_PRIVATE_KEY_BASE64 || data.APNS_PRIVATE_KEY_PATH), {
     path: ['APNS_PRIVATE_KEY_BASE64'],

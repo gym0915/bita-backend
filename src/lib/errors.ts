@@ -1,12 +1,16 @@
 /**
  * [INPUT]: 接收业务错误码、可选提示和安全业务详情。
- * [OUTPUT]: 提供认证、任务、食记快照冲突、重置和媒体的错误码与 HTTP 状态码。
+ * [OUTPUT]: 提供 Apple 登录、账号状态、任务、食记快照冲突、重置和媒体的错误码与 HTTP 状态码。
  * [POS]: 业务层与 HTTP 错误处理共用的错误契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export const errors = {
   VALIDATION_ERROR: { status: 400, message: '请求参数无效' },
   INVALID_CREDENTIALS: { status: 401, message: '账号或密码错误' },
+  APPLE_TOKEN_INVALID: { status: 401, message: 'Apple 登录凭证无效，请重试' },
+  APPLE_NONCE_MISMATCH: { status: 401, message: '登录校验未通过，请重试' },
+  APPLE_AUTH_UNAVAILABLE: { status: 503, message: 'Apple 登录服务暂时不可用，请稍后重试' },
+  ACCOUNT_DELETED: { status: 401, message: '该账号已注销' },
   TOKEN_MISSING: { status: 401, message: '缺少 Access Token' },
   TOKEN_INVALID: { status: 401, message: 'Access Token 无效' },
   TOKEN_EXPIRED: { status: 401, message: 'Access Token 已过期' },
