@@ -4,7 +4,7 @@
  * [POS]: HTTP 和 CLI 共用的认证业务层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { randomInt, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { getConfig } from '../config.js'
 import { createOpaqueToken, digestOpaqueToken, hashPassword, verifyPassword } from '../lib/crypto.js'
 import { AppError } from '../lib/errors.js'
@@ -12,8 +12,6 @@ import { createAccessTokens } from '../lib/jwt.js'
 import type { createAuthRepository, LockedSession } from '../repositories/auth-repository.js'
 
 import { type AppleConfig, createAppleVerifier } from './apple-auth-verifier.js'
-
-const fruits = ['苹果', '草莓', '蜜桃', '蓝莓', '芒果', '橙子', '葡萄', '荔枝', '柚子', '樱桃', '西瓜', '猕猴桃']
 
 function activeUser(user: { status: string; deletedAt: Date | null }) {
   return user.status === 'active' && user.deletedAt === null
@@ -139,11 +137,7 @@ export function createAuthService(
     }) {
       const apple = await verifyApple(identityToken, rawNonce)
       const { sub, ...details } = apple
-      const identity = await repository.resolveAppleUser(
-        sub,
-        details,
-        displayName || `${fruits[randomInt(fruits.length)]}用户`,
-      )
+      const identity = await repository.resolveAppleUser(sub, details, displayName || '食不食用户')
       return login(identity.userId, installationId, apple)
     },
     async confirmTakeover({ takeoverToken, installationId }: { takeoverToken: string; installationId: string }) {
