@@ -1,4 +1,4 @@
-// [INPUT]: 读取食记编辑页面、磁盘提示词和模型响应。
+// [INPUT]: 读取食记编辑页面、磁盘提示词、模型响应和营养分析结果。
 // [OUTPUT]: 提供食记快照导入、对话修改和结果展示。
 // [POS]: 工作台食记对话修改页，使用服务端提示词。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -93,7 +93,7 @@
           estimated_eaten_grams: food.serving_g ?? null,
           eaten: true,
           is_deleted: false,
-          assumption: null,
+          assumption: food.assumption?.trim() || null,
           nutrition: {
             energy_kcal: n.energy_kcal ?? null,
             protein_g: n.protein_g ?? null,
@@ -103,13 +103,11 @@
           },
           ingredients: (food.ingredients || []).map((ing, idx) => {
             const analysis = analyses[idx];
-            const src = srcIngs.find(x => x.id === analysis?.ingredient_id) || srcIngs[idx];
-            const amounts = Array.isArray(analysis?.amounts) ? analysis.amounts : [];
-            const knownGrams = amounts.map(a => a.estimated_retained_grams ?? a.estimated_retained_g).filter(v => typeof v === 'number');
-            const retained = amounts.length && knownGrams.length === amounts.length ? knownGrams.reduce((a, b) => a + b, 0) : null;
+            const src = srcIngs[idx];
+            const retained = analysis?.estimated_retained_g ?? null;
             const an = analysis?.nutrition || {};
             return {
-              id: analysis?.ingredient_id || src?.id || uuid(),
+              id: src?.id || analysis?.ingredient_id || uuid(),
               name: ing.name || '未知食材',
               category: ing.category ?? null,
               role: src?.role || ing.role || 'main',
@@ -125,7 +123,7 @@
                 carbs_g: an.carbs_g ?? null,
                 fiber_g: an.fiber_g ?? null,
               },
-              assumption: analysis?.nutrition_basis?.explanation ?? null,
+              assumption: analysis?.assumption?.trim() || null,
             };
           }),
         };

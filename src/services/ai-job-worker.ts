@@ -48,6 +48,8 @@ type ModelJob = Exclude<MealJobInput, EditJob> | (EditJob & { snapshot: MealNutr
 type ModelRequest = {
   jobId: string
   userId: string
+  attemptNumber?: number
+  maxAttempts?: number
   promptVersion: string
   instructions: string
   input: ResponsesInput
@@ -59,8 +61,15 @@ export type MealAiGenerator = (request: ModelRequest) => Promise<{ content: unkn
 
 export function createResponsesAiGenerator(routeModel: AiModelRouter, fetchImpl = fetch): MealAiGenerator {
   return (request) => {
-    const { jobType, jobId, userId } = request
-    const route = routeModel({ jobType, jobId, userId, now: new Date() })
+    const { jobType, jobId, userId, attemptNumber, maxAttempts } = request
+    const route = routeModel({
+      jobType,
+      jobId,
+      userId,
+      now: new Date(),
+      ...(attemptNumber !== undefined ? { attemptNumber } : {}),
+      ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+    })
     return invokeDeepSeekResponses({
       ...request,
       route,
@@ -379,6 +388,8 @@ export function createAiJobWorker(
             ...modelJob,
             jobId,
             userId,
+            attemptNumber,
+            maxAttempts,
             ...buildRequest(modelJob, prompts, image),
             signal,
           })
@@ -397,7 +408,13 @@ export function createAiJobWorker(
           if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
             console.error(`\n========== [AI 任务失败原因] jobId=${jobId} jobType=${modelJob.jobType} ==========`)
             if (error instanceof AiGenerationError) {
-              console.error({ code: error.code, message: error.message, validation: error.validation })
+              const { inputTokens, outputTokens, reasoningTokens, totalTokens, latencyMs } = error.invocation
+              console.error({
+                code: error.code,
+                message: error.message,
+                validation: error.validation,
+                usage: { inputTokens, outputTokens, reasoningTokens, totalTokens, latencyMs },
+              })
             } else if (error instanceof Error) {
               console.error({ name: error.name, message: error.message })
             } else {

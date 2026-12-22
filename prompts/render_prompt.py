@@ -32,8 +32,8 @@ TARGETS = {
     },
     "nutrition": {
         "name": "食谱食记营养分析 v1.0.2",
-        "template": TEMPLATES_DIR / "recipe-data-nutrition-prompt-v1.0.2.template.md",
-        "out": PROMPTS_DIR / "recipe-data-nutrition-prompt-v1.0.2.md",
+        "template": TEMPLATES_DIR / "recipe-data-nutrition-prompt-v1.0.3.template.md",
+        "out": PROMPTS_DIR / "recipe-data-nutrition-prompt-v1.0.3.md",
         "profile": "nutrition",
         "header": False,
     },

@@ -169,6 +169,8 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
             userId,
             sourceText: title ? `【确定菜名】${title}\n\n${sourceText}` : sourceText,
             title,
+            attemptNumber: attemptCount,
+            maxAttempts,
             onProgressStage: reportProgress,
             now: new Date(),
             signal,

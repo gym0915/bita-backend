@@ -15,6 +15,7 @@ import type { EnqueueRecipeJob } from '../repositories/job-repository.js'
 import { lockUserForSync } from '../repositories/sync-account-lock.js'
 import type { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import { createRecipeTriageJobSchema, triageCandidateSchema } from '../schemas/jobs.js'
+import { isFinalRetry } from './ai-model-router.js'
 import { invokeDeepSeekResponses } from './deepseek-responses-client.js'
 import { RecipeGenerationError, type RecipeInvocationMetrics, type RecipeModelRoute } from './recipe-generator.js'
 import { logWorkerEvent } from './recipe-job-worker.js'
@@ -43,6 +44,7 @@ type Repository = ReturnType<typeof createWorkerJobRepository>
 type Generate = (
   sourceText: string,
   signal?: AbortSignal,
+  retry?: { attemptNumber: number; maxAttempts: number },
 ) => Promise<{ content: unknown; invocation: RecipeInvocationMetrics }>
 
 export function createTriageGenerator(options: {
@@ -51,8 +53,16 @@ export function createTriageGenerator(options: {
   idleTimeoutMs: number
   totalTimeoutMs: number
 }): Generate {
-  return (sourceText, signal) =>
-    invokeDeepSeekResponses({ ...options, input: sourceText, promptVersion: RECIPE_TRIAGE_PROMPT_VERSION, signal })
+  return (sourceText, signal, retry) =>
+    invokeDeepSeekResponses({
+      ...options,
+      route: isFinalRetry(retry?.attemptNumber, retry?.maxAttempts)
+        ? { ...options.route, reasoningEffort: 'none' }
+        : options.route,
+      input: sourceText,
+      promptVersion: RECIPE_TRIAGE_PROMPT_VERSION,
+      signal,
+    })
 }
 export function createMockTriageGenerator(): Generate {
   return async (sourceText) => {
@@ -106,7 +116,10 @@ export function createRecipeTriageWorker(
         let invocation: RecipeInvocationMetrics | undefined
         try {
           if (!input.success) throw new Error('JOB_INPUT_INVALID')
-          const generated = await generate(input.data.sourceText, signal)
+          const generated = await generate(input.data.sourceText, signal, {
+            attemptNumber: attempt,
+            maxAttempts: job.maxAttempts,
+          })
           invocation = generated.invocation
           const parsed = rawResult.safeParse(generated.content)
           if (!parsed.success) throw RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', generated.invocation)

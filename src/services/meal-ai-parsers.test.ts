@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Mock 模型响应、冻结食谱输入和媒体尺寸。
- * [OUTPUT]: 验证营养、坐标、食材和用量顺序边界。
+ * [OUTPUT]: 验证营养汇总、食材顺序与坐标边界。
  * [POS]: 覆盖 Worker 落库前的模型输出校验。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -91,8 +91,8 @@ test('摆盘坐标转换至媒体像素边界，拒绝越界、倒置和类型�
     assert.throws(() => parse({ ...raw, ...changes }))
 })
 
-test('食谱校验食材和用量 ID 顺序，保留已知克重与营养', async () => {
-  const ingredients = ['鸡蛋', '葱'].map((name) => ({
+test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', async () => {
+  const ingredients = ['鸡蛋', '葱', '盐'].map((name) => ({
     id: randomUUID(),
     name,
     amounts: [{ id: randomUUID() }, { id: randomUUID() }],
@@ -120,24 +120,49 @@ test('食谱校验食材和用量 ID 顺序，保留已知克重与营养', asyn
         ingredients: { role: string }[]
         ingredient_analysis: {
           ingredient_id: string
-          amounts: { amount_id: string; estimated_retained_g: number | null }[]
+          estimated_retained_g: number | null
+          nutrition: { [Key in keyof typeof rawNutrition]: number | null }
         }[]
-        nutrition: typeof rawNutrition
       },
     ]
   }
-  raw.foods[0].ingredient_analysis[0].ingredient_id = ingredients[0].id.toUpperCase()
-  raw.foods[0].ingredient_analysis[0].amounts[0].estimated_retained_g = null
+  const [first, second, third] = raw.foods[0].ingredient_analysis
+  first.ingredient_id = ingredients[0].id.toUpperCase()
+  first.nutrition = { energy_kcal: 110, protein_g: null, fat_g: 2, carbs_g: 5, fiber_g: 1 }
+  second.estimated_retained_g = 40
+  second.nutrition = { energy_kcal: null, protein_g: null, fat_g: 3, carbs_g: 4, fiber_g: 0 }
+  third.estimated_retained_g = null
+  third.nutrition = { energy_kcal: 70, protein_g: null, fat_g: null, carbs_g: null, fiber_g: 10 }
   raw.foods[0].ingredients[0].role = 'supporting'
   raw.foods[0].ingredients[1].role = 'seasoning'
   const parsed = parseRecipeNutrition(raw, mealSnapshot)
   assert.deepEqual(
     parsed.foods[0].ingredients.map(({ role }) => role),
-    ['supporting', 'seasoning'],
+    ['supporting', 'seasoning', 'main'],
   )
   assert.equal(parsed.foods[0].ingredients[0].id, ingredients[0].id)
   assert.equal(parsed.foods[0].ingredients[0].estimatedRetainedGrams, 30)
-  assert.equal(parsed.foods[0].quantityText, '1份')
+  const [food] = parsed.foods
+  assert.equal(food.quantityText, '1份')
+  assert.equal(food.estimatedGrams, 70)
+  assert.equal(food.estimatedEatenGrams, 70)
+  assert.deepEqual(food.nutrition, { energyKcal: 180, proteinG: null, fatG: 5, carbsG: 9, fiberG: 11 })
+
+  const allUnknown = structuredClone(raw)
+  for (const item of allUnknown.foods[0].ingredient_analysis) {
+    item.estimated_retained_g = null
+    item.nutrition = { energy_kcal: null, protein_g: null, fat_g: null, carbs_g: null, fiber_g: null }
+  }
+  const [unknownFood] = parseRecipeNutrition(allUnknown, mealSnapshot).foods
+  assert.equal(unknownFood.estimatedGrams, null)
+  assert.equal(unknownFood.estimatedEatenGrams, null)
+  assert.deepEqual(unknownFood.nutrition, { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null })
+
+  allUnknown.foods[0].ingredient_analysis[0].estimated_retained_g = 0
+  allUnknown.foods[0].ingredient_analysis[0].nutrition.energy_kcal = 0
+  const [zeroFood] = parseRecipeNutrition(allUnknown, mealSnapshot).foods
+  assert.equal(zeroFood.estimatedGrams, 0)
+  assert.equal(zeroFood.nutrition.energyKcal, 0)
   const parse = (change: (value: typeof raw) => void) => {
     const invalid = structuredClone(raw)
     change(invalid)
@@ -156,15 +181,15 @@ test('食谱校验食材和用量 ID 顺序，保留已知克重与营养', asyn
     result.foods[0].ingredient_analysis[0].ingredient_id = randomUUID()
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis[0].amounts.reverse()
+    result.foods[0].ingredient_analysis.pop()
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis[0].amounts[0].amount_id = randomUUID()
+    result.foods[0].ingredient_analysis[0].estimated_retained_g = -1
   })
   parse((result) => {
-    result.foods[0].nutrition.fiber_g = 999
+    result.foods[0].ingredient_analysis[0].nutrition.fiber_g = 999
   })
   parse((result) => {
-    result.foods[0].nutrition.protein_g = -1
+    result.foods[0].ingredient_analysis[0].nutrition.protein_g = -1
   })
 })

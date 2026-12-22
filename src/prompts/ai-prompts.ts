@@ -10,7 +10,7 @@ import type { MealEditFollowUpContext, MealNutritionSnapshot, MealNutritionTotal
 
 export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v1.2.1'
 export const PLATING_PROMPT_VERSION = 'object-recognition-and-plating-prompt-v1.1.0'
-export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v1.0.2'
+export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v1.0.3'
 
 export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v1.0.2'
 const mealEditPlaceholders = ['{{snapshot}}', '{{message}}', '{{follow_up}}'] as const

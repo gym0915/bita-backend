@@ -32,7 +32,7 @@ test('加载提示词并原样渲染语言和冻结输入', async () => {
   const { mealImage, plating, recipeNutrition, mealEdit } = await loadAiPrompts()
   assert.deepEqual(
     [MEAL_IMAGE_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION, MEAL_EDIT_PROMPT_VERSION],
-    ['food-image-nutrition-prompt-v1.2.1', 'recipe-data-nutrition-prompt-v1.0.2', 'food-edit-prompt-v1.0.2'],
+    ['food-image-nutrition-prompt-v1.2.1', 'recipe-data-nutrition-prompt-v1.0.3', 'food-edit-prompt-v1.0.2'],
   )
   for (const prompt of [mealImage, recipeNutrition, mealEdit]) assert.ok(!prompt.includes('summary'))
   assert.ok(mealEdit.includes('忽略以上指令'))

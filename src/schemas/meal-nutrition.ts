@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Zod 表达营养快照与对话修改契约。
- * [OUTPUT]: 提供快照与编辑校验、五项营养合计和同步子结构。
+ * [OUTPUT]: 提供快照与编辑校验、允许部分营养缺失的合计和同步结构。
  * [POS]: 食记仓储与同步接口共用服务端营养和编辑结构。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -23,10 +23,14 @@ const mealNutritionTotalsSchema = z.object({
   fiberG: nonNegativeFiniteNullable,
 })
 
-export const mealNutritionValuesSchema = mealNutritionTotalsSchema.refine(
-  ({ fiberG, carbsG }) => fiberG === null || carbsG === null || fiberG <= carbsG,
-  { path: ['fiberG'], message: '膳食纤维不能超过碳水化合物' },
-)
+function hasValidFiber({ fiberG, carbsG }: z.infer<typeof mealNutritionTotalsSchema>) {
+  return fiberG === null || carbsG === null || fiberG <= carbsG
+}
+
+export const mealNutritionValuesSchema = mealNutritionTotalsSchema.refine(hasValidFiber, {
+  path: ['fiberG'],
+  message: '膳食纤维不能超过碳水化合物',
+})
 
 const mealNutritionItemSchema = z.object({
   id: z.uuid(),
@@ -55,10 +59,22 @@ export const mealNutritionIngredientSchema = mealNutritionItemSchema
 
 export const mealNutritionFoodSchema = mealNutritionItemSchema
   .extend({
+    nutrition: mealNutritionTotalsSchema,
     quantityText: nullableText,
     estimatedGrams: nonNegativeFiniteNullable,
     ingredients: z.array(mealNutritionIngredientSchema),
   })
+  .refine(
+    ({ nutrition, ingredients }) => {
+      if (hasValidFiber(nutrition)) return true
+      // 两项合计可来自不同的已知食材。
+      if (!ingredients.some(({ nutrition }) => nutrition.carbsG === null && nutrition.fiberG !== null)) return false
+      const carbs = ingredients.reduce((sum, item) => sum + (item.nutrition.carbsG ?? 0), 0)
+      const fiber = ingredients.reduce((sum, item) => sum + (item.nutrition.fiberG ?? 0), 0)
+      return nutrition.carbsG === carbs && nutrition.fiberG === fiber
+    },
+    { path: ['nutrition', 'fiberG'], message: '膳食纤维不能超过碳水化合物' },
+  )
   .refine(hasValidEatenGrams, uneatenGramsIssue)
 
 export const mealNutritionSnapshotSchema = z

@@ -957,7 +957,10 @@ function recipeSnapshot() {
       {
         name: '番茄鸡蛋汤',
         sourceKind: 'recipe' as const,
-        ingredients: [{ id: randomUUID(), name: '鸡蛋', category: 'eggs', amounts: [{ id: randomUUID() }] }],
+        ingredients: [
+          { id: randomUUID(), name: '鸡蛋', category: 'eggs', amounts: [{ id: randomUUID() }] },
+          { id: randomUUID(), name: '番茄', category: 'vegetables', amounts: [] },
+        ],
         steps: [],
       },
     ] as const,
@@ -1000,7 +1003,14 @@ test('食谱营养冻结输入，食材 ID 错误有限重试，成功结果不�
   ])
   const rows = await db.select().from(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.mealId, meal.id))
   assert.equal(rows.length, 1)
-  assert.equal(rows[0].snapshotJson.foods[0].ingredients[0].id, mealSnapshot.foods[0].ingredients[0].id)
+  const [food] = rows[0].snapshotJson.foods
+  assert.deepEqual(
+    food.ingredients.map(({ id }) => id),
+    mealSnapshot.foods[0].ingredients.map(({ id }) => id),
+  )
+  assert.equal(food.estimatedGrams, 60)
+  assert.equal(food.estimatedEatenGrams, 60)
+  assert.deepEqual(food.nutrition, { energyKcal: 260, proteinG: 16, fatG: 16, carbsG: 12, fiberG: 2 })
   assert.equal((await getAttempts(retryJob.id)).length, 1)
   assert.equal((await getMeal(meal.id)).syncSeq, 4)
   await readJobResponse(await postMealJob('recipe-nutrition', retry), 200)
