@@ -1,5 +1,5 @@
 // [INPUT]: 读取营养分析页面、磁盘提示词和模型响应。
-// [OUTPUT]: 提供食谱营养分析、结果与历史展示。
+// [OUTPUT]: 汇总逐项食谱营养，展示结果与历史。
 // [POS]: 工作台食谱营养分析页，使用服务端提示词。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 (() => {
@@ -54,35 +54,28 @@
   function calculateTotals(food, inputIngredients) {
     if (!Array.isArray(food.ingredient_analysis) || food.ingredient_analysis.length !== inputIngredients.length) throw new Error('食材分析明细不完整');
     const fields = ['energy_kcal', 'carbs_g', 'protein_g', 'fat_g', 'fiber_g'];
-    const totals = Object.fromEntries(fields.map(field => [field, 0]));
-    const seen = new Set(); let retained = 0, weightKnown = true;
-    const nonnegative = value => value === null || (Number.isInteger(value) && value >= 0);
-    for (const item of food.ingredient_analysis) {
-      const ingredient = inputIngredients.find(input => input.id === item.ingredient_id);
-      if (!ingredient || seen.has(item.ingredient_id)) throw new Error('食材标识不匹配');
-      seen.add(item.ingredient_id);
-      const expected = Array.isArray(ingredient.amounts) ? ingredient.amounts : [];
-      if (!Array.isArray(item.amounts) || item.amounts.length !== expected.length) throw new Error('投入量分析明细不完整');
-      if (!expected.length) weightKnown = false;
-      const amountIDs = new Set();
-      for (const amount of item.amounts) {
-        if (!expected.some(input => input.id && input.id === amount.amount_id) || amountIDs.has(amount.amount_id)) throw new Error('投入量标识不匹配');
-        amountIDs.add(amount.amount_id);
-        if (!nonnegative(amount.estimated_input_g) || !nonnegative(amount.estimated_retained_g)) throw new Error('重量明细无效');
-        if (amount.estimated_retained_g === null) weightKnown = false; else retained += amount.estimated_retained_g;
+    const totals = Object.fromEntries(fields.map(field => [field, null]));
+    const nonnegative = value => value === null || (Number.isSafeInteger(value) && value >= 0);
+    let retained = null;
+    for (const [index, item] of food.ingredient_analysis.entries()) {
+      if (typeof item.ingredient_id !== 'string' || item.ingredient_id.toLowerCase() !== inputIngredients[index].id.toLowerCase()) {
+        throw new Error('食材标识或顺序不匹配');
       }
-      if (!item.nutrition) throw new Error('缺少食材营养明细');
+      const weight = item.estimated_retained_g;
+      if (!nonnegative(weight)) throw new Error('重量明细无效');
+      if (weight !== null) retained = (retained ?? 0) + weight;
+      if (!item.nutrition || typeof item.assumption !== 'string') throw new Error('食材估算明细不完整');
       for (const field of fields) {
         const value = item.nutrition[field];
         if (!nonnegative(value)) throw new Error('食材营养明细无效');
-        if (value === null) totals[field] = null; else if (totals[field] !== null) totals[field] += value;
+        if (value !== null) totals[field] = (totals[field] ?? 0) + value;
       }
+      const { fiber_g, carbs_g } = item.nutrition;
+      if (fiber_g !== null && carbs_g !== null && fiber_g > carbs_g) throw new Error('膳食纤维不能超过碳水化合物');
     }
-    if (!inputIngredients.length) { weightKnown = false; for (const field of fields) totals[field] = null; }
-    if (food.weight_adjustment_g !== null && !Number.isInteger(food.weight_adjustment_g)) throw new Error('整体重量调整无效');
-    const weight = weightKnown && food.weight_adjustment_g !== null ? retained + food.weight_adjustment_g : null;
-    if (weight !== null && weight < 0) throw new Error('成品重量无效');
-    food.serving_g = weight; food.nutrition = totals;
+    if (typeof food.assumption !== 'string') throw new Error('缺少整体估算说明');
+    food.serving_g = retained;
+    food.nutrition = totals;
   }
 
   el('nutrition-stop').onclick = () => controller?.abort();
@@ -94,8 +87,8 @@
         throw new Error('请输入包含一个食谱食物的快照');
       }
       const ingredients = snapshot.foods[0].ingredients;
-      if (!Array.isArray(ingredients) || ingredients.some(item => !item.id || !Array.isArray(item.amounts) || item.amounts.some(amount => !amount.id))) {
-        throw new Error('V0.7 需要每个食材及每次投入的 id，请从更新后的食记快照重新复制');
+      if (!Array.isArray(ingredients) || ingredients.some(item => typeof item.id !== 'string' || !item.id)) {
+        throw new Error('每个食材都需要 id');
       }
       delete snapshot.foods[0].recipeEstimatedPeople;
       delete snapshot.foods[0].recipeServingsText;
@@ -219,13 +212,11 @@
       card.append(ingredientTitle, ingredients);
       const retainedTitle = document.createElement('h3'); retainedTitle.textContent = '营养计算依据（估算）';
       const retainedIngredients = document.createElement('div');
-      for (const ingredient of inputIngredients) {
-        const analysis = food.ingredient_analysis.find(item => item.ingredient_id === ingredient.id);
-        const basis = analysis?.nutrition_basis;
-        const weight = typeof basis?.weight_g === 'number' && Number.isFinite(basis.weight_g) && basis.weight_g >= 0 ? basis.weight_g + ' g' : '未知';
-        const state = typeof basis?.food_state === 'string' && basis.food_state.trim() ? `（${basis.food_state.trim()}）` : '';
+      for (const [index, ingredient] of inputIngredients.entries()) {
+        const retained = food.ingredient_analysis[index].estimated_retained_g;
+        const weight = retained === null ? '未知' : retained + ' g';
         const item = document.createElement('span'); item.className = 'chip';
-        item.textContent = `${ingredientEmoji[ingredient.category] || '📦'} ${ingredient.name || '未知食材'} · ${weight}${state}`;
+        item.textContent = `${ingredientEmoji[ingredient.category] || '📦'} ${ingredient.name || '未知食材'} · ${weight}`;
         retainedIngredients.append(item);
       }
       if (!inputIngredients.length) {
@@ -245,21 +236,15 @@
       const breakdown = document.createElement('details'); breakdown.style.marginTop = '12px';
       const breakdownTitle = document.createElement('summary'); breakdownTitle.textContent = '查看食材估算明细'; breakdown.append(breakdownTitle);
       const lines = document.createElement('pre');
-      lines.textContent = (food.ingredient_analysis || []).map(item => {
-        const ingredient = inputIngredients.find(input => input.id === item.ingredient_id);
-        const amounts = (item.amounts || []).map(amount => {
-          const original = ingredient?.amounts?.find(input => input.id === amount.amount_id);
-          const originalText = original ? `${original.value ?? '未知'}${original.modifier || ''}${original.unit || ''}` : '未匹配的投入';
-          return `  ${originalText} → 投入 ${amount.estimated_input_g ?? '未知'} g，保留 ${amount.estimated_retained_g ?? '未知'} g；${amount.assumption || '无说明'}`;
-        });
-        const n = item.nutrition || {}, basis = item.nutrition_basis || {}, reference = basis.reference_per_100g || {};
-        return [`${ingredient?.name || '未匹配的食材'}`, ...amounts,
-          `  营养计算依据：${basis.weight_g ?? '未知'} g · ${basis.food_state || '状态未知'}`,
-          `  每 100 g 参考（模型估计）：能量 ${reference.energy_kcal ?? '未知'} kcal · 碳水 ${reference.carbs_g ?? '未知'} g · 蛋白质 ${reference.protein_g ?? '未知'} g · 脂肪 ${reference.fat_g ?? '未知'} g · 膳食纤维 ${reference.fiber_g ?? '未知'} g`,
-          `  计算说明：${basis.explanation || '无说明'}`,
+      lines.textContent = food.ingredient_analysis.map((item, index) => {
+        const ingredient = inputIngredients[index];
+        const n = item.nutrition;
+        return [ingredient.name,
+          `  保留重量：${item.estimated_retained_g ?? '未知'} g`,
+          `  估算说明：${item.assumption || '无说明'}`,
           `  估算结果：能量 ${n.energy_kcal ?? '未知'} kcal · 碳水 ${n.carbs_g ?? '未知'} g · 蛋白质 ${n.protein_g ?? '未知'} g · 脂肪 ${n.fat_g ?? '未知'} g · 膳食纤维 ${n.fiber_g ?? '未知'} g`].join('\n');
       }).join('\n\n') || '没有返回逐项明细';
-      lines.textContent += `\n\n整体重量调整：${food.weight_adjustment_g ?? '未知'} g；${food.weight_adjustment_reason || '无说明'}`;
+      lines.textContent += `\n\n整体重量说明：${food.assumption || '无说明'}`;
       breakdown.append(lines); el('nutrition-result').append(breakdown);
       const details = document.createElement('details'); details.style.marginTop = '12px';
       const label = document.createElement('summary'); label.textContent = '查看结果 JSON';
@@ -278,7 +263,7 @@
   };
   (async () => {
     try {
-      const response = await fetch('/prompts/recipe-data-nutrition-prompt-v1.0.2.md');
+      const response = await fetch('/prompts/recipe-data-nutrition-prompt-v1.0.3.md');
       if (!response.ok) throw new Error('HTTP ' + response.status);
       el('nutrition-prompt').value = await response.text();
       window.nutritionBuiltinPrompt = el('nutrition-prompt').value.trim();

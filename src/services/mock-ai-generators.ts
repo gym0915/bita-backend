@@ -108,23 +108,16 @@ function mockContent(job: Request, fault: MockFault | undefined) {
         name,
         category: source.category ?? null,
         quantity: { value: 1, unit: 'portion', size: null },
-        serving_g: 130,
-        weight_adjustment_g: null,
-        weight_adjustment_reason: '',
-        nutrition,
+        assumption: '',
         ingredients: source.ingredients.map(({ name, category }) => ({
           name,
           category: category ?? null,
           role: 'main',
         })),
-        ingredient_analysis: source.ingredients.map(({ id, amounts }) => ({
+        ingredient_analysis: source.ingredients.map(({ id }) => ({
           ingredient_id: id,
-          amounts: amounts.flatMap(({ id: amountId }) =>
-            amountId
-              ? [{ amount_id: amountId, estimated_input_g: 40, estimated_retained_g: 30, assumption: '估算' }]
-              : [],
-          ),
-          nutrition_basis: { weight_g: 30, food_state: '熟制', reference_per_100g: null, explanation: '按成品估算' },
+          estimated_retained_g: 30,
+          assumption: '按成品估算',
           nutrition,
         })),
       },

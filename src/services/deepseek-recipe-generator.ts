@@ -22,9 +22,25 @@ export function createDeepSeekRecipeGenerator({
   totalTimeoutMs: number
   fetchImpl?: typeof fetch
 }): RecipeGenerator {
-  return async ({ now = new Date(), jobId, userId, sourceText, title, onProgressStage, signal }) => {
+  return async ({
+    now = new Date(),
+    jobId,
+    userId,
+    sourceText,
+    title,
+    attemptNumber,
+    maxAttempts,
+    onProgressStage,
+    signal,
+  }) => {
     const result = await invokeDeepSeekResponses({
-      route: routeModel({ now, jobId, userId }),
+      route: routeModel({
+        now,
+        jobId,
+        userId,
+        ...(attemptNumber !== undefined ? { attemptNumber } : {}),
+        ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+      }),
       instructions,
       input: sourceText,
       promptVersion: RECIPE_PROMPT_VERSION,

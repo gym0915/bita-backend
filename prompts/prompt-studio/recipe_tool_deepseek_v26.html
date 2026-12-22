@@ -73,7 +73,7 @@ ol,ul{padding-left:20px;margin:0}li{margin:4px 0}.tp{font-size:13px;color:var(--
 </section>
 <section id="nutrition-panel" hidden>
 <p class="mu">粘贴食记快照 JSON，估算整道食谱的营养。内容会发送至设置中的模型服务。</p>
-<details><summary>提示词 v1.0.2（recipe-data-nutrition-prompt-v1.0.2.md）</summary><textarea id="nutrition-prompt" rows="12" aria-label="食谱营养分析提示词"></textarea></details>
+<details><summary>提示词 v1.0.3（recipe-data-nutrition-prompt-v1.0.3.md）</summary><textarea id="nutrition-prompt" rows="12" aria-label="食谱营养分析提示词"></textarea></details>
 <label for="nutrition-input">食记快照 JSON</label><textarea id="nutrition-input" rows="12" placeholder="在这里粘贴食记快照 JSON"></textarea>
 <div class="row"><button id="nutrition-go">分析整道菜</button><button id="nutrition-stop" class="ghost" hidden>停止</button><span id="nutrition-status" class="mu sm" role="status"></span></div>
 <details id="nutrition-live" hidden open><summary>实时输出（流式）<span id="nutrition-live-status" class="mu sm"></span></summary><div class="mu sm">思考内容</div><pre id="nutrition-thinking" class="lv"></pre><div class="mu sm">正文（JSON）</div><pre id="nutrition-output" class="lv"></pre></details>
