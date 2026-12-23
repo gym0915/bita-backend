@@ -979,8 +979,8 @@ test('食谱营养冻结输入，食材 ID 错误有限重试，成功结果不�
   const fixture = createMockAiGenerator()
   const wrongId = await newWorker(async (request) => {
     const response = await fixture(request)
-    const content = response.content as { foods: [{ ingredient_analysis: { ingredient_id: string }[] }] }
-    content.foods[0].ingredient_analysis[0].ingredient_id = randomUUID()
+    const content = response.content as { foods: [{ ingredients: { ingredient_id: string }[] }] }
+    content.foods[0].ingredients[0].ingredient_id = randomUUID()
     return response
   })
   await assert.rejects(wrongId.processJob(job.id, 'recipe_nutrition', 1), /AI_OUTPUT_INVALID/)

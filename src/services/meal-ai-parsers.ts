@@ -273,65 +273,47 @@ export function parsePlatingRecognition(
 
 const recipeNutrition = nutritionSchema(grams)
 const recipeResult = z.object({
-  name: exactName,
-  edible: z.literal(true),
   foods: z.tuple([
     z.object({
-      name: exactName,
-      category,
-      quantity: z.strictObject({ value: z.literal(1), unit: z.literal('portion'), size: z.null() }),
-      ingredients: z.array(z.object({ name: exactName, category, role: z.enum(MEAL_INGREDIENT_ROLES) })),
-      ingredient_analysis: z.array(
+      ingredients: z.array(
         z.object({
           ingredient_id: z.uuid(),
+          role: z.enum(MEAL_INGREDIENT_ROLES),
           estimated_retained_g: grams,
           nutrition: recipeNutrition,
-          assumption: z.string(),
         }),
       ),
-      assumption: z.string(),
+      assumption: z.string().default(''),
     }),
   ]),
 })
 
 export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialInput) {
   const {
-    name,
     foods: [food],
   } = recipeResult.parse(input)
   const [source] = mealSnapshot.foods
-  if (
-    (source.name != null && (name !== source.name || food.name !== source.name)) ||
-    food.name !== name ||
-    food.category !== (source.category ?? null) ||
-    food.ingredients.length !== source.ingredients.length ||
-    food.ingredient_analysis.length !== source.ingredients.length
-  ) {
+  if (food.ingredients.length !== source.ingredients.length) {
     throw new Error('营养结果与食谱输入不一致')
   }
   const ingredients = source.ingredients.map((ingredient, index) => {
-    const display = food.ingredients[index]
-    const analysis = food.ingredient_analysis[index]
-    if (
-      display.name !== ingredient.name ||
-      display.category !== (ingredient.category ?? null) ||
-      analysis.ingredient_id.toLowerCase() !== ingredient.id.toLowerCase()
-    ) {
+    const item = food.ingredients[index]
+    if (item.ingredient_id.toLowerCase() !== ingredient.id.toLowerCase()) {
       throw new Error('营养结果与食材输入不一致')
     }
 
-    const retained = analysis.estimated_retained_g
+    const retained = item.estimated_retained_g
     return {
       ...visible,
       id: ingredient.id,
-      name: display.name,
-      category: display.category,
+      name: ingredient.name,
+      category: ingredient.category ?? null,
       emoji: null,
-      role: display.role,
+      role: item.role,
       estimatedRetainedGrams: retained,
       estimatedEatenGrams: retained,
-      nutrition: nutritionValues(analysis.nutrition),
-      assumption: analysis.assumption.trim() || null,
+      nutrition: nutritionValues(item.nutrition),
+      assumption: null,
     }
   })
   function sumKnown(valueFor: (ingredient: (typeof ingredients)[number]) => number | null) {
@@ -341,16 +323,17 @@ export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialIn
     }, null)
   }
   const retainedGrams = sumKnown(({ estimatedRetainedGrams }) => estimatedRetainedGrams)
+  const resolvedName = source.name?.trim() || '未命名食谱'
   let foodId = randomUUID()
   while (ingredients.some(({ id }) => id.toLowerCase() === foodId)) foodId = randomUUID()
   return mealNutritionSnapshotSchema.parse({
-    name,
+    name: resolvedName,
     foods: [
       {
         ...visible,
         id: foodId,
-        name: food.name,
-        category: food.category,
+        name: resolvedName,
+        category: source.category ?? null,
         emoji: null,
         quantityText: '1份',
         estimatedGrams: retainedGrams,

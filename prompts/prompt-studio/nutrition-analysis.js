@@ -263,7 +263,7 @@
   };
   (async () => {
     try {
-      const response = await fetch('/prompts/recipe-data-nutrition-prompt-v1.0.3.md');
+      const response = await fetch('/prompts/recipe-data-nutrition-prompt-v1.1.0.md');
       if (!response.ok) throw new Error('HTTP ' + response.status);
       el('nutrition-prompt').value = await response.text();
       window.nutritionBuiltinPrompt = el('nutrition-prompt').value.trim();

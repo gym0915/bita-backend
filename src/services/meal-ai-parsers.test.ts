@@ -114,33 +114,36 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
     payload: { mealId: randomUUID(), mealSnapshot },
   })
   const raw = content as {
-    name: string
     foods: [
       {
-        ingredients: { role: string }[]
-        ingredient_analysis: {
+        ingredients: {
           ingredient_id: string
+          role: string
           estimated_retained_g: number | null
           nutrition: { [Key in keyof typeof rawNutrition]: number | null }
         }[]
+        assumption: string
       },
     ]
   }
-  const [first, second, third] = raw.foods[0].ingredient_analysis
+  const [first, second, third] = raw.foods[0].ingredients
   first.ingredient_id = ingredients[0].id.toUpperCase()
+  first.role = 'supporting'
   first.nutrition = { energy_kcal: 110, protein_g: null, fat_g: 2, carbs_g: 5, fiber_g: 1 }
+  second.role = 'seasoning'
   second.estimated_retained_g = 40
   second.nutrition = { energy_kcal: null, protein_g: null, fat_g: 3, carbs_g: 4, fiber_g: 0 }
   third.estimated_retained_g = null
   third.nutrition = { energy_kcal: 70, protein_g: null, fat_g: null, carbs_g: null, fiber_g: 10 }
-  raw.foods[0].ingredients[0].role = 'supporting'
-  raw.foods[0].ingredients[1].role = 'seasoning'
   const parsed = parseRecipeNutrition(raw, mealSnapshot)
+  assert.equal(parsed.name, '蛋汤')
   assert.deepEqual(
     parsed.foods[0].ingredients.map(({ role }) => role),
     ['supporting', 'seasoning', 'main'],
   )
   assert.equal(parsed.foods[0].ingredients[0].id, ingredients[0].id)
+  assert.equal(parsed.foods[0].ingredients[0].name, ingredients[0].name)
+  assert.equal(parsed.foods[0].ingredients[0].category, null)
   assert.equal(parsed.foods[0].ingredients[0].estimatedRetainedGrams, 30)
   const [food] = parsed.foods
   assert.equal(food.quantityText, '1份')
@@ -149,7 +152,7 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
   assert.deepEqual(food.nutrition, { energyKcal: 180, proteinG: null, fatG: 5, carbsG: 9, fiberG: 11 })
 
   const allUnknown = structuredClone(raw)
-  for (const item of allUnknown.foods[0].ingredient_analysis) {
+  for (const item of allUnknown.foods[0].ingredients) {
     item.estimated_retained_g = null
     item.nutrition = { energy_kcal: null, protein_g: null, fat_g: null, carbs_g: null, fiber_g: null }
   }
@@ -158,8 +161,8 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
   assert.equal(unknownFood.estimatedEatenGrams, null)
   assert.deepEqual(unknownFood.nutrition, { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null })
 
-  allUnknown.foods[0].ingredient_analysis[0].estimated_retained_g = 0
-  allUnknown.foods[0].ingredient_analysis[0].nutrition.energy_kcal = 0
+  allUnknown.foods[0].ingredients[0].estimated_retained_g = 0
+  allUnknown.foods[0].ingredients[0].nutrition.energy_kcal = 0
   const [zeroFood] = parseRecipeNutrition(allUnknown, mealSnapshot).foods
   assert.equal(zeroFood.estimatedGrams, 0)
   assert.equal(zeroFood.nutrition.energyKcal, 0)
@@ -172,24 +175,21 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
     result.foods[0].ingredients[0].role = 'invalid'
   })
   parse((result) => {
-    result.name = '新名称'
+    result.foods[0].ingredients.reverse()
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis.reverse()
+    result.foods[0].ingredients[0].ingredient_id = randomUUID()
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis[0].ingredient_id = randomUUID()
+    result.foods[0].ingredients.pop()
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis.pop()
+    result.foods[0].ingredients[0].estimated_retained_g = -1
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis[0].estimated_retained_g = -1
+    result.foods[0].ingredients[0].nutrition.fiber_g = 999
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis[0].nutrition.fiber_g = 999
-  })
-  parse((result) => {
-    result.foods[0].ingredient_analysis[0].nutrition.protein_g = -1
+    result.foods[0].ingredients[0].nutrition.protein_g = -1
   })
 })

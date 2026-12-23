@@ -8,7 +8,8 @@ recipe-triage-prompt-v1.0.0.md: 食谱入谱一阶段分诊、拆菜与去噪提
 food-image-nutrition-prompt-v1.2.1.md: 为视觉模型定义食物、食材与初始营养输出。
 object-recognition-and-plating-prompt-v1.1.0.md: 为视觉模型定义摆盘坐标与结果语言。
 recipe-data-nutrition-prompt-v1.0.2.md: 为文本模型定义食谱营养估算和食材角色（历史版本）。
-recipe-data-nutrition-prompt-v1.0.3.md: 为文本模型定义精简版食谱营养估算和食材角色（当前版本，总重与总营养由后端自动汇总）。
+recipe-data-nutrition-prompt-v1.0.3.md: 为文本模型定义精简版食谱营养估算和食材角色（历史版本）。
+recipe-data-nutrition-prompt-v1.1.0.md: 为文本模型定义重量与营养解耦、单一归属口径且合并数组的精简版食谱营养估算和食材角色（当前版本，名称分类回填与总重总营养均由后端自动处理）。
 recipe-data-nutrition-prompt-v1.0.1.md: 保留食谱营养历史版本。
 
 food-edit-prompt-v1.0.2.md: 定义食记编辑边界、注入拒绝和结构化输出。
