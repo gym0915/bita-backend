@@ -17,7 +17,7 @@ import render_prompt
 PROMPTS = {
     '/prompts/recipe-structuring-prompt-v1.2.0.md': PROMPTS_DIR / 'recipe-structuring-prompt-v1.2.0.md',
     '/prompts/food-image-nutrition-prompt-v1.2.1.md': PROMPTS_DIR / 'food-image-nutrition-prompt-v1.2.1.md',
-    '/prompts/recipe-data-nutrition-prompt-v1.0.3.md': PROMPTS_DIR / 'recipe-data-nutrition-prompt-v1.0.3.md',
+    '/prompts/recipe-data-nutrition-prompt-v1.1.0.md': PROMPTS_DIR / 'recipe-data-nutrition-prompt-v1.1.0.md',
     '/prompts/food-edit-prompt-v1.0.2.md': PROMPTS_DIR / 'food-edit-prompt-v1.0.2.md',
 }
 

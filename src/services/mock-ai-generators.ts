@@ -99,27 +99,16 @@ function mockContent(job: Request, fault: MockFault | undefined) {
   }
 
   const [source] = job.payload.mealSnapshot.foods
-  const name = source.name ?? '食谱成品'
   return {
-    name,
-    edible: true,
     foods: [
       {
-        name,
-        category: source.category ?? null,
-        quantity: { value: 1, unit: 'portion', size: null },
-        assumption: '',
-        ingredients: source.ingredients.map(({ name, category }) => ({
-          name,
-          category: category ?? null,
-          role: 'main',
-        })),
-        ingredient_analysis: source.ingredients.map(({ id }) => ({
+        ingredients: source.ingredients.map(({ id }) => ({
           ingredient_id: id,
+          role: 'main',
           estimated_retained_g: 30,
-          assumption: '按成品估算',
           nutrition,
         })),
+        assumption: '',
       },
     ],
   }
