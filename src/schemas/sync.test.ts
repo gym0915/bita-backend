@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用同步请求契约和 Mock 食谱 v1 样本。
- * [OUTPUT]: 验证食谱媒体、墓碑脱敏、食记时区和只读营养边界。
+ * [OUTPUT]: 验证食谱媒体、墓碑脱敏、食记时区、贴纸层级和只读营养边界。
  * [POS]: 在 HTTP 接入前验证同步输入规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -368,6 +368,8 @@ test('食记洞洞墙摆放参数校验合法范围并拒绝越界值', () => {
     }).success,
   )
   for (const invalid of [
+    { x: 0.5, y: 0.5, angle: 0, zIndex: -1 },
+    { x: 0.5, y: 0.5, angle: 0, zIndex: 1.5 },
     { x: -0.01, y: 0.5, angle: 0 },
     { x: 1.01, y: 0.5, angle: 0 },
     { x: 0.5, y: 20.1, angle: 0 },

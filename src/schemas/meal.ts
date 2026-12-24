@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Zod、媒体元数据、共享摆盘和食记营养契约。
- * [OUTPUT]: 校验归属日期、时区、食谱冻结输入、摆盘、洞洞墙摆放参数和图片绑定。
+ * [OUTPUT]: 校验归属日期、时区、食谱冻结输入、摆盘、洞洞墙位置、角度与层级和图片绑定。
  * [POS]: 食记推送接收客户端可编辑字段。食记响应附带服务端营养与编辑记录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -151,6 +151,7 @@ export const mealWallPlacementSchema = z.strictObject({
   x: z.number().finite().min(0).max(1),
   y: z.number().finite().min(0).max(20),
   angle: z.number().finite().min(-180).max(180),
+  zIndex: z.int().nonnegative().optional(),
 })
 export type MealWallPlacement = z.infer<typeof mealWallPlacementSchema>
 

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test、会话令牌和权威营养写入仓储。
- * [OUTPUT]: 验证跨实体同步、营养权限及食谱与食记的图片生命周期。
+ * [OUTPUT]: 验证跨实体同步、贴纸层级、营养权限及食谱与食记的图片生命周期。
  * [POS]: 对照响应契约与数据库状态验证同步 HTTP 接口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -700,7 +700,7 @@ test('食谱同步贴纸与摆盘，换图清理对象，删除时保护食记�
       mealDate: new Date().toISOString(),
       sourceKind: 'recipe',
       images: [{ role: 'display', assetId: sharedId }],
-      wallPlacement: { x: 0.34, y: 0.62, angle: -4.5 },
+      wallPlacement: { x: 0.34, y: 0.62, angle: -4.5, zIndex: 42 },
     },
   }
   assert.deepEqual(await push(account, recipe, meal), [applied(recipe, 1, 1), applied(meal, 1, 2)])
@@ -752,7 +752,7 @@ test('食谱同步贴纸与摆盘，换图清理对象，删除时保护食记�
   assert.equal(remaining.entityType, 'meal')
   assert.equal(remaining.entityId, meal.entityId)
   assert.deepEqual(remaining.data?.images, [{ role: 'display', assetId: sharedId, ...shared.metadata }])
-  assert.deepEqual(remaining.data?.wallPlacement, { x: 0.34, y: 0.62, angle: -4.5 })
+  assert.deepEqual(remaining.data?.wallPlacement, { x: 0.34, y: 0.62, angle: -4.5, zIndex: 42 })
 
   const omittedPlacementEdit: Mutation = {
     clientMutationId: randomUUID(),
@@ -771,5 +771,5 @@ test('食谱同步贴纸与摆盘，换图清理对象，删除时保护食记�
   const [preservedMeal] = (await pull(account, '?cursor=4')).changes
   assert.equal(preservedMeal.entityType, 'meal')
   assert.equal(preservedMeal.data?.title, '保留位置标题')
-  assert.deepEqual(preservedMeal.data?.wallPlacement, { x: 0.34, y: 0.62, angle: -4.5 })
+  assert.deepEqual(preservedMeal.data?.wallPlacement, { x: 0.34, y: 0.62, angle: -4.5, zIndex: 42 })
 })
