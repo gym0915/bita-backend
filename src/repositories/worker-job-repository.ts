@@ -87,6 +87,7 @@ export function createWorkerJobRepository(db: Database) {
       .set({
         status: 'processing',
         startedAt: sql`now()`,
+        progressStage: expectedJobType === 'recipe_generate' ? 'queued' : undefined,
         attemptCount: attemptNumber ?? sql`${aiJobs.attemptCount} + 1`,
         updatedAt: sql`now()`,
       })

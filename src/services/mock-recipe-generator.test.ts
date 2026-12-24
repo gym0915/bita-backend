@@ -19,7 +19,7 @@ test('固定食谱 v1 模板通过校验，计时和锚点均引用步骤原文'
   assert.deepEqual(invocation, {
     provider: 'mock',
     model: 'mock',
-    promptVersion: 'recipe-structuring-prompt-v1.2.1',
+    promptVersion: 'recipe-structuring-prompt-v1.3.0',
     providerRequestId: null,
     inputTokens: null,
     outputTokens: null,

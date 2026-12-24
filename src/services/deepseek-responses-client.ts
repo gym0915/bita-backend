@@ -196,7 +196,7 @@ export async function invokeDeepSeekResponses({
   try {
     const url = new URL(route.baseUrl)
     url.pathname = `${url.pathname.replace(/\/+$/, '')}/responses`
-    onProgressStage?.('thinking')
+    onProgressStage?.(route.reasoningEffort === 'none' ? 'awaiting_output' : 'thinking')
     const response = await fetchImpl(url.href, {
       method: 'POST',
       headers: {
@@ -227,12 +227,17 @@ export async function invokeDeepSeekResponses({
 
     let completed = false
     let receivedDelta = false
+    const beginOutput = (text: string) => {
+      if (receivedDelta || !text.trim()) return
+      receivedDelta = true
+      onProgressStage?.('generating')
+    }
     let outputText = ''
     let stageIndex = -1
     const stages = [
-      { stage: 'extracting_ingredients', keys: ['"ingredients"'] },
       { stage: 'structuring_prep', keys: ['"preparation"'] },
       { stage: 'structuring_steps', keys: ['"steps"'] },
+      { stage: 'extracting_ingredients', keys: ['"ingredients"'] },
       { stage: 'polishing', keys: ['"time"', '"equipment"', '"tips"'] },
     ] as const
     await readEventStream(response.body, controller.signal, resetIdle, (line) => {
@@ -249,8 +254,7 @@ export async function invokeDeepSeekResponses({
       switch (event?.type) {
         case 'response.output_text.delta':
           if (typeof event.delta === 'string') {
-            if (!receivedDelta) outputText = ''
-            receivedDelta = true
+            beginOutput(event.delta)
             outputText += event.delta
             for (let i = stageIndex + 1; i < stages.length; i += 1) {
               if (stages[i].keys.some((key) => outputText.includes(key))) {
@@ -261,7 +265,10 @@ export async function invokeDeepSeekResponses({
           }
           break
         case 'response.output_text.done':
-          if (!receivedDelta && typeof event.text === 'string') outputText = event.text
+          if (!receivedDelta && typeof event.text === 'string') {
+            beginOutput(event.text)
+            outputText = event.text
+          }
           break
         case 'response.completed':
           readUsage(invocation, event.response?.usage)
