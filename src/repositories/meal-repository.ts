@@ -24,7 +24,9 @@ type MealInput = Pick<
   Meal,
   'id' | 'userId' | 'mealDate' | 'sourceKind' | 'recognitionInputRole' | 'platingJson' | 'pendingStickerBoundsJson'
 > &
-  Partial<Pick<Meal, 'mealLocalDate' | 'mealTimezone' | 'photoTakenAt' | 'title' | 'initialInputJson'>>
+  Partial<
+    Pick<Meal, 'mealLocalDate' | 'mealTimezone' | 'photoTakenAt' | 'title' | 'initialInputJson' | 'wallPlacementJson'>
+  >
 type MealIdentity = { userId: string; mealId: string }
 type InitialNutritionInput = MealIdentity & {
   snapshot: MealNutritionSnapshot
@@ -111,6 +113,7 @@ export function createMealRepository(db: Database) {
         recognitionInputRole,
         platingJson,
         pendingStickerBoundsJson,
+        wallPlacementJson,
         mealLocalDate,
         mealTimezone,
         photoTakenAt,
@@ -123,6 +126,7 @@ export function createMealRepository(db: Database) {
         recognitionInputRole,
         platingJson,
         pendingStickerBoundsJson,
+        ...(wallPlacementJson === undefined ? {} : { wallPlacementJson }),
         mealLocalDate,
         mealTimezone,
         photoTakenAt,

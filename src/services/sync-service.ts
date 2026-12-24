@@ -81,6 +81,7 @@ function serializeMeal(
           images,
           plating: record.platingJson,
           pendingStickerBounds: record.pendingStickerBoundsJson,
+          wallPlacement: record.wallPlacementJson ?? null,
           edible,
           imageRecognitionStatus,
           currentSnapshotId,

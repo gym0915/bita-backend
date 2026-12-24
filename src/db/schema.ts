@@ -49,6 +49,7 @@ import {
   type MealInitialInput,
   type MealRecognitionInputRole,
   type MealSourceKind,
+  type MealWallPlacement,
 } from '../schemas/meal.js'
 import {
   MEAL_EDIT_STATUSES,
@@ -375,6 +376,7 @@ export const meals = pgTable(
     recognitionInputRole: text('recognition_input_role').$type<MealRecognitionInputRole>(),
     platingJson: jsonb('plating_json').$type<PlatingState>(),
     pendingStickerBoundsJson: jsonb('pending_sticker_bounds_json').$type<NormalizedRect>(),
+    wallPlacementJson: jsonb('wall_placement_json').$type<MealWallPlacement>(),
     currentSnapshotId: uuid('current_snapshot_id').references((): AnyPgColumn => mealNutritionAnalyses.id, {
       onDelete: 'set null',
     }),

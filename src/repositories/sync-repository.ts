@@ -485,6 +485,8 @@ export function createSyncRepository(db: Database, media = createMediaRepository
                 initialInputJson: payload.initialInput,
                 platingJson: payload.plating ?? null,
                 pendingStickerBoundsJson: payload.pendingStickerBounds ?? null,
+                wallPlacementJson:
+                  payload.wallPlacement === undefined ? (existing?.wallPlacementJson ?? null) : payload.wallPlacement,
               }
               if (existing) {
                 await tx
