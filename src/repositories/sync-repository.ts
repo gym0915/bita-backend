@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用账号锁、同步与营养表、媒体仓储和摆盘契约。
- * [OUTPUT]: 提交食谱与食记变更，读取增量、首屏快照和历史回填。
+ * [OUTPUT]: 提交食谱与食记变更（含洞洞墙摆放参数省略保留），读取增量、首屏快照和历史回填。
  * [POS]: 写入由账号锁排序。增量、引导和回填在只读快照内共用实体组装。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

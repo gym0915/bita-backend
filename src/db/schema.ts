@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义 Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记、营养快照、媒体、调用和同步幂等表。
+ * [OUTPUT]: 定义 Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。食记指向当前营养快照。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
