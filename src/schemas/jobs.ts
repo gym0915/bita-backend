@@ -21,6 +21,8 @@ export const JOB_TYPES = AI_JOB_TYPES
 export const RECIPE_PROGRESS_STAGES = [
   'queued',
   'thinking',
+  'awaiting_output',
+  'generating',
   'extracting_ingredients',
   'structuring_prep',
   'structuring_steps',

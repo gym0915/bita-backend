@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Zod、媒体元数据、共享摆盘和食记营养契约。
- * [OUTPUT]: 校验归属日期、时区、食谱冻结输入、摆盘和图片绑定。
+ * [OUTPUT]: 校验归属日期、时区、食谱冻结输入、摆盘、洞洞墙位置、角度与层级和图片绑定。
  * [POS]: 食记推送接收客户端可编辑字段。食记响应附带服务端营养与编辑记录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -147,12 +147,21 @@ export const mealImageBindingSchema = z.strictObject({
 })
 export const mealSyncedImageSchema = mealImageBindingSchema.extend(mediaImageMetadataSchema.shape)
 
+export const mealWallPlacementSchema = z.strictObject({
+  x: z.number().finite().min(0).max(1),
+  y: z.number().finite().min(0).max(20),
+  angle: z.number().finite().min(-180).max(180),
+  zIndex: z.int().nonnegative().optional(),
+})
+export type MealWallPlacement = z.infer<typeof mealWallPlacementSchema>
+
 const mealSyncFields = {
   mealDate: dateTime,
   sourceKind: z.enum(MEAL_SOURCE_KINDS),
   recognitionInputRole: z.enum(MEAL_RECOGNITION_INPUT_ROLES).nullable(),
   plating: platingStateSchema.nullable(),
   pendingStickerBounds: normalizedRectSchema.nullable(),
+  wallPlacement: mealWallPlacementSchema.nullable(),
 }
 
 export const mealSyncServerDataSchema = z.strictObject({
@@ -179,7 +188,7 @@ export const mealSyncPayloadSchema = z
     title: z.string().max(200).nullable().optional(),
     images: z.array(mealImageBindingSchema).max(MEAL_IMAGE_ROLES.length),
   })
-  .partial({ recognitionInputRole: true, plating: true, pendingStickerBounds: true })
+  .partial({ recognitionInputRole: true, plating: true, pendingStickerBounds: true, wallPlacement: true })
   .superRefine(({ images, plating, sourceKind, initialInput }, ctx) => {
     if (initialInput && sourceKind !== 'recipe') {
       ctx.addIssue({ code: 'custom', path: ['initialInput'], message: '仅食谱来源的食记可以提交冻结输入' })

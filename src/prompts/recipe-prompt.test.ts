@@ -11,11 +11,11 @@ import { test } from 'node:test'
 import { loadRecipePrompt, loadRecipeTriagePrompt, parseRecipePrompt, RECIPE_PROMPT_VERSION } from './recipe-prompt.js'
 
 test('从任意工作目录读取仓库提示词并精确截断原文区', async () => {
-  const path = new URL('../../prompts/recipe-structuring-prompt-v1.2.1.md', import.meta.url)
+  const path = new URL('../../prompts/recipe-structuring-prompt-v1.3.0.md', import.meta.url)
   const markdown = await readFile(path, 'utf8')
   const marker = markdown.indexOf('## 六、待处理的美食文案')
   assert.ok(marker > 0)
-  assert.equal(RECIPE_PROMPT_VERSION, 'recipe-structuring-prompt-v1.2.1')
+  assert.equal(RECIPE_PROMPT_VERSION, 'recipe-structuring-prompt-v1.3.0')
 
   const cwd = process.cwd()
   try {

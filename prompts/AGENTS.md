@@ -1,7 +1,8 @@
 # prompts/
 > L2 | Parent: /AGENTS.md
 
-recipe-structuring-prompt-v1.2.1.md: 食谱整理提示词真源（支持【确定菜名】透传免取名）。Worker 读取原文标题之前的指令。
+recipe-structuring-prompt-v1.3.0.md: 食谱整理提示词真源（步骤前置、精简冗余字段、支持【确定菜名】透传）。Worker 读取原文标题之前的指令。
+recipe-structuring-prompt-v1.2.1.md: 保留食谱整理历史版本。
 recipe-structuring-prompt-v1.2.0.md: 保留食谱整理历史版本。
 recipe-triage-prompt-v1.0.0.md: 食谱入谱一阶段分诊、拆菜与去噪提示词真源。Worker 读取原文标题之前的指令。
 

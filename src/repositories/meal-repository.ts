@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用任务、食记、营养、编辑、媒体表及同步账号锁与发号器。
- * [OUTPUT]: 保存初始营养、摆盘和编辑结果。初始点评写入 null。
+ * [OUTPUT]: 保存初始营养、摆盘、可选洞洞墙摆放参数和编辑结果。初始点评写入 null。
  * [POS]: 任务仓储与食记服务共用互斥规则。编辑落库复核当前快照，重置归档后续版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -24,7 +24,9 @@ type MealInput = Pick<
   Meal,
   'id' | 'userId' | 'mealDate' | 'sourceKind' | 'recognitionInputRole' | 'platingJson' | 'pendingStickerBoundsJson'
 > &
-  Partial<Pick<Meal, 'mealLocalDate' | 'mealTimezone' | 'photoTakenAt' | 'title' | 'initialInputJson'>>
+  Partial<
+    Pick<Meal, 'mealLocalDate' | 'mealTimezone' | 'photoTakenAt' | 'title' | 'initialInputJson' | 'wallPlacementJson'>
+  >
 type MealIdentity = { userId: string; mealId: string }
 type InitialNutritionInput = MealIdentity & {
   snapshot: MealNutritionSnapshot
@@ -111,6 +113,7 @@ export function createMealRepository(db: Database) {
         recognitionInputRole,
         platingJson,
         pendingStickerBoundsJson,
+        wallPlacementJson,
         mealLocalDate,
         mealTimezone,
         photoTakenAt,
@@ -123,6 +126,7 @@ export function createMealRepository(db: Database) {
         recognitionInputRole,
         platingJson,
         pendingStickerBoundsJson,
+        ...(wallPlacementJson === undefined ? {} : { wallPlacementJson }),
         mealLocalDate,
         mealTimezone,
         photoTakenAt,

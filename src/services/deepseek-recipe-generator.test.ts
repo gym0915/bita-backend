@@ -8,7 +8,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { RECIPE_PROMPT_VERSION } from '../prompts/recipe-prompt.js'
-import { createDeepSeekRecipeGenerator } from './deepseek-recipe-generator.js'
+import { recipeContentSchema } from '../schemas/recipe.js'
+import { createDeepSeekRecipeGenerator, normalizeRecipeContent } from './deepseek-recipe-generator.js'
 import { invokeDeepSeekResponses } from './deepseek-responses-client.js'
 import { createMockRecipeGenerator } from './mock-recipe-generator.js'
 import { RecipeGenerationError, type RecipeGenerationErrorCode, type RecipeModelRoute } from './recipe-generator.js'
@@ -247,9 +248,28 @@ for (const [label, code, stream, hasUsage] of [
   })
 }
 
+test('关闭思考时等待正文，空白增量不阻止完整正文回退', async () => {
+  const stages: string[] = []
+  const data =
+    event('response.output_text.delta', { delta: ' ' }) +
+    event('response.output_text.done', { text: '{"title":"面"}' }) +
+    finalEvent()
+  await invokeDeepSeekResponses({
+    route: { ...route, reasoningEffort: 'none' },
+    promptVersion: RECIPE_PROMPT_VERSION,
+    instructions,
+    input: input.sourceText,
+    idleTimeoutMs: 1000,
+    totalTimeoutMs: 2000,
+    fetchImpl: async () => new Response(data, { headers }),
+    onProgressStage: (stage) => stages.push(stage),
+  })
+  assert.deepEqual(stages, ['awaiting_output', 'generating'])
+})
+
 test('流式阶段按字段出现顺序递增，跳过迟到字段', async () => {
   const stages: string[] = []
-  const chunks = ['{"ingre', 'dients":[],"steps":[],', '"preparation":[],"tips":[]}']
+  const chunks = ['{"prepa', 'ration":[],"ingredients":[],', '"steps":[],"equipment":[]}']
   const data = chunks.map((delta) => event('response.output_text.delta', { delta })).join('') + finalEvent()
   await invokeDeepSeekResponses({
     route,
@@ -261,5 +281,60 @@ test('流式阶段按字段出现顺序递增，跳过迟到字段', async () =>
     fetchImpl: async () => new Response(data, { headers }),
     onProgressStage: (stage) => stages.push(stage),
   })
-  assert.deepEqual(stages, ['thinking', 'extracting_ingredients', 'structuring_steps', 'polishing'])
+  assert.deepEqual(stages, ['thinking', 'generating', 'structuring_prep', 'extracting_ingredients', 'polishing'])
+})
+
+test('v1.3.0 精简食谱输出经后处理补齐兼容字段并通过校验', () => {
+  const v130Raw = {
+    name: '清炒时蔬',
+    servings: { stated: null, estimated_people: 2 },
+    preparation: [
+      { step: '洗切青菜', details: '青菜洗净切段。', highlights: [], timers: [], tips: ['控干水分防溅油。'] },
+    ],
+    steps: [
+      {
+        order: 1,
+        step: '大火快炒',
+        details: '热锅倒油，下青菜大火翻炒至断生，加盐出锅。',
+        highlights: ['大火'],
+        timers: [],
+        tips: ['控干水分防溅油。', '出锅前再放盐避免出水。'],
+      },
+    ],
+    ingredients: [
+      {
+        name: '青菜',
+        category: 'vegetables',
+        role: 'main',
+        emoji: '🥬',
+        is_estimated: false,
+        substitutes: [],
+        uses: [{ at: '洗切青菜', quantity_value: 300, unit: 'g', quantity_modifier: null, anchor: '青菜' }],
+      },
+    ],
+    time: {
+      stated: null,
+      prep_active_minutes: 3,
+      prep_wait_minutes: 0,
+      steps_active_minutes: 3,
+      steps_wait_minutes: 0,
+    },
+    equipment: [{ name: '炒锅', substitute: null, uses: ['大火快炒'] }],
+    tools: [{ name: '刀', uses: ['洗切青菜'] }],
+    cuisine_tags: ['家常菜'],
+    category: 'vegetables',
+    emoji: '🥬',
+    season: ['四季'],
+    cooking_methods: ['saute'],
+    difficulty: '简单',
+    flavor: { taste: '清淡', mouthfeel: '爽脆' },
+  }
+  const parsed = recipeContentSchema.parse(normalizeRecipeContent(v130Raw))
+  assert.equal(parsed.id, '')
+  assert.equal(parsed.time.basis, '')
+  assert.deepEqual(parsed.tips, ['控干水分防溅油。', '出锅前再放盐避免出水。'])
+  assert.deepEqual(parsed.equipment, [
+    { name: '炒锅', required: false, substitute: null, uses: [{ at: '大火快炒', anchor: null }] },
+  ])
+  assert.deepEqual(parsed.tools, [{ name: '刀', uses: [{ at: '洗切青菜', anchor: null }] }])
 })

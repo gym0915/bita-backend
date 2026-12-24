@@ -6,7 +6,7 @@
  */
 import { readFile } from 'node:fs/promises'
 
-export const RECIPE_PROMPT_VERSION = 'recipe-structuring-prompt-v1.2.1'
+export const RECIPE_PROMPT_VERSION = 'recipe-structuring-prompt-v1.3.0'
 export const RECIPE_TRIAGE_PROMPT_VERSION = 'recipe-triage-prompt-v1.0.0'
 const sourceHeading = '## 六、待处理的美食文案'
 

@@ -9,6 +9,69 @@ import { recipeContentSchema } from '../schemas/recipe.js'
 import { invokeDeepSeekResponses } from './deepseek-responses-client.js'
 import { RecipeGenerationError, type RecipeGenerator, type RecipeModelRouter } from './recipe-generator.js'
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function collectStepTips(raw: Record<string, unknown>): string[] {
+  const seen = new Set<string>()
+  const merged: string[] = []
+  for (const section of ['preparation', 'steps'] as const) {
+    const items = raw[section]
+    if (!Array.isArray(items)) continue
+    for (const item of items) {
+      if (!isRecord(item) || !Array.isArray(item.tips)) continue
+      for (const tip of item.tips) {
+        if (typeof tip !== 'string') continue
+        const trimmed = tip.trim()
+        if (!trimmed || seen.has(trimmed)) continue
+        seen.add(trimmed)
+        merged.push(trimmed)
+      }
+    }
+  }
+  return merged
+}
+
+function normalizeUtensilUses(uses: unknown): unknown {
+  if (!Array.isArray(uses)) return uses
+  return uses.map((use) => {
+    if (typeof use === 'string') return { at: use, anchor: null }
+    if (isRecord(use) && !('anchor' in use)) return { ...use, anchor: null }
+    return use
+  })
+}
+
+export function normalizeRecipeContent(raw: unknown, title?: string | null): unknown {
+  if (!isRecord(raw)) return raw
+  const normalized: Record<string, unknown> = {
+    ...raw,
+    ...(title ? { name: title } : {}),
+    id: typeof raw.id === 'string' ? raw.id : '',
+    tips: Array.isArray(raw.tips) ? raw.tips : collectStepTips(raw),
+  }
+  if (isRecord(raw.time) && typeof raw.time.basis !== 'string') {
+    normalized.time = { ...raw.time, basis: '' }
+  }
+  if (Array.isArray(raw.equipment)) {
+    normalized.equipment = raw.equipment.map((item) =>
+      isRecord(item)
+        ? {
+            ...item,
+            required: typeof item.required === 'boolean' ? item.required : false,
+            uses: normalizeUtensilUses(item.uses),
+          }
+        : item,
+    )
+  }
+  if (Array.isArray(raw.tools)) {
+    normalized.tools = raw.tools.map((item) =>
+      isRecord(item) ? { ...item, uses: normalizeUtensilUses(item.uses) } : item,
+    )
+  }
+  return normalized
+}
+
 export function createDeepSeekRecipeGenerator({
   routeModel,
   instructions,
@@ -50,10 +113,7 @@ export function createDeepSeekRecipeGenerator({
       signal,
       onProgressStage,
     })
-    const rawContent =
-      title && typeof result.content === 'object' && result.content !== null
-        ? { ...result.content, name: title }
-        : result.content
+    const rawContent = normalizeRecipeContent(result.content, title)
     const content = recipeContentSchema.safeParse(rawContent)
     if (!content.success) throw RecipeGenerationError.fromCode('AI_OUTPUT_INVALID', result.invocation)
     return { content: content.data, invocation: result.invocation }

@@ -134,6 +134,13 @@
       "when": 1797826526985,
       "tag": "0018_account_deletion",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798042907095,
+      "tag": "0019_meal_wall_placement",
+      "breakpoints": true
     }
   ]
 }
