@@ -38,6 +38,15 @@ test('图片产出转换克重、份量、营养和唯一 ID', () => {
   assert.equal(new Set(snapshot.foods.flatMap((item) => [item.id, ...item.ingredients.map(({ id }) => id)])).size, 4)
 
   assert.equal(parseMealImageAnalysis({ ...data, edible: false, foods: [] }).snapshot, null)
+  const excluded = parseMealImageAnalysis({
+    name: '钙片',
+    edible: false,
+    foods: [],
+    image_summary: '我看到紫色瓶盖。',
+    exclusion_reason: 'supplement',
+  })
+  assert.equal(excluded.imageSummary, '我看到紫色瓶盖。')
+  assert.equal(excluded.exclusionReason, 'supplement')
   assert.throws(() => parseMealImageAnalysis({ ...data, edible: false }))
   assert.throws(() => parseMealImageAnalysis({ ...data, foods: [] }))
   assert.throws(() => parseMealImageAnalysis({ ...data, foods: Array(9).fill(imageFood) }))
@@ -45,7 +54,7 @@ test('图片产出转换克重、份量、营养和唯一 ID', () => {
     { category: 'unknown' },
     { cooking_method: 'unknown' },
     { serving_g: -1 },
-    { nutrition: { ...rawNutrition, fiber_g: 7 } },
+    { nutrition: { ...rawNutrition, fiber_g: -7 } },
     { quantity: { value: 1, unit: 'ge', size: 'large' } },
     { ingredients: [{ ...imageFood.ingredients[0], category: 'unknown' }] },
   ])
@@ -126,6 +135,7 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
       },
     ]
   }
+  assert.equal(parseRecipeNutrition(raw, mealSnapshot).foods[0].nutrition.energyKcal, 384)
   const [first, second, third] = raw.foods[0].ingredients
   first.ingredient_id = ingredients[0].id.toUpperCase()
   first.role = 'supporting'
@@ -149,7 +159,7 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
   assert.equal(food.quantityText, '1份')
   assert.equal(food.estimatedGrams, 70)
   assert.equal(food.estimatedEatenGrams, 70)
-  assert.deepEqual(food.nutrition, { energyKcal: 180, proteinG: null, fatG: 5, carbsG: 9, fiberG: 11 })
+  assert.deepEqual(food.nutrition, { energyKcal: null, proteinG: null, fatG: 5, carbsG: 9, fiberG: 11 })
 
   const allUnknown = structuredClone(raw)
   for (const item of allUnknown.foods[0].ingredients) {
@@ -162,7 +172,7 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
   assert.deepEqual(unknownFood.nutrition, { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null })
 
   allUnknown.foods[0].ingredients[0].estimated_retained_g = 0
-  allUnknown.foods[0].ingredients[0].nutrition.energy_kcal = 0
+  allUnknown.foods[0].ingredients[0].nutrition = { ...rawNutrition, protein_g: 0, fat_g: 0, carbs_g: 0 }
   const [zeroFood] = parseRecipeNutrition(allUnknown, mealSnapshot).foods
   assert.equal(zeroFood.estimatedGrams, 0)
   assert.equal(zeroFood.nutrition.energyKcal, 0)
@@ -187,9 +197,22 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
     result.foods[0].ingredients[0].estimated_retained_g = -1
   })
   parse((result) => {
-    result.foods[0].ingredients[0].nutrition.fiber_g = 999
+    result.foods[0].ingredients[0].nutrition.fiber_g = -1
   })
   parse((result) => {
     result.foods[0].ingredients[0].nutrition.protein_g = -1
   })
+})
+
+test('图片热量忽略模型算术，标签按份量换算，纤维独立于可利用碳水', () => {
+  const read = (extra: Record<string, unknown>) =>
+    parseMealImageAnalysis({
+      name: '测试',
+      edible: true,
+      foods: [{ ...imageFood, nutrition: { ...rawNutrition, ...extra } }],
+    }).snapshot?.foods[0].nutrition.energyKcal
+  assert.equal(read({ energy_kcal: 9999, fiber_g: 10 }), 74)
+  assert.equal(read({ alcohol_g: 10 }), 144)
+  assert.equal(read({ label_per_100g: { value: 418.4, unit: 'kJ' } }), 150)
+  assert.equal(read({ label_per_100g: { value: 90, unit: 'kcal' } }), 135)
 })

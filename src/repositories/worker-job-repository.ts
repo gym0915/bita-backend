@@ -29,6 +29,7 @@ type ClaimResult =
       kind: 'claimed'
       userId: string
       traceId: string | null
+      simpleRecipe?: boolean
       sourceText: string | null
       plateSeedId: string | null
       title: string | null
@@ -40,6 +41,9 @@ type ClaimResult =
 
 type Attempt = { jobId: string; userId: string; attemptNumber: number; jobType: MealAiJobType }
 type InitialRecognition = {
+  replaceSnapshotId?: string
+  imageSummary?: string
+  exclusionReason?: MealNutritionSnapshot['exclusionReason']
   mealId: string
   name: string
   snapshot: MealNutritionSnapshot | null
@@ -146,7 +150,22 @@ export function createWorkerJobRepository(db: Database) {
         typeof inputPayload.title === 'string'
           ? inputPayload.title
           : null
-      return { kind: 'claimed', userId, traceId, attemptCount, maxAttempts, sourceText, plateSeedId, title }
+      const simpleRecipe =
+        inputPayload &&
+        typeof inputPayload === 'object' &&
+        'simpleRecipe' in inputPayload &&
+        inputPayload.simpleRecipe === true
+      return {
+        kind: 'claimed',
+        userId,
+        traceId,
+        attemptCount,
+        maxAttempts,
+        sourceText,
+        plateSeedId,
+        title,
+        ...(simpleRecipe ? { simpleRecipe: true } : {}),
+      }
     },
 
     async updateProgressStage(jobId: string, stage: RecipeProgressStage, attemptCount: number) {
@@ -246,13 +265,18 @@ export function createWorkerJobRepository(db: Database) {
             .select()
             .from(meals)
             .where(and(eq(meals.id, mealId), eq(meals.userId, userId), isNull(meals.deletedAt)))
+          const replacement = output.value.replaceSnapshotId
           const conflict = !meal
             ? 'MEAL_NOT_FOUND'
-            : meal.currentSnapshotId || meal.imageRecognitionStatus === 'succeeded'
-              ? 'MEAL_ALREADY_ANALYZED'
-              : output.jobType === 'recipe_nutrition' && meal.sourceKind !== 'recipe'
-                ? 'MEAL_SOURCE_MISMATCH'
-                : null
+            : replacement
+              ? meal.edible === false && meal.currentSnapshotId === replacement
+                ? null
+                : 'MEAL_SNAPSHOT_CONFLICT'
+              : meal.currentSnapshotId || meal.imageRecognitionStatus === 'succeeded'
+                ? 'MEAL_ALREADY_ANALYZED'
+                : output.jobType === 'recipe_nutrition' && meal.sourceKind !== 'recipe'
+                  ? 'MEAL_SOURCE_MISMATCH'
+                  : null
           if (conflict) {
             await tx
               .update(aiJobs)
@@ -270,21 +294,23 @@ export function createWorkerJobRepository(db: Database) {
             return conflict
           }
 
-          let snapshotId: string | null = null
-          if (snapshot) {
-            const result = await mealRepository.saveInitialNutritionSnapshotInTransaction(tx, {
-              userId,
-              mealId,
-              snapshot,
-              sourceJobId: jobId,
-              provider,
-              modelName,
-              promptVersion,
-            })
-            snapshotId = result.snapshot.id
-          } else {
-            await mealRepository.saveInedibleRecognitionInTransaction(tx, { userId, mealId, title })
-          }
+          // Empty recognition still needs a revision for concurrent voice edits.
+          const result = await mealRepository.saveInitialNutritionSnapshotInTransaction(tx, {
+            userId,
+            mealId,
+            replaceSnapshotId: replacement,
+            snapshot: snapshot ?? {
+              name: title,
+              foods: [],
+              imageSummary: output.value.imageSummary,
+              exclusionReason: output.value.exclusionReason ?? 'uncertain',
+            },
+            sourceJobId: jobId,
+            provider,
+            modelName,
+            promptVersion,
+          })
+          const snapshotId = result.snapshot.id
           resultPayload = {
             mealId,
             snapshotId,

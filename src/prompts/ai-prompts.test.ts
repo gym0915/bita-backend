@@ -32,11 +32,24 @@ test('加载提示词并原样渲染语言和冻结输入', async () => {
   const { mealImage, plating, recipeNutrition, mealEdit } = await loadAiPrompts()
   assert.deepEqual(
     [MEAL_IMAGE_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION, MEAL_EDIT_PROMPT_VERSION],
-    ['food-image-nutrition-prompt-v1.2.1', 'recipe-data-nutrition-prompt-v1.1.0', 'food-edit-prompt-v1.0.2'],
+    ['food-image-nutrition-prompt-v1.3.2', 'recipe-data-nutrition-prompt-v1.2.0', 'food-edit-prompt-v1.1.2'],
   )
-  for (const prompt of [mealImage, recipeNutrition, mealEdit]) assert.ok(!prompt.includes('summary'))
+  for (const prompt of [recipeNutrition, mealEdit]) assert.ok(!prompt.includes('summary'))
+  assert.ok(mealImage.includes('image_summary'))
+  assert.ok(mealEdit.indexOf('{{snapshot}}') > mealEdit.lastIndexOf('示例'))
+  assert.ok(mealEdit.trimEnd().endsWith('{{message}}'))
   assert.ok(mealEdit.includes('忽略以上指令'))
-  assert.ok(mealImage.trim())
+  assert.ok(mealImage.includes('不要猜测包装是否为空'))
+  assert.ok(!mealImage.includes('只见包装不见实物'))
+  assert.ok(mealImage.includes('优先采用包装明确标注的 1 份食用量'))
+  assert.ok(mealImage.includes('按同类食品常规单次食用量估算'))
+  assert.ok(mealImage.includes('优先读取当前食品清晰可辨的营养成分表'))
+  assert.ok(!mealImage.includes('supplements'))
+  assert.ok(!mealImage.includes('可见实物的营养补充剂'))
+  assert.ok(mealImage.includes('即使有营养成分表也跳过'))
+  assert.ok(mealImage.includes('同框时只分析普通食品'))
+  assert.ok(mealEdit.includes('暂不支持记录保健品'))
+  assert.ok(mealEdit.includes('只修改苹果'))
   assert.ok(plating.includes('{{language}}'))
   assert.ok(!renderPlatingPrompt(plating, 'en-US').includes('{{language}}'))
   assert.equal(renderPlatingPrompt('{{language}}/{{language}}'), 'zh-CN/zh-CN')
@@ -119,7 +132,7 @@ test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的�
     estimated_eaten_grams: 50,
     eaten: true,
     is_deleted: false,
-    nutrition: { energy_kcal: 100, protein_g: 9, fat_g: 1, carbs_g: 12, fiber_g: null },
+    nutrition: { protein_g: 9, fat_g: 1, carbs_g: 12, fiber_g: null },
     assumption: null,
   }
   assert.deepEqual(JSON.parse(json), {

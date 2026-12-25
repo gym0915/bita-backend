@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Zod 表达营养快照与对话修改契约。
- * [OUTPUT]: 提供快照与编辑校验、允许部分营养缺失的合计和同步结构。
+ * [OUTPUT]: 按可利用碳水、蛋白质、脂肪与酒精换算能量，提供快照与编辑校验、允许部分营养缺失的合计和同步结构。
  * [POS]: 食记仓储与同步接口共用服务端营养和编辑结构。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -23,14 +23,39 @@ const mealNutritionTotalsSchema = z.object({
   fiberG: nonNegativeFiniteNullable,
 })
 
-function hasValidFiber({ fiberG, carbsG }: z.infer<typeof mealNutritionTotalsSchema>) {
-  return fiberG === null || carbsG === null || fiberG <= carbsG
-}
-
-export const mealNutritionValuesSchema = mealNutritionTotalsSchema.refine(hasValidFiber, {
-  path: ['fiberG'],
-  message: '膳食纤维不能超过碳水化合物',
+export const mealNutritionValuesSchema = mealNutritionTotalsSchema.extend({
+  alcoholG: z.number().nonnegative().optional(),
+  labelKcalPer100G: z.number().nonnegative().optional(),
 })
+
+export function intakeNutrition(
+  input: {
+    protein_g: number | null
+    carbs_g: number | null
+    fat_g: number | null
+    fiber_g: number | null
+    alcohol_g?: number | null
+  },
+  grams?: number | null,
+  labelKcalPer100G?: number,
+) {
+  const { protein_g: proteinG, carbs_g: carbsG, fat_g: fatG, fiber_g: fiberG, alcohol_g: alcoholG } = input
+  const energyKcal =
+    labelKcalPer100G != null && grams != null
+      ? (labelKcalPer100G * grams) / 100
+      : proteinG == null || carbsG == null || fatG == null || alcoholG === null
+        ? null
+        : 4 * (proteinG + carbsG) + 9 * fatG + 7 * (alcoholG ?? 0)
+  return mealNutritionValuesSchema.parse({
+    proteinG,
+    carbsG,
+    fatG,
+    fiberG,
+    energyKcal: energyKcal == null ? null : Math.round(energyKcal * 100) / 100,
+    ...(alcoholG != null && alcoholG > 0 ? { alcoholG } : {}),
+    ...(labelKcalPer100G != null ? { labelKcalPer100G } : {}),
+  })
+}
 
 const mealNutritionItemSchema = z.object({
   id: z.uuid(),
@@ -59,28 +84,19 @@ export const mealNutritionIngredientSchema = mealNutritionItemSchema
 
 export const mealNutritionFoodSchema = mealNutritionItemSchema
   .extend({
-    nutrition: mealNutritionTotalsSchema,
+    nutrition: mealNutritionValuesSchema,
     quantityText: nullableText,
     estimatedGrams: nonNegativeFiniteNullable,
     ingredients: z.array(mealNutritionIngredientSchema),
   })
-  .refine(
-    ({ nutrition, ingredients }) => {
-      if (hasValidFiber(nutrition)) return true
-      // 两项合计可来自不同的已知食材。
-      if (!ingredients.some(({ nutrition }) => nutrition.carbsG === null && nutrition.fiberG !== null)) return false
-      const carbs = ingredients.reduce((sum, item) => sum + (item.nutrition.carbsG ?? 0), 0)
-      const fiber = ingredients.reduce((sum, item) => sum + (item.nutrition.fiberG ?? 0), 0)
-      return nutrition.carbsG === carbs && nutrition.fiberG === fiber
-    },
-    { path: ['nutrition', 'fiberG'], message: '膳食纤维不能超过碳水化合物' },
-  )
   .refine(hasValidEatenGrams, uneatenGramsIssue)
 
 export const mealNutritionSnapshotSchema = z
   .object({
     name: nonEmptyText,
     foods: z.array(mealNutritionFoodSchema),
+    imageSummary: z.string().max(200).optional(),
+    exclusionReason: z.enum(['supplement', 'medicine', 'non_food', 'uncertain']).optional(),
   })
   .superRefine(({ foods }, ctx) => {
     const ids = new Set<string>()

@@ -64,14 +64,14 @@
       const weight = item.estimated_retained_g;
       if (!nonnegative(weight)) throw new Error('重量明细无效');
       if (weight !== null) retained = (retained ?? 0) + weight;
-      if (!item.nutrition || typeof item.assumption !== 'string') throw new Error('食材估算明细不完整');
+      if (!item.nutrition) throw new Error('食材估算明细不完整');
+      item.nutrition.energy_kcal = window.mealEnergy(item.nutrition);
+      if (item.nutrition.alcohol_g) totals.alcohol_g = (totals.alcohol_g || 0) + item.nutrition.alcohol_g;
       for (const field of fields) {
         const value = item.nutrition[field];
-        if (!nonnegative(value)) throw new Error('食材营养明细无效');
+        if (value !== null && (!Number.isFinite(value) || value < 0)) throw new Error('食材营养明细无效');
         if (value !== null) totals[field] = (totals[field] ?? 0) + value;
       }
-      const { fiber_g, carbs_g } = item.nutrition;
-      if (fiber_g !== null && carbs_g !== null && fiber_g > carbs_g) throw new Error('膳食纤维不能超过碳水化合物');
     }
     if (typeof food.assumption !== 'string') throw new Error('缺少整体估算说明');
     food.serving_g = retained;
@@ -176,7 +176,11 @@
       if (!Array.isArray(result.foods) || result.foods.length !== 1) throw new Error('结果缺少食物数据');
       const food = result.foods[0];
       const inputIngredients = Array.isArray(snapshot.foods[0].ingredients) ? snapshot.foods[0].ingredients : [];
+      food.ingredient_analysis = food.ingredients;
       calculateTotals(food, inputIngredients);
+      food.name = snapshot.foods[0].name;
+      food.category = snapshot.foods[0].category;
+      food.ingredients = inputIngredients.map((item, i) => ({...item, role: food.ingredient_analysis[i].role}));
       const nutrition = food.nutrition;
       const card = document.createElement('article'); card.className = 'box';
       const heading = document.createElement('h2');
@@ -255,7 +259,7 @@
     } catch (error) { runState = error.name === 'AbortError' ? '已停止' : '失败'; failureReason = error.name === 'AbortError' ? '用户停止' : (error.message || '未知错误'); status(error.name === 'AbortError' ? '已停止' : '分析失败：' + failureReason); }
     finally {
       recordHistory({timestamp, elapsed: Math.round(performance.now() - startedAt), state: runState,
-        prompt: prompt === window.nutritionBuiltinPrompt ? 'v1.0.2' : 'v1.0.2（已编辑）',
+        prompt: prompt === window.nutritionBuiltinPrompt ? 'v1.2.0' : 'v1.2.0（已编辑）',
         model: c.model, think: c.think ? '开 · ' + (['low', 'high'].includes(c.effort) ? c.effort : 'high') : '关',
         tokens, inputTokens, totalTokens, reasoningTokens, cachedTokens, reason: failureReason});
       controller = null; el('nutrition-go').disabled = false; el('nutrition-stop').hidden = true;
@@ -263,7 +267,7 @@
   };
   (async () => {
     try {
-      const response = await fetch('/prompts/recipe-data-nutrition-prompt-v1.1.0.md');
+      const response = await fetch('/prompts/recipe-data-nutrition-prompt-v1.2.0.md');
       if (!response.ok) throw new Error('HTTP ' + response.status);
       el('nutrition-prompt').value = await response.text();
       window.nutritionBuiltinPrompt = el('nutrition-prompt').value.trim();

@@ -51,7 +51,7 @@
         is_deleted: false,
         assumption: null,
         nutrition: {
-          energy_kcal: n.energy_kcal ?? null,
+          alcohol_g: n.alcohol_g,
           protein_g: n.protein_g ?? null,
           fat_g: n.fat_g ?? null,
           carbs_g: n.carbs_g ?? null,
@@ -67,7 +67,7 @@
           estimated_eaten_grams: ing.estimated_grams ?? null,
           eaten: true,
           is_deleted: false,
-          nutrition: { energy_kcal: null, protein_g: null, fat_g: null, carbs_g: null, fiber_g: null },
+          nutrition: { protein_g: null, fat_g: null, carbs_g: null, fiber_g: null },
           assumption: ing.estimated_grams == null ? null : '图片识别估算',
         })),
       };
@@ -95,7 +95,7 @@
           is_deleted: false,
           assumption: food.assumption?.trim() || null,
           nutrition: {
-            energy_kcal: n.energy_kcal ?? null,
+            alcohol_g: n.alcohol_g,
             protein_g: n.protein_g ?? null,
             fat_g: n.fat_g ?? null,
             carbs_g: n.carbs_g ?? null,
@@ -117,7 +117,7 @@
               eaten: true,
               is_deleted: false,
               nutrition: {
-                energy_kcal: an.energy_kcal ?? null,
+                alcohol_g: an.alcohol_g,
                 protein_g: an.protein_g ?? null,
                 fat_g: an.fat_g ?? null,
                 carbs_g: an.carbs_g ?? null,
@@ -148,7 +148,7 @@
         ).join('') || '<span class="mu sm">无食材</span>';
         return `<article class="box" style="margin-top:10px;padding:14px">
           <div><b>${esc(f.emoji || '')} ${esc((f.quantity_text || '') + f.name)}</b> ${!f.eaten ? '<span class="chip warn">未食用</span>' : ''}</div>
-          <div class="mu sm" style="margin-top:4px">能量 ${n.energy_kcal ?? '—'} kcal · 蛋白 ${n.protein_g ?? '—'} g · 脂肪 ${n.fat_g ?? '—'} g · 碳水 ${n.carbs_g ?? '—'} g · 纤维 ${n.fiber_g ?? '—'} g</div>
+          <div class="mu sm" style="margin-top:4px">能量 ${window.mealEnergy(n, f.estimated_eaten_grams) ?? '—'} kcal · 蛋白 ${n.protein_g ?? '—'} g · 脂肪 ${n.fat_g ?? '—'} g · 碳水 ${n.carbs_g ?? '—'} g · 纤维 ${n.fiber_g ?? '—'} g</div>
           <div style="margin-top:6px">${ings}</div>
         </article>`;
       }).join('');
@@ -193,7 +193,7 @@
 
     lastMessage = msg;
     const prompt = promptTpl
-      .replace('{{snapshot}}', JSON.stringify(snapObj))
+      .replace('{{snapshot}}', JSON.stringify(snapObj, (key, value) => key === 'energy_kcal' ? undefined : value))
       .replace('{{message}}', JSON.stringify(msg))
       .replace('{{follow_up}}', JSON.stringify(followObj));
 
@@ -236,7 +236,7 @@
 
   (async () => {
     try {
-      const res = await fetch('/prompts/food-edit-prompt-v1.0.2.md');
+      const res = await fetch('/prompts/food-edit-prompt-v1.1.2.md');
       if (!res.ok) throw new Error('HTTP ' + res.status);
       el('edit-prompt').value = await res.text();
     } catch (error) { setStatus('提示词加载失败：' + error.message + '。请通过本地服务打开页面。', true); }

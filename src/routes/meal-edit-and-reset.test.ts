@@ -146,7 +146,7 @@ function makeSnapshot(): MealNutritionSnapshot {
     isDeleted: false,
     assumption: null,
     ingredients: [],
-    nutrition: { energyKcal: 120, proteinG: 4, fatG: 2, carbsG: 24, fiberG: 2 },
+    nutrition: { energyKcal: 130, proteinG: 4, fatG: 2, carbsG: 24, fiberG: 2 },
   }
   return {
     name: '午餐',
@@ -443,7 +443,7 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
   const editedSnapshot = toMealEditPromptSnapshot(snapshot.snapshotJson)
   const [rice] = editedSnapshot.foods
   rice.estimated_eaten_grams = 50
-  rice.nutrition = { energy_kcal: 60, protein_g: 2, fat_g: 1, carbs_g: 12, fiber_g: 1 }
+  rice.nutrition = { protein_g: 2, fat_g: 1, carbs_g: 12, fiber_g: 1 }
   editedSnapshot.name = '$& 午餐'
   const modelOutput = {
     snapshot: editedSnapshot,
@@ -496,7 +496,7 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
     [v1.id, v2.version, v2.previousSnapshotId, v2.sourceJobId],
     [snapshot.id, 2, snapshot.id, first.job.id],
   )
-  assert.deepEqual([v2.energyKcal, v2.proteinG, v2.fatG, v2.carbsG, v2.fiberG], [180, 6, 3, 36, 3])
+  assert.deepEqual([v2.energyKcal, v2.proteinG, v2.fatG, v2.carbsG, v2.fiberG], [195, 6, 3, 36, 3])
   assert.deepEqual([v2.provider, v2.modelName, v2.promptVersion], ['deepseek', 'fixture', MEAL_EDIT_PROMPT_VERSION])
   assert.deepEqual(
     [updated.currentSnapshotId, updated.title, updated.revision, updated.syncSeq],
@@ -883,4 +883,46 @@ test('消费前删除食记立即失败，模型返回前快照漂移不覆盖�
     [1, 2],
   )
   assert.equal((await getInvocations(editing.job.id)).length, 1)
+})
+
+test('未计入照片可首次补录，重置后恢复原始识别说明', async () => {
+  const user = await makeAccount()
+  const fixture = await makeMeal(user, {
+    name: '包装盒',
+    foods: [],
+    imageSummary: '我看到一个黄色盒子。',
+    exclusionReason: 'uncertain',
+  })
+  assert.equal(fixture.meal.edible, false)
+  const [rice] = toMealEditPromptSnapshot(makeSnapshot()).foods
+  const submission = await readSubmission(await submit(user, inputFor(fixture, '这是米饭，一碗')))
+  const generate = responsesGenerator(async () =>
+    modelStream({
+      snapshot: { name: rice.name, foods: [rice] },
+      changes: [
+        {
+          food_id: rice.id,
+          ingredient_id: null,
+          before: null,
+          after: '一碗米饭',
+          display_text: '已补记一碗米饭',
+          status: 'add',
+        },
+      ],
+      unresolved: [],
+    }),
+  )
+  await createAiJobWorker(createWorkerJobRepository(db), generate, prompts).processJob(
+    submission.job.id,
+    'meal_edit',
+    1,
+  )
+  const updated = await getMeal(fixture.meal.id)
+  assert.equal(updated.edible, true)
+  assert.equal(updated.title, rice.name)
+  assert.equal((await reset(user, updated.id)).status, 200)
+  const restored = await getMeal(updated.id)
+  assert.equal(restored.edible, false)
+  assert.equal(restored.currentSnapshotId, fixture.snapshot.id)
+  assert.equal(restored.initialSummary, '我看到一个黄色盒子。')
 })

@@ -804,7 +804,7 @@ test('识图提交与读图消费复用真实队列和 S3，结果可同步且�
   )
   assert.equal(detail.result && 'snapshotId' in detail.result && detail.result.snapshotId, synced.currentSnapshotId)
   const [analysis] = await db.select().from(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.mealId, meal.id))
-  assert.deepEqual([analysis.version, analysis.energyKcal, analysis.sourceJobId], [1, 130, job.id])
+  assert.deepEqual([analysis.version, analysis.energyKcal, analysis.sourceJobId], [1, 128, job.id])
   const pull = await request('/api/v1/sync/pull?cursor=' + meal.syncSeq, accountA)
   const { changes } = (await pull.json()) as { changes: { entityId: string; data: { currentSnapshotId: string } }[] }
   assert.equal(changes.find(({ entityId }) => entityId === meal.id)?.data.currentSnapshotId, analysis.id)
@@ -867,9 +867,28 @@ test('不可食识图保留图片，重试失败保护原食记', async () => {
   await inedible.processJob(retried.id, 'meal_image_analysis', 1)
   const { result } = await detailFor(retried.id)
   assert.ok(result && 'edible' in result)
-  assert.deepEqual([result.edible, result.snapshotId], [false, null])
-  assert.equal((await getMeal(meal.id)).initialSummary, null)
-  assert.deepEqual(await db.select().from(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.mealId, meal.id)), [])
+  assert.equal(result.edible, false)
+  assert.ok(result.snapshotId)
+  assert.equal((await getMeal(meal.id)).currentSnapshotId, result.snapshotId)
+  const [empty] = await db.select().from(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.mealId, meal.id))
+  assert.deepEqual(empty.snapshotJson.foods, [])
+  assert.equal(empty.snapshotJson.exclusionReason, 'uncertain')
+  const replacement = await makeAsset()
+  const retake = {
+    mealId: meal.id,
+    imageAssetId: replacement.id,
+    replaceSnapshotId: result.snapshotId,
+    clientRequestId: randomUUID(),
+  }
+  const next = await readJobResponse(await postMealJob('meal-image-analysis', retake), 202)
+  await (await newWorker()).processJob(next.id, 'meal_image_analysis', 1)
+  const corrected = await getMeal(meal.id)
+  assert.equal(corrected.edible, true)
+  assert.notEqual(corrected.currentSnapshotId, result.snapshotId)
+  await expectError(
+    await postMealJob('meal-image-analysis', { ...retake, clientRequestId: randomUUID() }),
+    'MEAL_SNAPSHOT_CONFLICT',
+  )
   assert.deepEqual((await db.select().from(mediaAssets).where(eq(mediaAssets.id, asset.id)))[0], asset)
 })
 
@@ -1010,7 +1029,7 @@ test('食谱营养冻结输入，食材 ID 错误有限重试，成功结果不�
   )
   assert.equal(food.estimatedGrams, 60)
   assert.equal(food.estimatedEatenGrams, 60)
-  assert.deepEqual(food.nutrition, { energyKcal: 260, proteinG: 16, fatG: 16, carbsG: 12, fiberG: 2 })
+  assert.deepEqual(food.nutrition, { energyKcal: 256, proteinG: 16, fatG: 16, carbsG: 12, fiberG: 2 })
   assert.equal((await getAttempts(retryJob.id)).length, 1)
   assert.equal((await getMeal(meal.id)).syncSeq, 4)
   await readJobResponse(await postMealJob('recipe-nutrition', retry), 200)
@@ -1289,4 +1308,143 @@ test('单菜入队失败时回滚子任务与父任务终态', async () => {
   const [parent] = await db.select().from(aiJobs).where(eq(aiJobs.id, job.id))
   assert.equal(parent.status, 'processing')
   assert.equal(parent.resultPayload, null)
+})
+
+test('分诊复杂度仅对 simple 标记 simpleRecipe，缺失或非法值默认按 complex 兜底且不暴露给客户端', async () => {
+  const { createRecipeTriageWorker } = await import('../services/recipe-triage-worker.js')
+  assert.ok(boss)
+  const queue = boss
+  const postB = (path: string, body: unknown) =>
+    app.request(path, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accountB.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const runTriage = async (candidates: unknown[]) => {
+    const worker = createRecipeTriageWorker(
+      db,
+      createWorkerJobRepository(db),
+      (tx, payload) => enqueueRecipeGenerateJob(queue, tx, payload),
+      async () => ({
+        content: { is_recipe: true, reject_reason: null, truncated: false, candidates },
+        invocation: {
+          provider: 'mock',
+          model: 'mock-triage',
+          promptVersion: 'recipe-triage-prompt-v1.1.0',
+          providerRequestId: null,
+          inputTokens: null,
+          outputTokens: null,
+          reasoningTokens: null,
+          totalTokens: null,
+          latencyMs: 1,
+        },
+      }),
+    )
+    const response = await postB(`${basePath}/recipe-triage`, {
+      sourceText: '测试分诊复杂度',
+      clientRequestId: randomUUID(),
+    })
+    assert.equal(response.status, 202)
+    const { job } = (await response.json()) as { job: { id: string } }
+    await worker.processJob(job.id, 1)
+    const detail = await request(`${basePath}/${job.id}`, accountB)
+    assert.equal(detail.status, 200)
+    return {
+      id: job.id,
+      body: (await detail.json()) as {
+        result: {
+          autoDispatchedJobId: string | null
+          candidates: Record<string, unknown>[]
+        }
+      },
+    }
+  }
+
+  // 1. 单菜 simple -> 自动派发携带 simpleRecipe: true
+  const simpleSingle = await runTriage([
+    {
+      candidate_id: 'cand_1',
+      title: '热拿铁',
+      summary: '浓缩加牛奶',
+      relation_type: 'single',
+      complexity: 'simple',
+      cleaned_text: '浓缩咖啡加牛奶',
+    },
+  ])
+  assert.equal('complexity' in simpleSingle.body.result.candidates[0], false)
+  assert.ok(simpleSingle.body.result.autoDispatchedJobId)
+  const [simpleChild] = await db
+    .select()
+    .from(aiJobs)
+    .where(eq(aiJobs.id, simpleSingle.body.result.autoDispatchedJobId))
+  assert.equal((simpleChild.inputPayload as { simpleRecipe?: boolean }).simpleRecipe, true)
+
+  // 2. 单菜非法 complexity -> 容错通过且兜底为 complex（不写 simpleRecipe）
+  const invalidSingle = await runTriage([
+    {
+      candidate_id: 'cand_1',
+      title: '红烧肉',
+      summary: '炒糖色炖煮',
+      relation_type: 'single',
+      complexity: 'medium',
+      cleaned_text: '五花肉焯水炒糖色炖煮',
+    },
+  ])
+  assert.ok(invalidSingle.body.result.autoDispatchedJobId)
+  const [fallbackChild] = await db
+    .select()
+    .from(aiJobs)
+    .where(eq(aiJobs.id, invalidSingle.body.result.autoDispatchedJobId))
+  assert.equal('simpleRecipe' in (fallbackChild.inputPayload as Record<string, unknown>), false)
+
+  // 3. 多菜确认：仅 simple 写入 simpleRecipe，complex 与缺失均不写
+  const multi = await runTriage([
+    {
+      candidate_id: 'cand_1',
+      title: '拍黄瓜',
+      summary: '切块拌匀',
+      relation_type: 'collection_item',
+      complexity: 'simple',
+      cleaned_text: '黄瓜拍碎加蒜醋拌匀',
+    },
+    {
+      candidate_id: 'cand_2',
+      title: '辣白菜',
+      summary: '盐渍发酵',
+      relation_type: 'collection_item',
+      complexity: 'complex',
+      cleaned_text: '白菜盐渍抹酱发酵',
+    },
+    {
+      candidate_id: 'cand_3',
+      title: '家常豆腐',
+      summary: '煎焖入味',
+      relation_type: 'collection_item',
+      cleaned_text: '豆腐切片煎后焖煮',
+    },
+  ])
+  const confirm = await postB(`${basePath}/recipe-triage/${multi.id}/confirm`, {
+    clientRequestId: randomUUID(),
+    selections: [{ candidateId: 'cand_1' }, { candidateId: 'cand_2' }, { candidateId: 'cand_3' }],
+  })
+  assert.equal(confirm.status, 202)
+  const { dispatchedJobs } = (await confirm.json()) as {
+    dispatchedJobs: { candidateId: string; jobId: string }[]
+  }
+  const byCandidate = new Map(dispatchedJobs.map((item) => [item.candidateId, item.jobId]))
+  const [c1] = await db
+    .select()
+    .from(aiJobs)
+    .where(eq(aiJobs.id, byCandidate.get('cand_1')!))
+  const [c2] = await db
+    .select()
+    .from(aiJobs)
+    .where(eq(aiJobs.id, byCandidate.get('cand_2')!))
+  const [c3] = await db
+    .select()
+    .from(aiJobs)
+    .where(eq(aiJobs.id, byCandidate.get('cand_3')!))
+  assert.equal((c1.inputPayload as { simpleRecipe?: boolean }).simpleRecipe, true)
+  assert.equal('simpleRecipe' in (c2.inputPayload as Record<string, unknown>), false)
+  assert.equal('simpleRecipe' in (c3.inputPayload as Record<string, unknown>), false)
 })

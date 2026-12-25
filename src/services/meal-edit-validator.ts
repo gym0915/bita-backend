@@ -7,6 +7,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
+  intakeNutrition,
   MEAL_INGREDIENT_ROLES,
   type MealEditResponsePayload,
   type MealNutritionSnapshot,
@@ -21,9 +22,9 @@ type Change = MealEditResponsePayload['changes'][number]
 type ChangeGroup = Map<string | null, Change>
 
 const nullableText = z.string().nullable().default(null)
-const nullableNumber = z.number().nullable().default(null)
+const nullableNumber = z.number().nonnegative().nullable().default(null)
 const rawNutrition = z.object({
-  energy_kcal: nullableNumber,
+  alcohol_g: z.number().nonnegative().nullable().optional(),
   protein_g: nullableNumber,
   fat_g: nullableNumber,
   carbs_g: nullableNumber,
@@ -110,8 +111,23 @@ function withoutIntake<T extends Pick<Food, 'eaten' | 'estimatedEatenGrams' | 'n
   return { ...item, eaten: false, estimatedEatenGrams: 0, nutrition: { ...zeroNutrition } }
 }
 
-function mapItem(item: z.infer<typeof rawItem>, canonicalId: (id: string) => string, forceUneaten = false) {
-  const { energy_kcal, protein_g, fat_g, carbs_g, fiber_g } = item.nutrition
+function mapItem(
+  item: z.infer<typeof rawItem>,
+  canonicalId: (id: string) => string,
+  forceUneaten = false,
+  base?: Food | Ingredient,
+) {
+  const label = base?.name === item.name ? base.nutrition.labelKcalPer100G : undefined
+  const nutrition = intakeNutrition(item.nutrition, item.estimated_eaten_grams, label)
+  // Unchanged portions can contain partial recipe sums. Keep the verified source energy.
+  if (
+    base &&
+    base.name === item.name &&
+    base.estimatedEatenGrams === item.estimated_eaten_grams &&
+    isDeepStrictEqual({ ...nutrition, energyKcal: null }, { ...base.nutrition, energyKcal: null })
+  ) {
+    nutrition.energyKcal = base.nutrition.energyKcal
+  }
   const mapped = {
     id: canonicalId(item.id),
     name: item.name,
@@ -120,7 +136,7 @@ function mapItem(item: z.infer<typeof rawItem>, canonicalId: (id: string) => str
     estimatedEatenGrams: item.estimated_eaten_grams,
     eaten: item.eaten,
     isDeleted: item.is_deleted,
-    nutrition: { energyKcal: energy_kcal, proteinG: protein_g, fatG: fat_g, carbsG: carbs_g, fiberG: fiber_g },
+    nutrition,
     assumption: item.assumption,
   }
   return !mapped.eaten || forceUneaten ? withoutIntake(mapped) : mapped
@@ -138,14 +154,14 @@ function mapFood(
     const role = item.role ?? baseIngredients.get(canonicalId(item.id))?.role
     requireValid(role, 'MISSING_INGREDIENT_ROLE', `${path}.ingredients.${index}.role`)
     return {
-      ...mapItem(item, canonicalId, !raw.eaten && !isDeleted),
+      ...mapItem(item, canonicalId, !raw.eaten && !isDeleted, baseIngredients.get(canonicalId(item.id))),
       estimatedRetainedGrams: item.estimated_retained_grams,
       isDeleted,
       role,
     }
   })
   return {
-    ...mapItem(raw, canonicalId),
+    ...mapItem(raw, canonicalId, false, base),
     quantityText: raw.quantity_text,
     estimatedGrams: raw.estimated_grams,
     ingredients,
@@ -356,7 +372,7 @@ export function validateMealEditOutput(
 
   const response = { changes, unresolved }
   if (!isDeepStrictEqual(next.foods, baseSnapshot.foods)) return { snapshot: next, response }
-  if (next.name === baseSnapshot.name)
+  if (baseSnapshot.exclusionReason || next.name === baseSnapshot.name)
     return { snapshot: null, response: { changes: [], unresolved: noChangeUnresolved } }
   return { snapshot: next, response }
 }

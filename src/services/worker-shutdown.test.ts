@@ -181,3 +181,47 @@ test('食谱 Worker 锁定菜名并按序写入进度，忽略写入失败', asy
   assert.equal(savedName, '确定菜名')
   assert.deepEqual(stages, ['thinking', 'extracting_ingredients', 'structuring_steps', 'saving'])
 })
+
+test('简单食谱与末次重试跳过 thinking 初始阶段，日志携带 recipeComplexity', async (t) => {
+  const logs = t.mock.method(console, 'log', () => {})
+  const mock = createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false })
+  for (const [label, claimPatch, expectedComplexity, expectedFirstStage] of [
+    ['简单食谱首次', { simpleRecipe: true, attemptCount: 1, maxAttempts: 3 }, 'simple', 'awaiting_output'],
+    ['复杂食谱末次重试', { attemptCount: 3, maxAttempts: 3 }, 'complex', 'awaiting_output'],
+  ] as const) {
+    const stages: string[] = []
+    const repository = {
+      claimJob: async () => ({
+        kind: 'claimed',
+        userId: 'user',
+        traceId: null,
+        sourceText: '原文',
+        title: label,
+        plateSeedId: null,
+        ...claimPatch,
+      }),
+      updateProgressStage: async (_jobId: string, stage: string) => {
+        stages.push(stage)
+      },
+      recordInvocation: async () => {},
+      completeJob: async () => 'recipe-1',
+    } as unknown as Repository
+    const worker = createRecipeJobWorker(repository, async (input) => {
+      input.onProgressStage?.('awaiting_output')
+      input.onProgressStage?.('generating')
+      return mock(input)
+    })
+    await worker.processJob(`job-${expectedComplexity}`)
+    assert.deepEqual(stages, [expectedFirstStage, 'generating', 'saving'])
+    const jobLogs = logs.mock.calls
+      .map((call) => JSON.parse(String(call.arguments[0])))
+      .filter((entry) => entry.jobId === `job-${expectedComplexity}`)
+    assert.deepEqual(
+      jobLogs.map((entry) => [entry.event, entry.recipeComplexity]),
+      [
+        ['job_processing', expectedComplexity],
+        ['job_succeeded', expectedComplexity],
+      ],
+    )
+  }
+})

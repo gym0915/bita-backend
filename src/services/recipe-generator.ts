@@ -49,6 +49,7 @@ export type RecipeGenerator = (input: {
   jobId: string
   userId: string
   sourceText: string
+  simpleRecipe?: boolean
   title?: string | null
   attemptNumber?: number
   maxAttempts?: number
