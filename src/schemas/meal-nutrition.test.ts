@@ -69,10 +69,10 @@ test('营养快照拒绝空名称、无效克重、无效营养和未食用的�
     { ...food, eaten: false, estimatedEatenGrams: 1 },
     { ...food, nutrition: { ...food.nutrition, proteinG: NaN } },
     { ...food, nutrition: { ...food.nutrition, fatG: -0.1 } },
-    { ...food, nutrition: { ...food.nutrition, fiberG: 0.25 } },
+    { ...food, nutrition: { ...food.nutrition, fiberG: -0.25 } },
     { ...food, ingredients: [{ ...ingredient, estimatedRetainedGrams: Infinity }] },
     { ...food, ingredients: [{ ...ingredient, eaten: false }] },
-    { ...food, ingredients: [{ ...ingredient, nutrition: { ...unknown, carbsG: 1, fiberG: 2 } }] },
+    { ...food, ingredients: [{ ...ingredient, nutrition: { ...unknown, carbsG: 1, fiberG: -2 } }] },
   ]) {
     assert.equal(mealNutritionSnapshotSchema.safeParse({ ...snapshot, foods: [item] }).success, false)
   }

@@ -4,6 +4,7 @@
  * [POS]: DeepSeek Responses API 的适配层。外部取消产生可重试错误。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { workerLogger } from '../lib/logger.js'
 import type { RecipeProgressStage } from '../schemas/jobs.js'
 import {
   RecipeGenerationError,
@@ -13,6 +14,10 @@ import {
 } from './recipe-generator.js'
 
 type DeepSeekUsage = {
+  input_tokens_details?: { cached_tokens?: unknown }
+  prompt_cache_hit_tokens?: unknown
+  prompt_cache_miss_tokens?: unknown
+  prompt_tokens?: unknown
   input_tokens?: unknown
   output_tokens?: unknown
   output_tokens_details?: { reasoning_tokens?: unknown }
@@ -39,7 +44,7 @@ function tokenCount(value: unknown): number | null {
 
 function readUsage(invocation: RecipeInvocationMetrics, usage?: DeepSeekUsage) {
   if (!usage) return
-  invocation.inputTokens = tokenCount(usage.input_tokens) ?? invocation.inputTokens
+  invocation.inputTokens = tokenCount(usage.input_tokens) ?? tokenCount(usage.prompt_tokens) ?? invocation.inputTokens
   invocation.outputTokens = tokenCount(usage.output_tokens) ?? invocation.outputTokens
   invocation.reasoningTokens = tokenCount(usage.output_tokens_details?.reasoning_tokens) ?? invocation.reasoningTokens
   invocation.totalTokens = tokenCount(usage.total_tokens) ?? invocation.totalTokens
@@ -141,6 +146,10 @@ export type ResponsesTextFormat =
 
 export async function invokeDeepSeekResponses({
   route,
+  jobType,
+  jobId,
+  attemptNumber,
+  recipeComplexity,
   promptVersion,
   instructions,
   input,
@@ -152,6 +161,10 @@ export async function invokeDeepSeekResponses({
   onProgressStage,
 }: {
   route: RecipeModelRoute
+  jobType?: string
+  jobId?: string
+  attemptNumber?: number
+  recipeComplexity?: 'simple' | 'complex'
   promptVersion: string
   instructions: string
   input: ResponsesInput
@@ -162,6 +175,8 @@ export async function invokeDeepSeekResponses({
   signal?: AbortSignal
   onProgressStage?: (stage: RecipeProgressStage) => void
 }) {
+  let usage: DeepSeekUsage | undefined
+  let status = 'request_failed'
   const start = performance.now()
   const invocation: RecipeInvocationMetrics = {
     provider: route.provider,
@@ -271,14 +286,20 @@ export async function invokeDeepSeekResponses({
           }
           break
         case 'response.completed':
-          readUsage(invocation, event.response?.usage)
+          usage = event.response?.usage
+          status = event.type
+          readUsage(invocation, usage)
           completed = true
           break
         case 'response.incomplete':
-          readUsage(invocation, event.response?.usage)
+          usage = event.response?.usage
+          status = event.type
+          readUsage(invocation, usage)
           throw invalidOutput('RESPONSE_INCOMPLETE')
         case 'response.failed':
-          readUsage(invocation, event.response?.usage)
+          usage = event.response?.usage
+          status = event.type
+          readUsage(invocation, usage)
           throw failure('AI_UPSTREAM_ERROR')
       }
     })
@@ -305,5 +326,22 @@ export async function invokeDeepSeekResponses({
     signal?.removeEventListener('abort', abort)
     clearTimeout(idleTimer)
     clearTimeout(totalTimer)
+    const hit = tokenCount(usage?.input_tokens_details?.cached_tokens) ?? tokenCount(usage?.prompt_cache_hit_tokens)
+    const inputCount = invocation.inputTokens
+    const miss =
+      tokenCount(usage?.prompt_cache_miss_tokens) ??
+      (inputCount !== null && hit !== null && inputCount >= hit ? inputCount - hit : null)
+    workerLogger.info({
+      event: 'model_usage',
+      jobType,
+      jobId,
+      attemptNumber,
+      ...(recipeComplexity ? { recipeComplexity } : {}),
+      reasoningEffort: route.reasoningEffort,
+      ...metrics(),
+      status,
+      cacheHitTokens: hit,
+      cacheMissTokens: miss,
+    })
   }
 }

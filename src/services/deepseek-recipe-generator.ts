@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用食谱模型路由、入谱指令与通用 Responses 客户端。
- * [OUTPUT]: 锁定指定菜名，返回通过食谱 v1 校验的内容和调用用量。
+ * [OUTPUT]: 按简单食谱标记动态关闭思考，锁定指定菜名，返回通过食谱 v1 校验的内容和调用用量。
  * [POS]: 透传取消信号。将模型结果转换为食谱 Worker 所需的结果。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -90,20 +90,27 @@ export function createDeepSeekRecipeGenerator({
     jobId,
     userId,
     sourceText,
+    simpleRecipe,
     title,
     attemptNumber,
     maxAttempts,
     onProgressStage,
     signal,
   }) => {
+    const route = routeModel({
+      now,
+      jobId,
+      userId,
+      ...(attemptNumber !== undefined ? { attemptNumber } : {}),
+      ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+    })
+    const recipeComplexity: 'simple' | 'complex' = simpleRecipe ? 'simple' : 'complex'
     const result = await invokeDeepSeekResponses({
-      route: routeModel({
-        now,
-        jobId,
-        userId,
-        ...(attemptNumber !== undefined ? { attemptNumber } : {}),
-        ...(maxAttempts !== undefined ? { maxAttempts } : {}),
-      }),
+      jobType: 'recipe_generate',
+      jobId,
+      attemptNumber,
+      recipeComplexity,
+      route: simpleRecipe ? { ...route, reasoningEffort: 'none' } : route,
       instructions,
       input: sourceText,
       promptVersion: RECIPE_PROMPT_VERSION,

@@ -17,31 +17,31 @@ TEMPLATES_DIR = PROMPTS_DIR / "templates"
 
 TARGETS = {
     "recipe": {
-        "name": "菜谱结构化 v1.3.0",
-        "template": TEMPLATES_DIR / "recipe-structuring-prompt-v1.3.0.template.md",
-        "out": PROMPTS_DIR / "recipe-structuring-prompt-v1.3.0.md",
+        "name": "菜谱结构化 v1.3.1",
+        "template": TEMPLATES_DIR / "recipe-structuring-prompt-v1.3.1.template.md",
+        "out": PROMPTS_DIR / "recipe-structuring-prompt-v1.3.1.md",
         "profile": "recipe",
         "header": False,
         "compact": True,
     },
     "image": {
-        "name": "图片与食物分析 v1.2.1",
-        "template": TEMPLATES_DIR / "food-image-nutrition-prompt-v1.2.1.template.md",
-        "out": PROMPTS_DIR / "food-image-nutrition-prompt-v1.2.1.md",
+        "name": "图片与食物分析 v1.3.2",
+        "template": TEMPLATES_DIR / "food-image-nutrition-prompt-v1.3.2.template.md",
+        "out": PROMPTS_DIR / "food-image-nutrition-prompt-v1.3.2.md",
         "profile": "image",
         "header": True,
     },
     "nutrition": {
-        "name": "食谱食记营养分析 v1.0.2",
-        "template": TEMPLATES_DIR / "recipe-data-nutrition-prompt-v1.1.0.template.md",
-        "out": PROMPTS_DIR / "recipe-data-nutrition-prompt-v1.1.0.md",
+        "name": "食谱食记营养分析 v1.2.0",
+        "template": TEMPLATES_DIR / "recipe-data-nutrition-prompt-v1.2.0.template.md",
+        "out": PROMPTS_DIR / "recipe-data-nutrition-prompt-v1.2.0.md",
         "profile": "nutrition",
         "header": False,
     },
     "edit": {
-        "name": "食记对话修改 v1.0.2",
-        "template": TEMPLATES_DIR / "food-edit-prompt-v1.0.2.template.md",
-        "out": PROMPTS_DIR / "food-edit-prompt-v1.0.2.md",
+        "name": "食记对话修改 v1.1.2",
+        "template": TEMPLATES_DIR / "food-edit-prompt-v1.1.2.template.md",
+        "out": PROMPTS_DIR / "food-edit-prompt-v1.1.2.md",
         "profile": "edit",
         "header": False,
     },
@@ -151,6 +151,9 @@ def render_target(key, write=True):
         bid = m.group(1)
         if cfg.get("compact") and bid in STRUCTURED:
             return compact_dict(bid, blocks[bid])
+        # 图片分析暂不接收补充剂，保留其他任务的公共字典。
+        if key == "image":
+            return re.sub(r"(?m)^\|[^\n]*`supplements`[^\n]*\n?", "", blocks[bid]).replace("水、保健品", "水")
         return blocks[bid]
 
     out = re.sub(r"\{\{(?:dict|module):(\w+)\}\}", render_ref, tpl)

@@ -1,13 +1,14 @@
 /**
- * [INPUT]: 使用任务仓储、统一生成器契约和食谱 v1 校验。
- * [OUTPUT]: 消费食谱任务，锁定菜名并上报进度。独立记账并按错误类型决定是否重试。
- * [POS]: Worker 的状态机。向生成器传递取消信号。日志仅记录任务状态、模型和用量摘要。
+ * [INPUT]: 使用任务仓储、末次重试判定、统一生成器契约和食谱 v1 校验。
+ * [OUTPUT]: 消费食谱任务，按复杂度与重试状态初始化进度并锁定菜名。独立记账并按错误类型决定是否重试。
+ * [POS]: Worker 的状态机。向生成器传递取消信号。日志仅记录任务状态、复杂度、模型和用量摘要。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { runWithLogContext, workerLogger } from '../lib/logger.js'
 import type { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import type { JobStatus, RecipeProgressStage } from '../schemas/jobs.js'
 import { recipeContentSchema } from '../schemas/recipe.js'
+import { isFinalRetry } from './ai-model-router.js'
 import {
   RecipeGenerationError,
   type RecipeGenerationResult,
@@ -29,6 +30,8 @@ type WorkerLogEntry = {
   provider?: string
   model?: string
   promptVersion?: string
+  recipeComplexity?: 'simple' | 'complex'
+  reasoningEffort?: string
   providerRequestId?: string | null
   totalTokens?: number | null
   errorCode?: string
@@ -94,12 +97,13 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
           lastStage = stage
           progress = progress.then(() => repository.updateProgressStage(jobId, stage, attemptCount)).catch(() => {})
         }
-        reportProgress('thinking')
-        const attempt = { jobId, jobType: 'recipe_generate', attemptCount, maxAttempts }
+        const recipeComplexity: 'simple' | 'complex' = claim.simpleRecipe ? 'simple' : 'complex'
+        reportProgress(claim.simpleRecipe || isFinalRetry(attemptCount, maxAttempts) ? 'awaiting_output' : 'thinking')
+        const attempt = { jobId, jobType: 'recipe_generate', attemptCount, maxAttempts, recipeComplexity }
         logWorkerEvent({ event: 'job_processing', ...attempt, status: 'processing' })
         if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
           console.log(
-            `\n========== [Stage 2 发送食谱文案] jobId=${jobId} attempt=${attemptCount}/${maxAttempts} (${(sourceText ?? '').length} 字) ==========`,
+            `\n========== [Stage 2 发送食谱文案] jobId=${jobId} attempt=${attemptCount}/${maxAttempts} complexity=${recipeComplexity} (${(sourceText ?? '').length} 字) ==========`,
           )
           console.log(sourceText ?? '(empty)')
           console.log('================================================================================\n')
@@ -167,6 +171,7 @@ export function createRecipeJobWorker(repository: WorkerJobRepository, generate:
           result = await generate({
             jobId,
             userId,
+            ...(claim.simpleRecipe ? { simpleRecipe: true } : {}),
             sourceText: title ? `【确定菜名】${title}\n\n${sourceText}` : sourceText,
             title,
             attemptNumber: attemptCount,

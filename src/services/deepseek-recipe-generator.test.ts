@@ -338,3 +338,67 @@ test('v1.3.0 精简食谱输出经后处理补齐兼容字段并通过校验', (
   ])
   assert.deepEqual(parsed.tools, [{ name: '刀', uses: [{ at: '洗切青菜', anchor: null }] }])
 })
+
+test('每次模型请求只记录一次缓存用量，区分未提供与零命中', async (t) => {
+  const logs = t.mock.method(console, 'log', () => {})
+  for (const [details, hit, miss] of [
+    [{ input_tokens_details: { cached_tokens: 7 } }, 7, 3],
+    [{ prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 10 }, 0, 10],
+    [{}, null, null],
+  ] as const) {
+    const data =
+      event('response.output_text.delta', { delta: '{"ok":true}' }) +
+      event('response.completed', { response: { usage: { ...usage, ...details } } })
+    await invokeDeepSeekResponses({
+      route,
+      promptVersion: RECIPE_PROMPT_VERSION,
+      instructions,
+      input: input.sourceText,
+      idleTimeoutMs: 1000,
+      totalTimeoutMs: 2000,
+      fetchImpl: async () => new Response(data, { headers }),
+    })
+    const log = JSON.parse(String(logs.mock.calls.at(-1)?.arguments[0]))
+    assert.deepEqual([log.event, log.cacheHitTokens, log.cacheMissTokens], ['model_usage', hit, miss])
+  }
+  assert.equal(logs.mock.calls.length, 3)
+})
+
+test('简单食谱全程关闭思考，复杂与缺省食谱保留思考并仅在末次重试降级，日志记录复杂度与实际思考模式', async (t) => {
+  const { createAiModelRouter } = await import('./ai-model-router.js')
+  const { content } = await createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false })(input)
+  const logs = t.mock.method(console, 'log', () => {})
+  const efforts: string[] = []
+  const router = createAiModelRouter({ ...route, reasoningEffort: 'low', idleTimeoutMs: 1000, totalTimeoutMs: 2000 })
+  const run = createDeepSeekRecipeGenerator({
+    routeModel: (context) => router({ ...context, jobType: 'recipe_generate' }),
+    instructions,
+    idleTimeoutMs: 1000,
+    totalTimeoutMs: 2000,
+    fetchImpl: async (_, init) => {
+      efforts.push(JSON.parse(String(init?.body)).reasoning.effort)
+      return new Response(event('response.output_text.done', { text: JSON.stringify(content) }) + finalEvent(), {
+        headers,
+      })
+    },
+  })
+  await run({ ...input, simpleRecipe: true, attemptNumber: 1, maxAttempts: 3 })
+  await run({ ...input, simpleRecipe: true, attemptNumber: 2, maxAttempts: 3 })
+  await run({ ...input, simpleRecipe: true, attemptNumber: 3, maxAttempts: 3 })
+  await run({ ...input, attemptNumber: 1, maxAttempts: 3 })
+  await run({ ...input, attemptNumber: 2, maxAttempts: 3 })
+  await run({ ...input, attemptNumber: 3, maxAttempts: 3 })
+  assert.deepEqual(efforts, ['none', 'none', 'none', 'low', 'low', 'none'])
+  const usageLogs = logs.mock.calls
+    .map((call) => JSON.parse(String(call.arguments[0])))
+    .filter((entry) => entry.event === 'model_usage')
+    .map((entry) => [entry.recipeComplexity, entry.reasoningEffort])
+  assert.deepEqual(usageLogs, [
+    ['simple', 'none'],
+    ['simple', 'none'],
+    ['simple', 'none'],
+    ['complex', 'low'],
+    ['complex', 'low'],
+    ['complex', 'none'],
+  ])
+})

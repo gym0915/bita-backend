@@ -1,16 +1,25 @@
 # prompts/
 > L2 | Parent: /AGENTS.md
 
-recipe-structuring-prompt-v1.3.0.md: 食谱整理提示词真源（步骤前置、精简冗余字段、支持【确定菜名】透传）。Worker 读取原文标题之前的指令。
+recipe-structuring-prompt-v1.3.1.md: 当前食谱整理提示词。明确分次用量、估算标记和计时规则，使用番茄蛋汤示范。
+recipe-structuring-prompt-v1.3.0.md: 历史版本（步骤前置、精简冗余字段、支持【确定菜名】透传）。Worker 读取原文标题之前的指令。
 recipe-structuring-prompt-v1.2.1.md: 保留食谱整理历史版本。
 recipe-structuring-prompt-v1.2.0.md: 保留食谱整理历史版本。
-recipe-triage-prompt-v1.0.0.md: 食谱入谱一阶段分诊、拆菜与去噪提示词真源。Worker 读取原文标题之前的指令。
+recipe-triage-prompt-v1.0.0.md: 历史版本。
+recipe-triage-prompt-v1.1.0.md: 逐道判断整理复杂度。 食谱入谱一阶段分诊、拆菜与去噪提示词真源。Worker 读取原文标题之前的指令。
 
+food-image-nutrition-prompt-v1.3.2.md: 未计入时返回可见细节和原因。
+food-image-nutrition-prompt-v1.3.1.md: 先排除保健品，再识别包装食品，标签优先，默认一份或常规单次食用量。
+food-image-nutrition-prompt-v1.3.0.md: 图片识别，输出可利用碳水及可选的包装能量原文，服务端换算能量。
+recipe-data-nutrition-prompt-v1.2.0.md: 食谱按食材输出四项营养，服务端换算能量。
+food-edit-prompt-v1.1.2.md: 支持从空食记补录，固定规则前置。
+food-edit-prompt-v1.1.1.md: 排除保健品，保留普通食品编辑。
+food-edit-prompt-v1.1.0.md: 修改实际摄入量，服务端重算能量。
 food-image-nutrition-prompt-v1.2.1.md: 为视觉模型定义食物、食材与初始营养输出。
 object-recognition-and-plating-prompt-v1.1.0.md: 为视觉模型定义摆盘坐标与结果语言。
 recipe-data-nutrition-prompt-v1.0.2.md: 为文本模型定义食谱营养估算和食材角色（历史版本）。
 recipe-data-nutrition-prompt-v1.0.3.md: 为文本模型定义精简版食谱营养估算和食材角色（历史版本）。
-recipe-data-nutrition-prompt-v1.1.0.md: 为文本模型定义重量与营养解耦、单一归属口径且合并数组的精简版食谱营养估算和食材角色（当前版本，名称分类回填与总重总营养均由后端自动处理）。
+recipe-data-nutrition-prompt-v1.1.0.md: 为文本模型定义重量与营养解耦、单一归属口径且合并数组的精简版食谱营养估算和食材角色（历史版本，名称分类回填与总重总营养均由后端自动处理）。
 recipe-data-nutrition-prompt-v1.0.1.md: 保留食谱营养历史版本。
 
 food-edit-prompt-v1.0.2.md: 定义食记编辑边界、注入拒绝和结构化输出。

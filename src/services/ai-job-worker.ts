@@ -200,7 +200,10 @@ function parseOutput(
     }
   }
   if (job.jobType === 'meal_image_analysis') {
-    return { jobType: job.jobType, value: { ...invocation, ...parseMealImageAnalysis(content) } }
+    return {
+      jobType: job.jobType,
+      value: { ...invocation, replaceSnapshotId: job.payload.replaceSnapshotId, ...parseMealImageAnalysis(content) },
+    }
   }
   const snapshot = parseRecipeNutrition(content, job.payload.mealSnapshot)
   return { jobType: job.jobType, value: { ...invocation, name: snapshot.name, snapshot } }

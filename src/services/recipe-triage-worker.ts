@@ -25,6 +25,7 @@ const rawCandidate = z.object({
   title: z.string().min(1),
   summary: z.string(),
   relation_type: triageCandidateSchema.shape.relationType,
+  complexity: triageCandidateSchema.shape.complexity.catch(undefined),
   cleaned_text: z.string().min(1),
 })
 const rawResult = z
@@ -44,7 +45,7 @@ type Repository = ReturnType<typeof createWorkerJobRepository>
 type Generate = (
   sourceText: string,
   signal?: AbortSignal,
-  retry?: { attemptNumber: number; maxAttempts: number },
+  retry?: { attemptNumber: number; maxAttempts: number; jobId?: string },
 ) => Promise<{ content: unknown; invocation: RecipeInvocationMetrics }>
 
 export function createTriageGenerator(options: {
@@ -56,6 +57,9 @@ export function createTriageGenerator(options: {
   return (sourceText, signal, retry) =>
     invokeDeepSeekResponses({
       ...options,
+      jobType: 'recipe_triage',
+      jobId: retry?.jobId,
+      attemptNumber: retry?.attemptNumber,
       route: isFinalRetry(retry?.attemptNumber, retry?.maxAttempts)
         ? { ...options.route, reasoningEffort: 'none' }
         : options.route,
@@ -117,6 +121,7 @@ export function createRecipeTriageWorker(
         try {
           if (!input.success) throw new Error('JOB_INPUT_INVALID')
           const generated = await generate(input.data.sourceText, signal, {
+            jobId,
             attemptNumber: attempt,
             maxAttempts: job.maxAttempts,
           })
@@ -129,6 +134,7 @@ export function createRecipeTriageWorker(
             title: candidate.title,
             summary: candidate.summary,
             relationType: candidate.relation_type,
+            complexity: candidate.complexity,
             cleanedText: candidate.cleaned_text,
           }))
           await repository.recordInvocation({
@@ -169,6 +175,7 @@ export function createRecipeTriageWorker(
                   parentCandidateId: candidates[0].candidateId,
                   inputPayload: {
                     sourceText: candidates[0].cleanedText,
+                    ...(candidates[0].complexity === 'simple' ? { simpleRecipe: true } : {}),
                     title: candidates[0].title,
                     plateSeedId: input.data.plateSeedId ?? null,
                   },
@@ -211,6 +218,7 @@ export function createRecipeTriageWorker(
             promptVersion: invocation.promptVersion,
             totalTokens: invocation.totalTokens,
             durationMs: invocation.latencyMs,
+            candidateComplexities: candidates.map((candidate) => candidate.complexity ?? 'complex'),
           })
           if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
             console.log(`\n========== [Stage 1 分诊对照] jobId=${jobId} isRecipe=${raw.is_recipe} ==========`)
@@ -221,7 +229,7 @@ export function createRecipeTriageWorker(
             } else {
               for (const c of candidates) {
                 console.log(
-                  `--- 候选 [${c.candidateId}] ${c.title} (${c.relationType}, ${c.cleanedText.length} 字) | ${c.summary} ---`,
+                  `--- 候选 [${c.candidateId}] ${c.title} (${c.relationType}, ${c.complexity ?? 'complex(default)'}, ${c.cleanedText.length} 字) | ${c.summary} ---`,
                 )
                 console.log(c.cleanedText)
               }

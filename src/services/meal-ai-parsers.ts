@@ -9,32 +9,25 @@ import { z } from 'zod'
 import { type MealInitialInput, mealPlatingStateSchema } from '../schemas/meal.js'
 import {
   computeMealNutritionTotals,
+  intakeNutrition,
   MEAL_INGREDIENT_ROLES,
   mealNutritionSnapshotSchema,
 } from '../schemas/meal-nutrition.js'
 
 const nonempty = z.string().trim().min(1)
-const exactName = z.string().refine((value) => value.trim().length > 0)
 const nonnegative = z.number().nonnegative()
 const grams = z.int().nonnegative().nullable()
 const category = z.string().nullable()
 const emoji = nonempty
 
 function nutritionSchema<T extends number | null>(field: z.ZodType<T>) {
-  return z
-    .object({
-      energy_kcal: field,
-      protein_g: field,
-      fat_g: field,
-      carbs_g: field,
-      fiber_g: field,
-    })
-    .refine(({ fiber_g, carbs_g }) => fiber_g === null || carbs_g === null || fiber_g <= carbs_g)
-}
-
-type Nutrition = z.infer<ReturnType<typeof nutritionSchema<number | null>>>
-function nutritionValues({ energy_kcal, protein_g, fat_g, carbs_g, fiber_g }: Nutrition) {
-  return { energyKcal: energy_kcal, proteinG: protein_g, fatG: fat_g, carbsG: carbs_g, fiberG: fiber_g }
+  return z.object({
+    alcohol_g: nonnegative.nullable().optional(),
+    protein_g: field,
+    fat_g: field,
+    carbs_g: field,
+    fiber_g: field,
+  })
 }
 
 const unknownNutrition = { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null }
@@ -146,7 +139,9 @@ const imageFood = z.object({
   cooking_method: cookingMethods,
   quantity: imageQuantity,
   serving_g: nonnegative,
-  nutrition: nutritionSchema(nonnegative),
+  nutrition: nutritionSchema(nonnegative).extend({
+    label_per_100g: z.object({ value: nonnegative, unit: z.enum(['kJ', 'kcal']) }).optional(),
+  }),
   ingredients: z
     .array(
       z.object({
@@ -164,17 +159,28 @@ const imageResult = z
   .object({
     name: nonempty,
     edible: z.boolean(),
+    image_summary: z.string().trim().nullish(),
+    exclusion_reason: z.enum(['supplement', 'medicine', 'non_food', 'uncertain']).nullish(),
     foods: z.array(imageFood).max(8),
   })
   .refine(({ edible, foods }) => edible === foods.length > 0)
 
 export function parseMealImageAnalysis(input: unknown) {
-  const { name, edible, foods } = imageResult.parse(input)
-  if (!edible) return { name, edible, snapshot: null }
+  const { name, edible, foods, image_summary, exclusion_reason } = imageResult.parse(input)
+  if (!edible)
+    return {
+      name,
+      edible,
+      snapshot: null,
+      imageSummary: image_summary?.slice(0, 200) || undefined,
+      exclusionReason: exclusion_reason ?? ('uncertain' as const),
+    }
   const snapshot = mealNutritionSnapshotSchema.parse({
     name,
     foods: foods.map((food) => {
       const { value, unit, size } = food.quantity
+      const label = food.nutrition.label_per_100g
+      const kcal = label && label.value / (label.unit === 'kJ' ? 4.184 : 1)
       const modifier = size === 'large' ? '大' : size === 'small' ? '小' : ''
       return {
         ...visible,
@@ -186,7 +192,7 @@ export function parseMealImageAnalysis(input: unknown) {
         estimatedGrams: food.serving_g,
         estimatedEatenGrams: food.serving_g,
         assumption: null,
-        nutrition: nutritionValues(food.nutrition),
+        nutrition: intakeNutrition(food.nutrition, food.serving_g, kcal),
         ingredients: food.ingredients.map((ingredient) => ({
           ...visible,
           id: randomUUID(),
@@ -271,7 +277,7 @@ export function parsePlatingRecognition(
   })
 }
 
-const recipeNutrition = nutritionSchema(grams)
+const recipeNutrition = nutritionSchema(nonnegative.nullable())
 const recipeResult = z.object({
   foods: z.tuple([
     z.object({
@@ -312,7 +318,7 @@ export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialIn
       role: item.role,
       estimatedRetainedGrams: retained,
       estimatedEatenGrams: retained,
-      nutrition: nutritionValues(item.nutrition),
+      nutrition: intakeNutrition(item.nutrition),
       assumption: null,
     }
   })
@@ -341,6 +347,9 @@ export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialIn
         assumption: food.assumption.trim() || null,
         nutrition: {
           energyKcal: sumKnown(({ nutrition }) => nutrition.energyKcal),
+          ...(ingredients.some((i) => i.nutrition.alcoholG)
+            ? { alcoholG: ingredients.reduce((n, i) => n + (i.nutrition.alcoholG ?? 0), 0) }
+            : {}),
           proteinG: sumKnown(({ nutrition }) => nutrition.proteinG),
           fatG: sumKnown(({ nutrition }) => nutrition.fatG),
           carbsG: sumKnown(({ nutrition }) => nutrition.carbsG),

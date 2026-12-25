@@ -29,6 +29,7 @@ type MealInput = Pick<
   >
 type MealIdentity = { userId: string; mealId: string }
 type InitialNutritionInput = MealIdentity & {
+  replaceSnapshotId?: string
   snapshot: MealNutritionSnapshot
 } & Partial<
     Pick<
@@ -162,6 +163,29 @@ export function createMealRepository(db: Database) {
       const { userId, mealId, snapshot, sourceJobId, formatVersion, provider, modelName, promptVersion } = input
       const identity = { userId, mealId }
       return tx.transaction(async (savepoint) => {
+        if (input.replaceSnapshotId) {
+          await assertNoActiveMealEditInTransaction(savepoint, identity)
+          const [previous] = await savepoint
+            .update(meals)
+            .set({ currentSnapshotId: null })
+            .where(
+              and(
+                activeOwnedMeal(identity),
+                eq(meals.edible, false),
+                eq(meals.currentSnapshotId, input.replaceSnapshotId),
+              ),
+            )
+            .returning({ id: meals.id })
+          if (!previous) throw new AppError('MEAL_SNAPSHOT_CONFLICT')
+          await savepoint
+            .update(mealNutritionAnalyses)
+            .set({ deletedAt: sql`now()` })
+            .where(activeMealSnapshots(identity))
+          await savepoint
+            .update(mealEdits)
+            .set({ deletedAt: sql`now()` })
+            .where(and(eq(mealEdits.mealId, mealId), eq(mealEdits.userId, userId), isNull(mealEdits.deletedAt)))
+        }
         const [target] = await savepoint.select({ id: meals.id }).from(meals).where(mealWithoutSnapshot(identity))
         if (!target) throw new Error('食记无法保存初始识别结果')
         const snapshotJson = mealNutritionSnapshotSchema.parse(snapshot)
@@ -182,8 +206,8 @@ export function createMealRepository(db: Database) {
         const meal = await saveInitialRecognition(savepoint, identity, {
           currentSnapshotId: snapshotRow.id,
           title: snapshotJson.name,
-          edible: true,
-          initialSummary: null,
+          edible: !snapshotJson.exclusionReason,
+          initialSummary: snapshotJson.imageSummary ?? null,
         })
         return { meal, snapshot: snapshotRow }
       })
@@ -361,7 +385,12 @@ export function createMealRepository(db: Database) {
           syncSeq,
           updatedAt: sql`now()`,
           ...(snapshot
-            ? { currentSnapshotId: resultSnapshotId, title: snapshot.name, revision: sql`${meals.revision} + 1` }
+            ? {
+                currentSnapshotId: resultSnapshotId,
+                edible: true,
+                title: snapshot.name,
+                revision: sql`${meals.revision} + 1`,
+              }
             : {}),
         })
         .where(activeMeal)
@@ -441,6 +470,7 @@ export function createMealRepository(db: Database) {
           .update(meals)
           .set({
             currentSnapshotId: initial.id,
+            edible: !initial.snapshotJson.exclusionReason,
             title: initial.snapshotJson.name,
             syncSeq,
             revision: sql`${meals.revision} + 1`,

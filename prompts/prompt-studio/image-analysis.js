@@ -2,6 +2,12 @@
 // [OUTPUT]: 提供图片分析、提示词版本选择和结果展示。
 // [POS]: 工作台图片分析页，默认使用服务端内置提示词。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
+window.mealEnergy = (n, grams) => {
+  const label = n.label_per_100g;
+  if (label && grams != null) return Math.round(label.value * grams / (label.unit === 'kJ' ? 4.184 : 1)) / 100;
+  if ([n.protein_g, n.carbs_g, n.fat_g].some(v => v == null) || n.alcohol_g === null) return null;
+  return Math.round((4 * (n.protein_g + n.carbs_g) + 9 * n.fat_g + 7 * (n.alcohol_g ?? 0)) * 100) / 100;
+};
 (() => {
   const el = id => document.getElementById(id);
   const storageKey = 'image_analysis_prompts_v39';
@@ -51,7 +57,7 @@
     if (!result || typeof result !== 'object' || Array.isArray(result) || !Array.isArray(result.foods)) throw new Error('返回的 JSON 缺少 foods 数组');
     const cards = result.foods.map(food => {
       const nutrition = food.nutrition || {};
-      const nutrients = [['能量',nutrition.energy_kcal,' kcal'],['碳水',nutrition.carbs_g,' g'],['蛋白质',nutrition.protein_g,' g'],['脂肪',nutrition.fat_g,' g'],['膳食纤维',nutrition.fiber_g,' g']];
+      const nutrients = [['能量',window.mealEnergy(nutrition,food.serving_g),' kcal'],['碳水',nutrition.carbs_g,' g'],['蛋白质',nutrition.protein_g,' g'],['脂肪',nutrition.fat_g,' g'],['膳食纤维',nutrition.fiber_g,' g']];
       return `<article class="box" style="margin-top:12px"><h2>${value(food.name)}</h2><div class="mu sm">${value(label("foods", food.category))} · ${value(quantity(food.quantity))} · ${value(food.serving_g,' g')}</div><h3>营养估算</h3><div class="ing">${nutrients.map(([label,n,unit]) => `<div class="it"><span>${label}</span><b>${value(n,unit)}</b></div>`).join('')}</div><h3>食材</h3><div>${Array.isArray(food.ingredients) && food.ingredients.length ? food.ingredients.map(i => `<span class="chip">${value(i.name)}${i.role ? `（${escape(i.role)}）` : ''} · ${value(label("ingredients", i.category))}${i.estimated_grams != null ? ` · ≈${escape(i.estimated_grams)}g` : ''}</span>`).join('') : '<span class="mu">未识别到食材</span>'}</div><h3>烹饪方式</h3><div><span class="chip">${value(label("methods", food.cooking_method))}</span></div></article>`;
     }).join('');
     el('image-result').innerHTML = `<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span class="chip">${result.edible === true ? '可食用' : result.edible === false ? '未分析出食物' : '状态未知'}</span>${result.foods.length ? '<button type="button" class="ghost" id="image-to-edit">变更此食记（去对话修改）</button>' : ''}</div><h2>${value(result.name)}</h2><p>${value(result.summary)}</p><div class="mu sm">识别到 ${result.foods.length} 项食物</div></div>${cards}<details style="margin-top:12px"><summary>查看原始 JSON</summary><pre>${escape(JSON.stringify(result,null,2))}</pre></details>`;
@@ -79,7 +85,7 @@
     finally { controller = null; el('image-go').disabled = false; el('image-stop').hidden = true; }
   };
   (async () => {
-    try { const response = await fetch('/prompts/food-image-nutrition-prompt-v1.2.1.md'); if (!response.ok) throw new Error('HTTP ' + response.status); const text = await response.text(); let saved = []; try { saved = JSON.parse(localStorage.getItem(storageKey) || '[]'); if (!Array.isArray(saved)) saved = []; } catch (_) {} versions = [{id:'builtin',name:'v1.2.1（内置）',text}, ...saved.filter(v => v && v.id && typeof v.text === 'string')]; selected = 'builtin'; if (!versions.some(v => v.id === selected)) selected = 'builtin'; showVersion(); }
+    try { const response = await fetch('/prompts/food-image-nutrition-prompt-v1.3.2.md'); if (!response.ok) throw new Error('HTTP ' + response.status); const text = await response.text(); let saved = []; try { saved = JSON.parse(localStorage.getItem(storageKey) || '[]'); if (!Array.isArray(saved)) saved = []; } catch (_) {} versions = [{id:'builtin',name:'v1.3.1（内置）',text}, ...saved.filter(v => v && v.id && typeof v.text === 'string')]; selected = 'builtin'; if (!versions.some(v => v.id === selected)) selected = 'builtin'; showVersion(); }
     catch (error) { el('ip-status').textContent = '提示词加载失败：' + error.message + '。请通过本地服务打开页面。'; el('image-go').disabled = true; }
   })();
 })();
