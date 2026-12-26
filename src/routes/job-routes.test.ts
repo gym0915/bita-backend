@@ -51,6 +51,7 @@ const settings = {
   userMaxActiveJobs: 5,
   recipeJobMaxAttempts: 2,
   userMaxActiveMealJobs: 3,
+  rateLimitEnabled: false,
 }
 
 type Account = { id: string; token: string }

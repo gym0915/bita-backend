@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置，使用 node:fs 读取私钥，使用 node:crypto 校验曲线。
- * [OUTPUT]: 提供 Apple 认证与撤销、开发认证、任务分桶与超时阈值、账号注销轮询间隔、Worker 模型、推送和对象存储配置。
- * [POS]: API 启动门禁校验认证与 Apple 撤销私钥、任务限额、超时扫盘和存储配置。Worker 加载模型、推送、存储和账号注销轮询配置。
+ * [OUTPUT]: 提供 Apple 认证与撤销、开发认证、HTTP 限流与反代开关、任务分桶与超时阈值、账号注销轮询间隔、Worker 模型、推送和对象存储配置。
+ * [POS]: API 启动门禁校验认证与生产禁 mock、Apple 撤销私钥、任务限额、超时扫盘和存储配置。Worker 加载模型、推送、存储和账号注销轮询配置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createPrivateKey } from 'node:crypto'
@@ -70,11 +70,16 @@ export function getAppleRevokeConfig(
   readFileSyncFn: (path: string, encoding: BufferEncoding) => string = (path, encoding) =>
     fs.readFileSync(path, encoding),
 ): AppleRevokeConfig {
+  const envResult = nodeEnvironment.safeParse(settings.NODE_ENV)
+  if (!envResult.success) throw new Error('认证配置无效：NODE_ENV')
   const modeResult = authConfig.shape.APPLE_AUTH_MODE.safeParse(settings.APPLE_AUTH_MODE)
   if (!modeResult.success) throw new Error('认证配置无效：APPLE_AUTH_MODE')
   const mode = modeResult.data
   if (mode === 'disabled') return { mode: 'disabled' }
-  if (mode === 'mock') return { mode: 'mock' }
+  if (mode === 'mock') {
+    if (envResult.data === 'production') throw new Error('认证配置无效：APPLE_AUTH_MODE')
+    return { mode: 'mock' }
+  }
 
   const normalizedSettings = {
     APPLE_TEAM_ID: settings.APPLE_TEAM_ID,
@@ -210,9 +215,19 @@ export function getDevUserConfig(settings = env()) {
     const fields = auth.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`认证配置无效：${fields.join(', ')}`)
   }
+  if (auth.data.NODE_ENV === 'production' && auth.data.APPLE_AUTH_MODE === 'mock') {
+    throw new Error('认证配置无效：APPLE_AUTH_MODE')
+  }
   const appleAllowedAudiences = auth.data.APPLE_ALLOWED_AUDIENCES
   if (auth.data.APPLE_AUTH_MODE === 'apple' && !appleAllowedAudiences.length)
     throw new Error('认证配置无效：APPLE_ALLOWED_AUDIENCES')
+  if (
+    auth.data.NODE_ENV === 'production' &&
+    auth.data.APPLE_AUTH_MODE === 'apple' &&
+    new URL(auth.data.APPLE_JWKS_URL).protocol !== 'https:'
+  ) {
+    throw new Error('认证配置无效：APPLE_JWKS_URL')
+  }
   return {
     appleAuthMode: auth.data.APPLE_AUTH_MODE,
     appleAllowedAudiences,
@@ -234,6 +249,11 @@ const observabilityConfig = z.object({
   APP_VERSION: z.string().trim().min(1).optional(),
   GIT_SHA: z.string().trim().min(1).optional(),
   METRICS_AUTH_TOKEN: z.string().trim().min(1).optional(),
+})
+
+const httpSecurityConfig = z.object({
+  RATE_LIMIT_ENABLED: z.enum(['true', 'false']).default('true'),
+  TRUST_PROXY: z.enum(['true', 'false']).default('true'),
 })
 
 export function parseAllowedBundleIds(raw?: string): string[] {
@@ -260,6 +280,7 @@ export type PushConfig =
     }
 
 const pushBaseConfig = z.object({
+  NODE_ENV: nodeEnvironment,
   PUSH_MODE: z.enum(['disabled', 'mock', 'apns']).default('disabled'),
   PUSH_POLL_INTERVAL_MS: integer(200, 60_000).prefault('2000'),
 })
@@ -283,7 +304,10 @@ export function getPushConfig(
 ): PushConfig {
   const base = parseWorkerEnv(pushBaseConfig, settings)
   if (base.PUSH_MODE === 'disabled') return { mode: 'disabled' }
-  if (base.PUSH_MODE === 'mock') return { mode: 'mock', pollIntervalMs: base.PUSH_POLL_INTERVAL_MS }
+  if (base.PUSH_MODE === 'mock') {
+    if (base.NODE_ENV === 'production') throw new Error('Worker 配置无效：PUSH_MODE')
+    return { mode: 'mock', pollIntervalMs: base.PUSH_POLL_INTERVAL_MS }
+  }
 
   const apns = parseWorkerEnv(apnsEnvConfig, settings)
   let privateKeyPem: string
@@ -348,6 +372,11 @@ export function getConfig(
     const fields = observability.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`可观测性配置无效：${fields.join(', ')}`)
   }
+  const httpSecurity = httpSecurityConfig.safeParse(settings)
+  if (!httpSecurity.success) {
+    const fields = httpSecurity.error.issues.map((issue) => issue.path.join('.'))
+    throw new Error(`HTTP 安全配置无效：${fields.join(', ')}`)
+  }
   return {
     ...devUser,
     appleTeamId: appleRevoke.mode === 'apple' ? appleRevoke.teamId : undefined,
@@ -358,6 +387,8 @@ export function getConfig(
     port: Number(rawPort),
     appVersion: observability.data.APP_VERSION ?? observability.data.GIT_SHA ?? 'dev',
     metricsAuthToken: observability.data.METRICS_AUTH_TOKEN,
+    rateLimitEnabled: httpSecurity.data.RATE_LIMIT_ENABLED === 'true',
+    trustProxy: httpSecurity.data.TRUST_PROXY === 'true',
     userMaxActiveJobs: jobs.data.USER_MAX_ACTIVE_RECIPE_JOBS ?? jobs.data.USER_MAX_ACTIVE_JOBS,
     userMaxActiveMealJobs: jobs.data.USER_MAX_ACTIVE_MEAL_JOBS,
     mealJobMaxAttempts: jobs.data.MEAL_JOB_MAX_ATTEMPTS,

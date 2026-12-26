@@ -7,7 +7,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose'
-import { APPLE_CLIENT_ID_DEFAULT, getAccountDeletionConfig, getConfig, getWorkerConfig } from '../config.js'
+import {
+  APPLE_CLIENT_ID_DEFAULT,
+  getAccountDeletionConfig,
+  getAppleRevokeConfig,
+  getConfig,
+  getWorkerConfig,
+} from '../config.js'
 import { AppError } from '../lib/errors.js'
 import { APPLE_REVOKE_URL_DEFAULT, APPLE_TOKEN_URL_DEFAULT, createAppleRevokeClient } from './apple-revoke-client.js'
 
@@ -42,7 +48,7 @@ function expectAppErrorCode(code: AppError['code']) {
 // 配置与启动门禁测试
 // =============================================================================
 
-test('APPLE_AUTH_MODE 为 disabled 或 mock 时无需 Apple 撤销私钥配置', () => {
+test('APPLE_AUTH_MODE 为 disabled 或非生产 mock 时无需 Apple 撤销私钥配置，生产环境禁止 mock 与明文 JWKS', () => {
   const disabled = getConfig(baseApiEnv)
   assert.equal(disabled.appleAuthMode, 'disabled')
   assert.equal(disabled.appleClientId, APPLE_CLIENT_ID_DEFAULT)
@@ -50,10 +56,28 @@ test('APPLE_AUTH_MODE 为 disabled 或 mock 时无需 Apple 撤销私钥配置',
   assert.equal(disabled.appleKeyId, undefined)
   assert.equal(disabled.applePrivateKeyPem, undefined)
 
-  const mock = getConfig({ ...baseApiEnv, APPLE_AUTH_MODE: 'mock' })
+  const mock = getConfig({ ...baseApiEnv, NODE_ENV: 'test', APPLE_AUTH_MODE: 'mock' })
   assert.equal(mock.appleAuthMode, 'mock')
   assert.equal(mock.appleClientId, APPLE_CLIENT_ID_DEFAULT)
   assert.equal(mock.applePrivateKeyPem, undefined)
+
+  // 缺省 NODE_ENV（默认 production）或显式 production 必须拒绝 mock
+  assert.throws(() => getConfig({ ...baseApiEnv, APPLE_AUTH_MODE: 'mock' }), /APPLE_AUTH_MODE/)
+  assert.throws(() => getConfig({ ...baseApiEnv, NODE_ENV: 'production', APPLE_AUTH_MODE: 'mock' }), /APPLE_AUTH_MODE/)
+  assert.throws(() => getAppleRevokeConfig({ APPLE_AUTH_MODE: 'mock' }), /APPLE_AUTH_MODE/)
+  assert.throws(() => getAppleRevokeConfig({ NODE_ENV: 'production', APPLE_AUTH_MODE: 'mock' }), /APPLE_AUTH_MODE/)
+
+  // 生产环境 APPLE_AUTH_MODE=apple 禁止明文 http:// JWKS
+  assert.throws(
+    () =>
+      getConfig({
+        ...baseApiEnv,
+        NODE_ENV: 'production',
+        APPLE_AUTH_MODE: 'apple',
+        APPLE_JWKS_URL: 'http://127.0.0.1:9000/jwks',
+      }),
+    /APPLE_JWKS_URL/,
+  )
 })
 
 test('APPLE_AUTH_MODE=apple 强制校验独立 Apple 撤销配置，不回退 APNs 且支持 Base64/文件加载', async () => {
