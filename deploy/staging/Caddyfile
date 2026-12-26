@@ -17,6 +17,9 @@ staging-api.bita.net.cn {
     path /api/v1/* /health/live
   }
   handle @allowed {
+    request_body {
+      max_size 5MB
+    }
     reverse_proxy 127.0.0.1:8001 {
       header_up Host {host}
       header_up X-Real-IP {remote_host}

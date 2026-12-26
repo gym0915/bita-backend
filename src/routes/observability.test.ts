@@ -267,3 +267,37 @@ test('健康检查与 /metrics 端点校验版本、DB 就绪超时、内网鉴�
     assert.ok(metricsText.includes(metricName), `缺少指标 ${metricName}`)
   }
 })
+
+test('createApp 默认启用请求体上限（413）与未认证接口限流（429）', async () => {
+  const guardedApp = createApp({
+    db,
+    settings: {
+      ...settings,
+      rateLimits: { auth: { windowMs: 60_000, max: 2 } },
+    },
+    enqueueRecipeJob: async () => {},
+  })
+
+  // 未认证大请求体在反序列化前被 413 拦截
+  const oversize = await guardedApp.request('/api/v1/auth/apple', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Real-IP': '198.51.100.77' },
+    body: JSON.stringify({ identityToken: 'a'.repeat(70 * 1024), rawNonce: 'n', installationId: 'i' }),
+  })
+  assert.equal(oversize.status, 413)
+  assert.equal(((await oversize.json()) as { code: string }).code, 'PAYLOAD_TOO_LARGE')
+
+  // 超过单 IP 限额后返回 429 与 Retry-After
+  const req = () =>
+    guardedApp.request('/api/v1/auth/apple', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Real-IP': '198.51.100.88' },
+      body: JSON.stringify({ identityToken: 't', rawNonce: 'n', installationId: 'i' }),
+    })
+  assert.notEqual((await req()).status, 429)
+  assert.notEqual((await req()).status, 429)
+  const limited = await req()
+  assert.equal(limited.status, 429)
+  assert.ok(Number(limited.headers.get('Retry-After')) >= 1)
+  assert.equal(((await limited.json()) as { code: string }).code, 'RATE_LIMITED')
+})
