@@ -10,6 +10,11 @@ import { fileURLToPath } from 'node:url'
 
 const DEFAULT_COOLDOWN_MS = 15 * 60 * 1000
 const DEFAULT_REQUEST_TIMEOUT_MS = 5000
+const DEFAULT_BALANCE_WARN_CNY = 20
+const DEFAULT_BALANCE_CRITICAL_CNY = 5
+const DEFAULT_DAILY_TOKEN_WARN = 2_000_000
+const DEFAULT_MONTHLY_TOKEN_WARN = 30_000_000
+const SEVERITY_RANK = { P2: 1, P1: 2 }
 
 /**
  * 解析 Prometheus 文本格式指标为按指标名分组的样本数组。
@@ -55,10 +60,27 @@ function sumMetric(metrics, name, predicate = () => true) {
 }
 
 /**
- * 按 Story 7.5 定义的 SLO 阈值判定当前告警项。
- * @param {{ readyOk: boolean, readyConsecutiveFailures: number, metrics: Map<string, Array<{ labels: Record<string, string>, value: number }>> | null }} input
+ * 按 Story 7.5 定义的 SLO 阈值及模型额度/预算阈值判定当前告警项。
+ * @param {{
+ *   readyOk: boolean,
+ *   readyConsecutiveFailures: number,
+ *   metrics: Map<string, Array<{ labels: Record<string, string>, value: number }>> | null,
+ *   providerBalance?: { provider: string, currency: string, balance: number, isAvailable: boolean } | null,
+ *   thresholds?: { balanceWarnCny?: number, balanceCriticalCny?: number, dailyTokenWarn?: number, monthlyTokenWarn?: number },
+ * }} input
  */
-export function evaluateSloAlerts({ readyOk, readyConsecutiveFailures, metrics }) {
+export function evaluateSloAlerts({
+  readyOk,
+  readyConsecutiveFailures,
+  metrics,
+  providerBalance = null,
+  thresholds = {},
+}) {
+  const balanceWarnCny = thresholds.balanceWarnCny ?? DEFAULT_BALANCE_WARN_CNY
+  const balanceCriticalCny = thresholds.balanceCriticalCny ?? DEFAULT_BALANCE_CRITICAL_CNY
+  const dailyTokenWarn = thresholds.dailyTokenWarn ?? DEFAULT_DAILY_TOKEN_WARN
+  const monthlyTokenWarn = thresholds.monthlyTokenWarn ?? DEFAULT_MONTHLY_TOKEN_WARN
+
   const firing = new Map()
   const evaluableKeys = new Set(['api_ready_unavailable'])
 
@@ -76,6 +98,9 @@ export function evaluateSloAlerts({ readyOk, readyConsecutiveFailures, metrics }
     evaluableKeys.add('worker_failure_rate_high')
     evaluableKeys.add('job_queue_wait_high')
     evaluableKeys.add('sync_conflict_rate_high')
+    evaluableKeys.add('ai_quota_exhausted')
+    evaluableKeys.add('ai_tokens_daily_high')
+    evaluableKeys.add('ai_tokens_monthly_high')
 
     const http2xx = sumMetric(metrics, 'bita_http_requests_5m_total', (l) => l.status_class === '2xx')
     const http4xx = sumMetric(metrics, 'bita_http_requests_5m_total', (l) => l.status_class === '4xx')
@@ -129,6 +154,62 @@ export function evaluateSloAlerts({ readyOk, readyConsecutiveFailures, metrics }
         summary: `1h 变更 ${syncTotal} 条中冲突 ${syncConflict} 条 (${ratePct}% > 20%)`,
       })
     }
+
+    const quotaExhausted15m = sumMetric(metrics, 'bita_ai_quota_exhausted_15m_total')
+    if (quotaExhausted15m >= 1) {
+      firing.set('ai_quota_exhausted', {
+        key: 'ai_quota_exhausted',
+        severity: 'P1',
+        title: 'AI 模型额度已耗尽',
+        summary: `近 15m 出现 ${quotaExhausted15m} 次模型余额/配额不足错误，请立即检查充值`,
+      })
+    }
+
+    const tokens24h = sumMetric(metrics, 'bita_ai_tokens_24h_total')
+    if (dailyTokenWarn > 0 && tokens24h > dailyTokenWarn) {
+      const usedWan = (tokens24h / 10_000).toFixed(1)
+      const limitWan = (dailyTokenWarn / 10_000).toFixed(0)
+      firing.set('ai_tokens_daily_high', {
+        key: 'ai_tokens_daily_high',
+        severity: 'P2',
+        title: 'AI 单日 Token 消耗超预警阈值',
+        summary: `近 24h 已消耗 ${usedWan} 万 Token (> ${limitWan} 万)，请核查用量或异常刷量`,
+      })
+    }
+
+    const tokensMonth = sumMetric(metrics, 'bita_ai_tokens_month_total')
+    if (monthlyTokenWarn > 0 && tokensMonth > monthlyTokenWarn) {
+      const usedWan = (tokensMonth / 10_000).toFixed(1)
+      const limitWan = (monthlyTokenWarn / 10_000).toFixed(0)
+      firing.set('ai_tokens_monthly_high', {
+        key: 'ai_tokens_monthly_high',
+        severity: 'P2',
+        title: 'AI 当月 Token 消耗超预算阈值',
+        summary: `本月累计已消耗 ${usedWan} 万 Token (> ${limitWan} 万)，请注意月度预算控制`,
+      })
+    }
+  }
+
+  if (providerBalance) {
+    evaluableKeys.add('ai_balance_low')
+    const providerName = providerBalance.provider === 'deepseek' ? 'DeepSeek' : providerBalance.provider
+    const unit = providerBalance.currency === 'CNY' ? '¥' : `${providerBalance.currency} `
+    const formatted = providerBalance.balance.toFixed(2)
+    if (!providerBalance.isAvailable || providerBalance.balance < balanceCriticalCny) {
+      firing.set('ai_balance_low', {
+        key: 'ai_balance_low',
+        severity: 'P1',
+        title: `${providerName} 账户余额告急`,
+        summary: `当前可用余额 ${unit}${formatted} (< ${unit}${balanceCriticalCny}，可用=${providerBalance.isAvailable})，请立即充值`,
+      })
+    } else if (providerBalance.balance < balanceWarnCny) {
+      firing.set('ai_balance_low', {
+        key: 'ai_balance_low',
+        severity: 'P2',
+        title: `${providerName} 账户余额偏低`,
+        summary: `当前可用余额 ${unit}${formatted} (< ${unit}${balanceWarnCny})，建议尽快充值`,
+      })
+    }
   }
 
   return { firing, evaluableKeys }
@@ -136,23 +217,34 @@ export function evaluateSloAlerts({ readyOk, readyConsecutiveFailures, metrics }
 
 /**
  * 结合冷却时间计算本次需发出的触发或恢复通知，并返回最新状态快照。
+ * 当已有告警的严重级别升级（如 P2 -> P1）时，不受冷却期限制并立即告警。
  */
 export function reconcileAlertState({
   previousState,
   readyOk,
   metrics,
+  providerBalance = null,
+  thresholds = {},
   nowMs = Date.now(),
   cooldownMs = DEFAULT_COOLDOWN_MS,
 }) {
   const readyConsecutiveFailures = readyOk ? 0 : (previousState.readyConsecutiveFailures ?? 0) + 1
-  const { firing, evaluableKeys } = evaluateSloAlerts({ readyOk, readyConsecutiveFailures, metrics })
+  const { firing, evaluableKeys } = evaluateSloAlerts({
+    readyOk,
+    readyConsecutiveFailures,
+    metrics,
+    providerBalance,
+    thresholds,
+  })
 
   const activeAlerts = { ...(previousState.activeAlerts ?? {}) }
   const notifications = []
 
   for (const [key, alert] of firing.entries()) {
     const existing = activeAlerts[key]
-    if (!existing || nowMs - existing.lastNotifiedAt >= cooldownMs) {
+    const escalated =
+      Boolean(existing) && (SEVERITY_RANK[alert.severity] ?? 0) > (SEVERITY_RANK[existing.severity] ?? 0)
+    if (!existing || escalated || nowMs - existing.lastNotifiedAt >= cooldownMs) {
       notifications.push({ status: 'firing', ...alert })
       activeAlerts[key] = {
         lastNotifiedAt: nowMs,
@@ -246,13 +338,83 @@ async function sendWebhook(webhookUrl, envName, notification, nowIso) {
   }
 }
 
+/**
+ * 模型余额查询适配器注册表（后续接入 Qwen 等供应商时只需追加同名适配器）。
+ */
+async function fetchDeepSeekBalance({ baseUrl, apiKey }) {
+  const endpoint = `${baseUrl.replace(/\/$/, '')}/user/balance`
+  const res = await fetchWithTimeout(endpoint, {
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: 'application/json',
+    },
+  })
+  if (!res.ok) return null
+  const payload = await res.json()
+  const infos = Array.isArray(payload?.balance_infos) ? payload.balance_infos : []
+  const preferred = infos.find((item) => item?.currency === 'CNY') ?? infos[0]
+  if (!preferred) return null
+  const balance = Number(preferred.total_balance)
+  if (!Number.isFinite(balance)) return null
+  return {
+    provider: 'deepseek',
+    currency: String(preferred.currency ?? 'CNY'),
+    balance,
+    isAvailable: Boolean(payload?.is_available),
+  }
+}
+
+const BALANCE_FETCHERS = {
+  deepseek: fetchDeepSeekBalance,
+}
+
+export async function queryProviderBalance({ provider, baseUrl, apiKey }) {
+  if (!provider || provider === 'none' || !apiKey) return null
+  const fetcher = BALANCE_FETCHERS[provider]
+  if (!fetcher) return null
+  try {
+    return await fetcher({ baseUrl, apiKey })
+  } catch {
+    return null
+  }
+}
+
+function parseOptionalNumber(raw, fallback) {
+  if (raw === undefined || raw === null || raw === '') return fallback
+  const num = Number(raw)
+  return Number.isFinite(num) ? num : fallback
+}
+
 export async function runProbe(options = {}) {
   const baseUrl = (options.baseUrl ?? process.env.ALERT_BASE_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '')
   const metricsToken = options.metricsToken ?? process.env.METRICS_AUTH_TOKEN
   const webhookUrl = options.webhookUrl ?? process.env.ALERT_WEBHOOK_URL
   const stateFile = options.stateFile ?? process.env.ALERT_STATE_FILE ?? '/tmp/bita-alert-probe-state.json'
   const envName = options.envName ?? process.env.ALERT_ENV_NAME ?? 'prod'
-  const cooldownMs = Number(options.cooldownMs ?? process.env.ALERT_COOLDOWN_MS ?? DEFAULT_COOLDOWN_MS)
+  const cooldownMs = parseOptionalNumber(options.cooldownMs ?? process.env.ALERT_COOLDOWN_MS, DEFAULT_COOLDOWN_MS)
+  const balanceProvider = (options.balanceProvider ?? process.env.ALERT_BALANCE_PROVIDER ?? 'deepseek')
+    .trim()
+    .toLowerCase()
+  const deepseekApiKey = options.deepseekApiKey ?? process.env.DEEPSEEK_API_KEY
+  const deepseekBaseUrl = options.deepseekBaseUrl ?? process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com'
+  const thresholds = {
+    balanceWarnCny: parseOptionalNumber(
+      options.balanceWarnCny ?? process.env.ALERT_BALANCE_WARN_CNY,
+      DEFAULT_BALANCE_WARN_CNY,
+    ),
+    balanceCriticalCny: parseOptionalNumber(
+      options.balanceCriticalCny ?? process.env.ALERT_BALANCE_CRITICAL_CNY,
+      DEFAULT_BALANCE_CRITICAL_CNY,
+    ),
+    dailyTokenWarn: parseOptionalNumber(
+      options.dailyTokenWarn ?? process.env.ALERT_DAILY_TOKEN_WARN,
+      DEFAULT_DAILY_TOKEN_WARN,
+    ),
+    monthlyTokenWarn: parseOptionalNumber(
+      options.monthlyTokenWarn ?? process.env.ALERT_MONTHLY_TOKEN_WARN,
+      DEFAULT_MONTHLY_TOKEN_WARN,
+    ),
+  }
   const nowMs = options.nowMs ?? Date.now()
   const nowIso = new Date(nowMs).toISOString()
 
@@ -275,11 +437,19 @@ export async function runProbe(options = {}) {
     metrics = null
   }
 
+  const providerBalance = await queryProviderBalance({
+    provider: balanceProvider,
+    baseUrl: deepseekBaseUrl,
+    apiKey: deepseekApiKey,
+  })
+
   const previousState = await loadState(stateFile)
   const { nextState, notifications } = reconcileAlertState({
     previousState,
     readyOk,
     metrics,
+    providerBalance,
+    thresholds,
     nowMs,
     cooldownMs,
   })
@@ -289,7 +459,7 @@ export async function runProbe(options = {}) {
   }
 
   await saveState(stateFile, nextState)
-  return { readyOk, notifications, nextState }
+  return { readyOk, notifications, nextState, providerBalance }
 }
 
 const isEntrypoint = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
