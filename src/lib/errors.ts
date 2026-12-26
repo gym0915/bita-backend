@@ -44,6 +44,8 @@ export const errors = {
   MEDIA_VERIFICATION_FAILED: { status: 422, message: '媒体文件核验失败' },
   MEDIA_IN_USE: { status: 409, message: '媒体资产仍被引用，无法删除' },
   DEVICE_NOT_FOUND: { status: 404, message: '设备登记不存在' },
+  PAYLOAD_TOO_LARGE: { status: 413, message: '请求体过大' },
+  RATE_LIMITED: { status: 429, message: '请求过于频繁，请稍后再试' },
   NOT_FOUND: { status: 404, message: '接口不存在' },
   INTERNAL_ERROR: { status: 500, message: '服务暂不可用' },
 } as const

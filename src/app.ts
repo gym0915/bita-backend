@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用数据库、AI 任务入队、超时阈值、认证配置、指标收集器和可选对象存储。
- * [OUTPUT]: 组装 requestId 追踪、结构化日志、鉴权、账号注销、任务、食记重置、同步、媒体、指标与健康检查路由。
+ * [OUTPUT]: 组装 requestId 追踪、结构化日志、限流与请求体体积上限、鉴权、账号注销、任务、食记重置、同步、媒体、指标与健康检查路由。
  * [POS]: HTTP 入口为各业务服务注入仓储、指标回调与超时懒判定。日志只记录注册路径、状态码、账号与耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -14,7 +14,9 @@ import { AppError } from './lib/errors.js'
 import { apiLogger } from './lib/logger.js'
 import { createMetricsCollector, type MetricsCollector } from './lib/metrics.js'
 import { createS3ObjectStorage, type ObjectStorage } from './lib/object-storage.js'
+import { createApiBodyLimitMiddleware, type HttpBodyLimits } from './middleware/body-limit.js'
 import { errorResponse, handleError } from './middleware/error-handler.js'
+import { createApiRateLimitMiddleware, type HttpRateLimits } from './middleware/rate-limit.js'
 import { createRequestIdMiddleware, type RequestIdEnv } from './middleware/request-id.js'
 import { createAccountDeletionRepository } from './repositories/account-deletion-repository.js'
 import { createAuthRepository } from './repositories/auth-repository.js'
@@ -79,6 +81,10 @@ export function createApp({
     Parameters<typeof createJobService>[1] & {
       appVersion?: string
       metricsAuthToken?: string
+      rateLimitEnabled?: boolean
+      trustProxy?: boolean
+      rateLimits?: Partial<HttpRateLimits>
+      bodyLimits?: HttpBodyLimits
       jobQueueTimeoutMs?: number
       jobProcessingStaleMs?: number
       apnsAllowedBundleIds?: readonly string[]
@@ -161,6 +167,16 @@ export function createApp({
     const body = await metrics.renderPrometheusMetrics()
     return c.text(body, 200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' })
   })
+
+  app.use(
+    '/api/v1/*',
+    createApiRateLimitMiddleware({
+      enabled: settings.rateLimitEnabled ?? true,
+      trustProxy: settings.trustProxy ?? true,
+      limits: settings.rateLimits,
+    }),
+  )
+  app.use('/api/v1/*', createApiBodyLimitMiddleware(settings.bodyLimits))
 
   app.route('/api/v1', createAuthRoutes(auth, settings.devAuthEnabled))
   app.route('/api/v1', createAccountDeletionRoutes(auth, accountDeletion))

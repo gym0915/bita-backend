@@ -6,7 +6,7 @@
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 const DEFAULT_COOLDOWN_MS = 15 * 60 * 1000
 const DEFAULT_REQUEST_TIMEOUT_MS = 5000
@@ -292,7 +292,7 @@ export async function runProbe(options = {}) {
   return { readyOk, notifications, nextState }
 }
 
-const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === pathToFileURL(import.meta.url).pathname
+const isEntrypoint = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
 if (isEntrypoint) {
   runProbe()
