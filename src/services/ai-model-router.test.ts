@@ -91,3 +91,19 @@ test('最后一次重试时所有任务均强制关闭推理（reasoningEffort =
     'none',
   )
 })
+
+test('子任务保持默认输出上限，支持按任务覆盖 maxOutputTokens', () => {
+  const routeModel = createAiModelRouter(
+    { ...baseRoute, provider: 'qwen', model: 'qwen3.7-plus', maxOutputTokens: 131_072 },
+    {
+      plating_recognition: { maxOutputTokens: 4_096 },
+      meal_image_analysis: { maxOutputTokens: 32_768 },
+    },
+  )
+
+  assert.equal(routeModel({ ...baseCtx, jobType: 'recipe_generate' }).maxOutputTokens, 131_072)
+  assert.equal(routeModel({ ...baseCtx, jobType: 'plating_recognition' }).maxOutputTokens, 4_096)
+  assert.equal(routeModel({ ...baseCtx, jobType: 'meal_image_analysis' }).maxOutputTokens, 32_768)
+  assert.equal(routeModel({ ...baseCtx, jobType: 'recipe_nutrition' }).maxOutputTokens, 16_384)
+  assert.equal(routeModel({ ...baseCtx, jobType: 'meal_edit' }).maxOutputTokens, 16_384)
+})

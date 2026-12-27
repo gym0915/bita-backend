@@ -423,7 +423,6 @@ test('食记换图和改摆盘保留营养历史，冲突与墓碑保护跨账�
       {
         id: randomUUID(),
         name: '番茄',
-        category: null,
         emoji: null,
         quantityText: null,
         estimatedGrams: 150,

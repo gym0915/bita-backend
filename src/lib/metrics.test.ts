@@ -31,6 +31,7 @@ test('输出完整 Prometheus 文本指标并正确裁剪 5m/1h 滑动窗口', a
       },
     ],
     pushDeliveries: { sent: 8, skipped: 2, failed: 1, unregistered: 1 },
+    aiUsage: { quotaExhausted15m: 2, tokens24h: 2_350_000, tokensMonth: 18_500_000 },
   }
 
   const metrics = createMetricsCollector({
@@ -81,6 +82,9 @@ test('输出完整 Prometheus 文本指标并正确裁剪 5m/1h 滑动窗口', a
   assert.match(text1, /bita_sync_push_mutations_total\{entity_type="meal",status="conflict"\} 1/)
   assert.match(text1, /bita_sync_push_mutations_1h_total\{status="conflict"\} 1/)
   assert.match(text1, /bita_push_deliveries_total\{status="unregistered"\} 1/)
+  assert.match(text1, /bita_ai_quota_exhausted_15m_total 2/)
+  assert.match(text1, /bita_ai_tokens_24h_total 2350000/)
+  assert.match(text1, /bita_ai_tokens_month_total 18500000/)
 
   // 10s 缓存期内再次渲染不重复查库
   await metrics.renderPrometheusMetrics(t0 + 255_000)

@@ -23,7 +23,7 @@ export function isFinalRetry(attemptNumber?: number, maxAttempts?: number): bool
   return attemptNumber !== undefined && maxAttempts !== undefined && attemptNumber > 1 && attemptNumber >= maxAttempts
 }
 
-type ModelOverride = Partial<Pick<RecipeModelRoute, 'model' | 'reasoningEffort'>>
+type ModelOverride = Partial<Pick<RecipeModelRoute, 'model' | 'reasoningEffort' | 'maxOutputTokens'>>
 type MealRoutes = Partial<Record<Exclude<AiJobType, 'recipe_generate' | 'recipe_triage'>, ModelOverride>>
 const mealDefaults = {
   meal_image_analysis: { temperature: 0.2, maxOutputTokens: 16_384 },
@@ -46,6 +46,7 @@ export function createAiModelRouter(route: AiModelRoute, overrides: MealRoutes =
       ...defaults,
       model: overrides[jobType]?.model ?? route.model,
       reasoningEffort: fallbackNoReasoning ? 'none' : (overrides[jobType]?.reasoningEffort ?? defaultReasoning),
+      maxOutputTokens: overrides[jobType]?.maxOutputTokens ?? defaults.maxOutputTokens,
     }
   }
 }

@@ -149,7 +149,6 @@ function makeSnapshot(): MealNutritionSnapshot {
       {
         id: randomUUID(),
         name: '米饭',
-        category: null,
         emoji: null,
         quantityText: '一碗',
         estimatedGrams: 150,

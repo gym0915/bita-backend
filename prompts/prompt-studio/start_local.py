@@ -15,10 +15,8 @@ if str(PROMPTS_DIR) not in sys.path:
 import render_prompt
 
 PROMPTS = {
-    '/prompts/recipe-structuring-prompt-v1.2.0.md': PROMPTS_DIR / 'recipe-structuring-prompt-v1.2.0.md',
-    '/prompts/food-image-nutrition-prompt-v1.3.2.md': PROMPTS_DIR / 'food-image-nutrition-prompt-v1.3.2.md',
-    '/prompts/recipe-data-nutrition-prompt-v1.2.0.md': PROMPTS_DIR / 'recipe-data-nutrition-prompt-v1.2.0.md',
-    '/prompts/food-edit-prompt-v1.1.2.md': PROMPTS_DIR / 'food-edit-prompt-v1.1.2.md',
+    f'/prompts/{cfg["out"].name}': cfg['out']
+    for cfg in render_prompt.TARGETS.values()
 }
 
 
@@ -163,5 +161,5 @@ if __name__ == '__main__':
     parser.add_argument('--port', type=int, default=8788)
     port = parser.parse_args().port
     server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
-    print(f'有谱提示词工作台已启动：http://127.0.0.1:{port}', flush=True)
+    print(f'食不食提示词工作台已启动：http://127.0.0.1:{port}', flush=True)
     server.serve_forever()

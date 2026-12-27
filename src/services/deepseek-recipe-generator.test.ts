@@ -201,6 +201,7 @@ test('心跳和推理分片刷新空闲计时，总超时仍会中止请求', as
 
 for (const [status, code, retryable] of [
   [401, 'AI_AUTH_FAILED', false],
+  [402, 'AI_QUOTA_EXHAUSTED', false],
   [403, 'AI_AUTH_FAILED', false],
   [400, 'AI_BAD_REQUEST', false],
   [422, 'AI_BAD_REQUEST', false],
@@ -215,6 +216,37 @@ for (const [status, code, retryable] of [
     )
   })
 }
+
+test('HTTP 429/403 响应体含余额不足关键词时识别为不可重试的 AI_QUOTA_EXHAUSTED', async () => {
+  await checkError(
+    generate(
+      async () =>
+        new Response(JSON.stringify({ error: { code: 'insufficient_balance', message: 'Insufficient Balance' } }), {
+          status: 429,
+          headers,
+        }),
+    ),
+    'AI_QUOTA_EXHAUSTED',
+    { retryable: false },
+  )
+  await checkError(
+    generate(
+      async () =>
+        new Response(
+          JSON.stringify({
+            code: 'Arrearage',
+            message: 'Access denied, please make sure your account is in good standing.',
+          }),
+          {
+            status: 403,
+            headers,
+          },
+        ),
+    ),
+    'AI_QUOTA_EXHAUSTED',
+    { retryable: false },
+  )
+})
 
 test('网络错误仅保留固定错误码', async () => {
   await checkError(

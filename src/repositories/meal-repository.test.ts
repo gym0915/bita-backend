@@ -246,7 +246,6 @@ test('初始营养写入统计列并推进食记版本，普通更新保留权�
       {
         id: randomUUID(),
         name: '燕麦',
-        category: null,
         emoji: null,
         quantityText: null,
         estimatedGrams: 35,
