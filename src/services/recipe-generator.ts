@@ -60,6 +60,7 @@ export type RecipeGenerator = (input: {
 
 export const recipeGenerationErrors = {
   AI_AUTH_FAILED: { retryable: false, userMessage: '食谱整理服务暂不可用，请稍后再试' },
+  AI_QUOTA_EXHAUSTED: { retryable: false, userMessage: '食谱整理服务暂不可用，请稍后再试' },
   AI_BAD_REQUEST: { retryable: false, userMessage: '食谱内容暂时无法整理，请修改后重试' },
   AI_RATE_LIMITED: { retryable: true, userMessage: '当前整理人数较多，请稍后重试' },
   AI_UPSTREAM_ERROR: { retryable: true, userMessage: '食谱整理服务繁忙，请稍后重试' },

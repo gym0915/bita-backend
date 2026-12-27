@@ -107,6 +107,7 @@ function readInput(jobType: MealAiJobType, job: Claimed): MealJobInput | null {
 
 const messages = {
   AI_AUTH_FAILED: '分析服务暂不可用，请稍后再试',
+  AI_QUOTA_EXHAUSTED: '分析服务暂不可用，请稍后再试',
   AI_BAD_REQUEST: '分析请求无效，请检查原内容后重试',
   AI_RATE_LIMITED: '分析服务请求较多，请稍后重试',
   AI_UPSTREAM_ERROR: '分析服务繁忙，请稍后重试',

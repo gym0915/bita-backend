@@ -31,7 +31,55 @@ type DeepSeekEvent = {
   response?: { usage?: DeepSeekUsage }
 }
 
-function httpErrorCode(status: number): RecipeGenerationErrorCode {
+const QUOTA_EXHAUSTED_PATTERNS = [
+  'insufficient_balance',
+  'insufficient_quota',
+  'arrearage',
+  'quota_exceeded',
+  'account_overdue',
+  'balance_not_enough',
+  '余额不足',
+  '欠费',
+] as const
+
+const MAX_ERROR_SNIPPET_BYTES = 4096
+
+function isQuotaExhaustedBody(snippet: string): boolean {
+  if (!snippet) return false
+  const lower = snippet.toLowerCase()
+  return QUOTA_EXHAUSTED_PATTERNS.some((pattern) => lower.includes(pattern))
+}
+
+async function readErrorSnippet(response: Response): Promise<string> {
+  const body = response.body
+  if (!body) return ''
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let collected = ''
+  let bytes = 0
+  try {
+    while (bytes < MAX_ERROR_SNIPPET_BYTES) {
+      const { value, done } = await reader.read()
+      if (done || !value) break
+      const remain = MAX_ERROR_SNIPPET_BYTES - bytes
+      const slice = value.byteLength > remain ? value.subarray(0, remain) : value
+      collected += decoder.decode(slice, { stream: true })
+      bytes += slice.byteLength
+    }
+    collected += decoder.decode()
+    return collected
+  } catch {
+    return collected
+  } finally {
+    void reader.cancel().catch(() => {})
+  }
+}
+
+function httpErrorCode(status: number, bodySnippet = ''): RecipeGenerationErrorCode {
+  if (status === 402) return 'AI_QUOTA_EXHAUSTED'
+  if ((status === 400 || status === 401 || status === 403 || status === 429) && isQuotaExhaustedBody(bodySnippet)) {
+    return 'AI_QUOTA_EXHAUSTED'
+  }
   if (status === 401 || status === 403) return 'AI_AUTH_FAILED'
   if (status === 400 || status === 422) return 'AI_BAD_REQUEST'
   if (status === 429) return 'AI_RATE_LIMITED'
@@ -235,8 +283,8 @@ export async function invokeDeepSeekResponses({
     invocation.providerRequestId = response.headers.get('x-request-id')
     controller.signal.throwIfAborted()
     if (!response.ok) {
-      void response.body?.cancel().catch(() => {})
-      throw failure(httpErrorCode(response.status))
+      const snippet = await readErrorSnippet(response)
+      throw failure(httpErrorCode(response.status, snippet))
     }
     if (!response.body) throw invalidOutput('MISSING_RESPONSE_BODY')
 

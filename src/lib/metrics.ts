@@ -38,6 +38,12 @@ export type DbJobTypeMetrics = {
   workerDurationSum: number
 }
 
+export type DbAiUsageMetrics = {
+  quotaExhausted15m: number
+  tokens24h: number
+  tokensMonth: number
+}
+
 export type DbMetricsSnapshot = {
   jobsByType: DbJobTypeMetrics[]
   pushDeliveries: {
@@ -46,6 +52,7 @@ export type DbMetricsSnapshot = {
     failed: number
     unregistered: number
   }
+  aiUsage?: DbAiUsageMetrics
 }
 
 type HistogramState = {
@@ -78,7 +85,7 @@ function toNum(value: unknown): number {
 }
 
 export async function queryDbMetricsSnapshot(db: Database): Promise<DbMetricsSnapshot> {
-  const [jobsResult, pushResult] = await Promise.all([
+  const [jobsResult, pushResult, aiUsageResult] = await Promise.all([
     db.execute<Record<string, unknown>>(sql`
       SELECT
         job_type,
@@ -121,6 +128,13 @@ export async function queryDbMetricsSnapshot(db: Database): Promise<DbMetricsSna
         COUNT(*) FILTER (WHERE status = 'skipped' AND COALESCE(last_error_code, '') <> 'Unregistered')::int AS skipped
       FROM push_outbox
     `),
+    db.execute<Record<string, unknown>>(sql`
+      SELECT
+        COUNT(*) FILTER (WHERE error_code = 'AI_QUOTA_EXHAUSTED' AND created_at >= now() - interval '15 minutes')::int AS quota_exhausted_15m,
+        COALESCE(SUM(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))) FILTER (WHERE created_at >= now() - interval '24 hours'), 0)::bigint AS tokens_24h,
+        COALESCE(SUM(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))) FILTER (WHERE created_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'), 0)::bigint AS tokens_month
+      FROM prompt_invocations
+    `),
   ])
 
   const jobsByType: DbJobTypeMetrics[] = jobsResult.rows.map((row) => ({
@@ -142,6 +156,7 @@ export async function queryDbMetricsSnapshot(db: Database): Promise<DbMetricsSna
   }))
 
   const pushRow = pushResult.rows[0] ?? {}
+  const aiUsageRow = aiUsageResult.rows[0] ?? {}
   return {
     jobsByType,
     pushDeliveries: {
@@ -149,6 +164,11 @@ export async function queryDbMetricsSnapshot(db: Database): Promise<DbMetricsSna
       skipped: toNum(pushRow.skipped),
       failed: toNum(pushRow.failed),
       unregistered: toNum(pushRow.unregistered),
+    },
+    aiUsage: {
+      quotaExhausted15m: toNum(aiUsageRow.quota_exhausted_15m),
+      tokens24h: toNum(aiUsageRow.tokens_24h),
+      tokensMonth: toNum(aiUsageRow.tokens_month),
     },
   }
 }
@@ -393,6 +413,21 @@ export function createMetricsCollector(options?: {
       for (const status of ['sent', 'skipped', 'failed', 'unregistered'] as const) {
         lines.push(`bita_push_deliveries_total${formatLabels({ status })} ${dbSnapshot.pushDeliveries[status]}`)
       }
+
+      const aiUsage = dbSnapshot.aiUsage ?? { quotaExhausted15m: 0, tokens24h: 0, tokensMonth: 0 }
+      lines.push('# HELP bita_ai_quota_exhausted_15m_total AI quota/balance exhaustion errors in the last 15 minutes.')
+      lines.push('# TYPE bita_ai_quota_exhausted_15m_total gauge')
+      lines.push(`bita_ai_quota_exhausted_15m_total ${aiUsage.quotaExhausted15m}`)
+
+      lines.push('# HELP bita_ai_tokens_24h_total Total AI tokens consumed in the last 24 hours.')
+      lines.push('# TYPE bita_ai_tokens_24h_total gauge')
+      lines.push(`bita_ai_tokens_24h_total ${aiUsage.tokens24h}`)
+
+      lines.push(
+        '# HELP bita_ai_tokens_month_total Total AI tokens consumed in the current calendar month (Asia/Shanghai).',
+      )
+      lines.push('# TYPE bita_ai_tokens_month_total gauge')
+      lines.push(`bita_ai_tokens_month_total ${aiUsage.tokensMonth}`)
 
       return `${lines.join('\n')}\n`
     },
