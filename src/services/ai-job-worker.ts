@@ -4,6 +4,7 @@
  * [POS]: 仅向生成器提交 JPEG、PNG 和 WebP 视觉输入，并传递取消信号。模型结果校验后由仓储提交终态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { ZodError } from 'zod'
 import { matchesImageFileHeader } from '../lib/image-file-header.js'
 import { runWithLogContext } from '../lib/logger.js'
 import type { ObjectStorage } from '../lib/object-storage.js'
@@ -27,8 +28,9 @@ import {
   recipeNutritionInputSchema,
 } from '../schemas/jobs.js'
 import { type MealNutritionSnapshot, mealNutritionSnapshotSchema } from '../schemas/meal-nutrition.js'
+import type { ResponsesInput, ResponsesTextFormat } from './ai-client-shared.js'
+import { invokeAiModel } from './ai-model-client.js'
 import { AiGenerationError, type AiInvocationMetrics, type AiModelRouter } from './ai-model-router.js'
-import { invokeDeepSeekResponses, type ResponsesInput, type ResponsesTextFormat } from './deepseek-responses-client.js'
 import {
   PLATING_JSON_SCHEMA,
   parseMealImageAnalysis,
@@ -70,7 +72,7 @@ export function createResponsesAiGenerator(routeModel: AiModelRouter, fetchImpl 
       ...(attemptNumber !== undefined ? { attemptNumber } : {}),
       ...(maxAttempts !== undefined ? { maxAttempts } : {}),
     })
-    return invokeDeepSeekResponses({
+    return invokeAiModel({
       ...request,
       route,
       idleTimeoutMs: route.idleTimeoutMs,
@@ -367,6 +369,7 @@ export function createAiJobWorker(
         }
 
         let invocation: AiInvocationMetrics | undefined
+        let rawModelContent: unknown
         let output: Parameters<Repository['completeMealJob']>[1]
         if (
           modelJob.jobType === 'recipe_nutrition' &&
@@ -407,6 +410,7 @@ export function createAiJobWorker(
             console.log('====================================================================\n')
           }
           invocation = response.invocation
+          rawModelContent = response.content
           output = parseOutput(modelJob, response.content, invocation, asset, editId)
         } catch (error) {
           if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
@@ -419,6 +423,20 @@ export function createAiJobWorker(
                 validation: error.validation,
                 usage: { inputTokens, outputTokens, reasoningTokens, totalTokens, latencyMs },
               })
+            } else if (error instanceof ZodError) {
+              const issuesWithValues = error.issues.map((issue) => {
+                let actual: unknown = rawModelContent
+                for (const segment of issue.path) {
+                  if (actual !== null && typeof actual === 'object') {
+                    actual = (actual as Record<PropertyKey, unknown>)[segment]
+                  } else {
+                    actual = undefined
+                    break
+                  }
+                }
+                return { path: issue.path, code: issue.code, message: issue.message, actual }
+              })
+              console.error({ name: error.name, issues: issuesWithValues })
             } else if (error instanceof Error) {
               console.error({ name: error.name, message: error.message })
             } else {

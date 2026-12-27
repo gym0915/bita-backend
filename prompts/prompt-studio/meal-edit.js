@@ -42,7 +42,6 @@
       return {
         id: uuid(),
         name: food.name || '未命名食物',
-        category: food.category ?? null,
         emoji: food.emoji ?? null,
         quantity_text: qtyText,
         estimated_grams: food.serving_g ?? null,
@@ -86,7 +85,6 @@
         return {
           id: uuid(),
           name: food.name || '食谱成品',
-          category: food.category ?? null,
           emoji: srcFood?.emoji ?? null,
           quantity_text: '1份',
           estimated_grams: food.serving_g ?? null,
@@ -236,7 +234,7 @@
 
   (async () => {
     try {
-      const res = await fetch('/prompts/food-edit-prompt-v1.1.2.md');
+      const res = await fetch('/prompts/food-edit-prompt-v1.1.3.md');
       if (!res.ok) throw new Error('HTTP ' + res.status);
       el('edit-prompt').value = await res.text();
     } catch (error) { setStatus('提示词加载失败：' + error.message + '。请通过本地服务打开页面。', true); }

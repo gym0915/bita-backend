@@ -86,7 +86,6 @@ function mockContent(job: Request, fault: MockFault | undefined) {
         : [
             {
               name: '番茄炒蛋',
-              category: 'eggs',
               emoji: '🍳',
               cooking_method: 'saute',
               quantity: { value: 1, unit: 'plate', size: null },

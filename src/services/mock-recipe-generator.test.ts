@@ -168,7 +168,7 @@ test('Worker 默认使用 DeepSeek，只校验自己的配置', () => {
     ['DEEPSEEK_TOP_P', '0'],
     ['DEEPSEEK_TOP_P', '1.1'],
     ['DEEPSEEK_MAX_OUTPUT_TOKENS', '1023'],
-    ['DEEPSEEK_MAX_OUTPUT_TOKENS', '65537'],
+    ['DEEPSEEK_MAX_OUTPUT_TOKENS', '131073'],
     ['AI_STREAM_IDLE_TIMEOUT_MS', '4999'],
     ['AI_STREAM_IDLE_TIMEOUT_MS', '180001'],
     ['AI_TOTAL_TIMEOUT_MS', '9999'],
@@ -262,4 +262,66 @@ test('AI 模式优先并隔离视觉 Worker 的存储与场景配置', () => {
   assert.equal(visual.mode, 'llm')
   assert.equal(visual.storage?.bucket, storage.S3_BUCKET)
   assert.deepEqual(visual.mealRoutes?.plating_recognition, { model: '视觉模型', reasoningEffort: 'low' })
+})
+
+test('Worker 支持切换 Qwen 供应商，复用通用参数并隔离供应商模型名', () => {
+  const base = { DATABASE_URL: databaseUrl, AI_PROVIDER: 'qwen' }
+  assert.throws(() => getWorkerConfig(base), /QWEN_API_KEY/)
+  assert.throws(() => getWorkerConfig({ ...base, QWEN_API_KEY: '  ' }), /QWEN_API_KEY/)
+  assert.throws(() => getWorkerConfig({ DATABASE_URL: databaseUrl, AI_PROVIDER: 'unknown' }), /AI_PROVIDER/)
+
+  const qwenDefault = getWorkerConfig({ ...base, QWEN_API_KEY: 'qwen-key' })
+  assert.equal(qwenDefault.mode, 'llm')
+  assert.deepEqual(qwenDefault.route, {
+    provider: 'qwen',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiKey: 'qwen-key',
+    model: 'qwen3.7-plus',
+    reasoningEffort: 'low',
+    temperature: 0.2,
+    topP: 1,
+    maxOutputTokens: 131_072,
+  })
+  assert.deepEqual(qwenDefault.triage, {
+    model: 'qwen3.7-plus',
+    reasoningEffort: 'none',
+    maxOutputTokens: 8192,
+    totalTimeoutMs: 60_000,
+  })
+
+  // 兼容 DASHSCOPE_API_KEY 回退与旧 DEEPSEEK_* 通用调优参数，但避免 DeepSeek 模型名串台到 Qwen
+  const storage = { S3_BUCKET: '测试桶', S3_ACCESS_KEY: 'ak', S3_SECRET_KEY: 'sk' }
+  const qwenCompat = getWorkerConfig(
+    {
+      ...base,
+      ...storage,
+      DASHSCOPE_API_KEY: 'dashscope-key',
+      DEEPSEEK_MODEL: 'deepseek-flash',
+      DEEPSEEK_TRIAGE_MODEL: 'deepseek-triage',
+      DEEPSEEK_PLATING_MODEL: 'deepseek-plating',
+      DEEPSEEK_REASONING_EFFORT: 'high',
+      DEEPSEEK_PLATING_REASONING_EFFORT: 'none',
+      AI_REASONING_EFFORT: 'low',
+      AI_MAX_OUTPUT_TOKENS: '131072',
+      AI_PLATING_MAX_OUTPUT_TOKENS: '4096',
+    },
+    { enableMealJobs: true },
+  )
+  assert.equal(qwenCompat.mode, 'llm')
+  assert.equal(qwenCompat.route.apiKey, 'dashscope-key')
+  assert.equal(qwenCompat.route.model, 'qwen3.7-plus')
+  assert.equal(qwenCompat.route.reasoningEffort, 'low')
+  assert.equal(qwenCompat.route.maxOutputTokens, 131_072)
+  assert.equal(qwenCompat.triage.model, 'qwen3.7-plus')
+  assert.deepEqual(qwenCompat.mealRoutes?.plating_recognition, {
+    model: undefined,
+    reasoningEffort: 'none',
+    maxOutputTokens: 4096,
+  })
+
+  assert.throws(
+    () => getWorkerConfig({ ...base, QWEN_API_KEY: 'k', AI_MAX_OUTPUT_TOKENS: '131073' }),
+    /AI_MAX_OUTPUT_TOKENS/,
+  )
+  assert.throws(() => getWorkerConfig({ ...base, QWEN_API_KEY: 'k', QWEN_BASE_URL: 'ftp://bad' }), /QWEN_BASE_URL/)
 })
