@@ -179,7 +179,6 @@
       food.ingredient_analysis = food.ingredients;
       calculateTotals(food, inputIngredients);
       food.name = snapshot.foods[0].name;
-      food.category = snapshot.foods[0].category;
       food.ingredients = inputIngredients.map((item, i) => ({...item, role: food.ingredient_analysis[i].role}));
       const nutrition = food.nutrition;
       const card = document.createElement('article'); card.className = 'box';
@@ -259,7 +258,7 @@
     } catch (error) { runState = error.name === 'AbortError' ? '已停止' : '失败'; failureReason = error.name === 'AbortError' ? '用户停止' : (error.message || '未知错误'); status(error.name === 'AbortError' ? '已停止' : '分析失败：' + failureReason); }
     finally {
       recordHistory({timestamp, elapsed: Math.round(performance.now() - startedAt), state: runState,
-        prompt: prompt === window.nutritionBuiltinPrompt ? 'v1.2.0' : 'v1.2.0（已编辑）',
+        prompt: prompt === window.nutritionBuiltinPrompt ? 'v1.2.1' : 'v1.2.1（已编辑）',
         model: c.model, think: c.think ? '开 · ' + (['low', 'high'].includes(c.effort) ? c.effort : 'high') : '关',
         tokens, inputTokens, totalTokens, reasoningTokens, cachedTokens, reason: failureReason});
       controller = null; el('nutrition-go').disabled = false; el('nutrition-stop').hidden = true;
@@ -267,7 +266,7 @@
   };
   (async () => {
     try {
-      const response = await fetch('/prompts/recipe-data-nutrition-prompt-v1.2.0.md');
+      const response = await fetch('/prompts/recipe-data-nutrition-prompt-v1.2.1.md');
       if (!response.ok) throw new Error('HTTP ' + response.status);
       el('nutrition-prompt').value = await response.text();
       window.nutritionBuiltinPrompt = el('nutrition-prompt').value.trim();

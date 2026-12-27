@@ -30,7 +30,6 @@ const ingredient = {
 const food = {
   id: randomUUID(),
   name: '蒸鸡蛋',
-  category: null,
   emoji: null,
   quantityText: '半份',
   estimatedGrams: 50,

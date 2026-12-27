@@ -33,7 +33,6 @@ const rawNutrition = z.object({
 const rawItem = z.object({
   id: z.uuid(),
   name: z.string().trim().min(1),
-  category: nullableText,
   emoji: nullableText,
   estimated_eaten_grams: nullableNumber,
   eaten: z.boolean(),
@@ -42,6 +41,7 @@ const rawItem = z.object({
   assumption: nullableText,
 })
 const rawIngredient = rawItem.extend({
+  category: nullableText,
   estimated_retained_grams: nullableNumber,
   role: z.enum(MEAL_INGREDIENT_ROLES).optional(),
 })
@@ -131,7 +131,6 @@ function mapItem(
   const mapped = {
     id: canonicalId(item.id),
     name: item.name,
-    category: item.category,
     emoji: item.emoji,
     estimatedEatenGrams: item.estimated_eaten_grams,
     eaten: item.eaten,
@@ -155,6 +154,7 @@ function mapFood(
     requireValid(role, 'MISSING_INGREDIENT_ROLE', `${path}.ingredients.${index}.role`)
     return {
       ...mapItem(item, canonicalId, !raw.eaten && !isDeleted, baseIngredients.get(canonicalId(item.id))),
+      category: item.category,
       estimatedRetainedGrams: item.estimated_retained_grams,
       isDeleted,
       role,

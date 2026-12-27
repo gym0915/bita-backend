@@ -93,7 +93,6 @@ const recipeMealStepSchema = z.strictObject({
 })
 const recipeMealFoodSchema = z.strictObject({
   name: optionalText,
-  category: optionalText,
   sourceKind: z.literal('recipe'),
   cookingMethods: z.array(z.string()).nullish(),
   ingredients: z.array(recipeMealIngredientSchema),

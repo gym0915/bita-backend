@@ -188,6 +188,7 @@ test('CLI 直接执行 scripts/alert-probe.mjs 会真正运行探针并投递 We
       ALERT_WEBHOOK_URL: `${baseUrl}/webhook`,
       ALERT_STATE_FILE: stateFile,
       ALERT_ENV_NAME: 'staging',
+      ALERT_BALANCE_PROVIDER: 'none',
     },
   })
 
@@ -203,4 +204,90 @@ test('CLI 直接执行 scripts/alert-probe.mjs 会真正运行探针并投递 We
   assert.equal(receivedWebhooks[0].msg_type, 'text')
   assert.equal(receivedWebhooks[0].alert.key, 'job_queue_wait_high')
   assert.equal(receivedWebhooks[0].alert.status, 'firing')
+})
+
+test('模型欠费 P1、日/月 Token 超限 P2 与 DeepSeek 余额低水位 P2->P1 升级告警及恢复', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'bita-probe-ai-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const stateFile = join(dir, 'state.json')
+
+  let metricsBody = [
+    'bita_ai_quota_exhausted_15m_total 1',
+    'bita_ai_tokens_24h_total 2450000',
+    'bita_ai_tokens_month_total 31000000',
+  ].join('\n')
+  let deepSeekBalance = { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '18.50' }] }
+  const sent: Array<{ alert: { key: string; status: string; severity: string } }> = []
+
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, init?: RequestInit) => {
+    const target = String(url)
+    if (target.endsWith('/health/ready')) {
+      return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+    }
+    if (target.endsWith('/metrics')) {
+      return new Response(`${metricsBody}\n`, { status: 200 })
+    }
+    if (target === 'https://api.deepseek.com/user/balance') {
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get('Authorization'), 'Bearer test-deepseek-key')
+      return new Response(JSON.stringify(deepSeekBalance), { status: 200 })
+    }
+    if (target === 'https://webhook.example/hook') {
+      sent.push(JSON.parse(String(init?.body)))
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+    throw new Error(`unexpected fetch: ${target}`)
+  })
+
+  const t0 = 1_700_000_000_000
+  // 第 1 次巡检：欠费 P1 + 日/月 Token P2 + DeepSeek 余额 < ¥20 P2
+  await runProbe({
+    baseUrl: 'http://127.0.0.1:8000',
+    webhookUrl: 'https://webhook.example/hook',
+    stateFile,
+    deepseekApiKey: 'test-deepseek-key',
+    nowMs: t0,
+  })
+  assert.deepEqual(
+    sent.map((item) => [item.alert.key, item.alert.status, item.alert.severity]),
+    [
+      ['ai_quota_exhausted', 'firing', 'P1'],
+      ['ai_tokens_daily_high', 'firing', 'P2'],
+      ['ai_tokens_monthly_high', 'firing', 'P2'],
+      ['ai_balance_low', 'firing', 'P2'],
+    ],
+  )
+
+  // 2 分钟后（冷却期内）余额跌破 ¥5：P2 -> P1 立即穿透冷却升级告警，其余 3 项不重复刷屏
+  deepSeekBalance = { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '4.20' }] }
+  sent.length = 0
+  await runProbe({
+    baseUrl: 'http://127.0.0.1:8000',
+    webhookUrl: 'https://webhook.example/hook',
+    stateFile,
+    deepseekApiKey: 'test-deepseek-key',
+    nowMs: t0 + 120_000,
+  })
+  assert.deepEqual(
+    sent.map((item) => [item.alert.key, item.alert.status, item.alert.severity]),
+    [['ai_balance_low', 'firing', 'P1']],
+  )
+
+  // 充值并恢复正常用量后全部发出 resolved 恢复通知
+  metricsBody = [
+    'bita_ai_quota_exhausted_15m_total 0',
+    'bita_ai_tokens_24h_total 500000',
+    'bita_ai_tokens_month_total 10000000',
+  ].join('\n')
+  deepSeekBalance = { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '68.00' }] }
+  sent.length = 0
+  await runProbe({
+    baseUrl: 'http://127.0.0.1:8000',
+    webhookUrl: 'https://webhook.example/hook',
+    stateFile,
+    deepseekApiKey: 'test-deepseek-key',
+    nowMs: t0 + 240_000,
+  })
+  assert.equal(sent.length, 4)
+  assert.ok(sent.every((item) => item.alert.status === 'resolved'))
 })

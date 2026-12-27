@@ -137,7 +137,6 @@ async function makeAccount(): Promise<Account> {
 
 function makeSnapshot(): MealNutritionSnapshot {
   const food = {
-    category: null,
     emoji: null,
     quantityText: '一碗',
     estimatedGrams: 100,

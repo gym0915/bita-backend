@@ -17,7 +17,6 @@ import {
 const nonempty = z.string().trim().min(1)
 const nonnegative = z.number().nonnegative()
 const grams = z.int().nonnegative().nullable()
-const category = z.string().nullable()
 const emoji = nonempty
 
 function nutritionSchema<T extends number | null>(field: z.ZodType<T>) {
@@ -32,27 +31,6 @@ function nutritionSchema<T extends number | null>(field: z.ZodType<T>) {
 
 const unknownNutrition = { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null }
 const visible = { eaten: true, isDeleted: false }
-const foodCategories = z.enum([
-  'water',
-  'supplements',
-  'dairy',
-  'beverages',
-  'sauces_seasonings',
-  'basics',
-  'fruits',
-  'baking_desserts',
-  'noodles_dough',
-  'grains_tubers',
-  'soups',
-  'snacks',
-  'red_meat',
-  'poultry',
-  'seafood',
-  'eggs',
-  'legumes_soy',
-  'vegetables',
-  'other',
-])
 const ingredientCategories = z.enum([
   'grains_tubers',
   'legumes_soy',
@@ -134,7 +112,6 @@ const imageQuantity = z
 
 const imageFood = z.object({
   name: nonempty,
-  category: foodCategories,
   emoji,
   cooking_method: cookingMethods,
   quantity: imageQuantity,
@@ -186,7 +163,6 @@ export function parseMealImageAnalysis(input: unknown) {
         ...visible,
         id: randomUUID(),
         name: food.name,
-        category: food.category,
         emoji: food.emoji,
         quantityText: `${value}${modifier}${units[unit]}`,
         estimatedGrams: food.serving_g,
@@ -339,7 +315,6 @@ export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialIn
         ...visible,
         id: foodId,
         name: resolvedName,
-        category: source.category ?? null,
         emoji: null,
         quantityText: '1份',
         estimatedGrams: retainedGrams,
