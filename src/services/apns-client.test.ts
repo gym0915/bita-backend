@@ -6,6 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { getPushConfig } from '../config.js'
 import { buildApnsBody, classifyApnsResponse } from './apns-client.js'
 import { getRetryDelayMs } from './push-dispatcher-service.js'
 
@@ -67,4 +68,14 @@ test('getRetryDelayMs 按 10s -> 30s -> 120s 指数退避', () => {
   assert.equal(getRetryDelayMs(2), 30_000)
   assert.equal(getRetryDelayMs(3), 120_000)
   assert.equal(getRetryDelayMs(4), 120_000)
+})
+
+test('getPushConfig 在生产环境禁止 PUSH_MODE=mock，非生产环境允许 mock', () => {
+  assert.throws(() => getPushConfig({ PUSH_MODE: 'mock' }), /PUSH_MODE/)
+  assert.throws(() => getPushConfig({ NODE_ENV: 'production', PUSH_MODE: 'mock' }), /PUSH_MODE/)
+  assert.deepEqual(getPushConfig({ NODE_ENV: 'development', PUSH_MODE: 'mock' }), {
+    mode: 'mock',
+    pollIntervalMs: 2000,
+  })
+  assert.deepEqual(getPushConfig({ NODE_ENV: 'production', PUSH_MODE: 'disabled' }), { mode: 'disabled' })
 })

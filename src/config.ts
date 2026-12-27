@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置。
- * [OUTPUT]: 提供认证、任务分桶与超时阈值、Worker 模型和对象存储配置。
- * [POS]: API 加载认证、任务限额、超时扫盘和存储配置。视觉 Worker 按生成模式加载对象存储。
+ * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置，使用 node:fs 读取私钥，使用 node:crypto 校验曲线。
+ * [OUTPUT]: 提供 Apple 认证与撤销、开发认证、HTTP 限流与反代开关、任务分桶与超时阈值、账号注销轮询间隔、Worker 模型、推送和对象存储配置。
+ * [POS]: API 启动门禁校验认证与生产禁 mock、Apple 撤销私钥、任务限额、超时扫盘和存储配置。Worker 加载模型、推送、存储和账号注销轮询配置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { createPrivateKey } from 'node:crypto'
 import fs from 'node:fs'
 import { config as loadEnv } from 'dotenv'
 import { z } from 'zod'
@@ -31,9 +32,111 @@ const integer = (min: number, max: number) =>
   z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(min).max(max))
 const envNumber = (schema: z.ZodNumber) => z.string().trim().min(1).transform(Number).pipe(schema)
 
+export const APPLE_JWKS_URL_DEFAULT = 'https://appleid.apple.com/auth/keys'
+const defaultBundleId = 'com.guqinghua.bita'
+export const APPLE_CLIENT_ID_DEFAULT = defaultBundleId
+
+export type AppleRevokeConfig =
+  | { mode: 'disabled' }
+  | { mode: 'mock' }
+  | {
+      mode: 'apple'
+      teamId: string
+      clientId: string
+      keyId: string
+      privateKeyPem: string
+    }
+
+const appleRevokeEnvConfig = z
+  .object({
+    APPLE_TEAM_ID: z.string().trim().min(1),
+    APPLE_CLIENT_ID: z.string().trim().min(1).default(APPLE_CLIENT_ID_DEFAULT),
+    APPLE_KEY_ID: z.string().trim().min(1),
+    APPLE_PRIVATE_KEY_BASE64: z.base64().optional(),
+    APPLE_PRIVATE_KEY_PATH: z.string().trim().min(1).optional(),
+  })
+  .refine((data) => Boolean(data.APPLE_PRIVATE_KEY_BASE64) !== Boolean(data.APPLE_PRIVATE_KEY_PATH), {
+    path: ['APPLE_PRIVATE_KEY_BASE64'],
+  })
+
+function normalizeOptionalEnvValue(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+export function getAppleRevokeConfig(
+  settings = env(),
+  readFileSyncFn: (path: string, encoding: BufferEncoding) => string = (path, encoding) =>
+    fs.readFileSync(path, encoding),
+): AppleRevokeConfig {
+  const envResult = nodeEnvironment.safeParse(settings.NODE_ENV)
+  if (!envResult.success) throw new Error('认证配置无效：NODE_ENV')
+  const modeResult = authConfig.shape.APPLE_AUTH_MODE.safeParse(settings.APPLE_AUTH_MODE)
+  if (!modeResult.success) throw new Error('认证配置无效：APPLE_AUTH_MODE')
+  const mode = modeResult.data
+  if (mode === 'disabled') return { mode: 'disabled' }
+  if (mode === 'mock') {
+    if (envResult.data === 'production') throw new Error('认证配置无效：APPLE_AUTH_MODE')
+    return { mode: 'mock' }
+  }
+
+  const normalizedSettings = {
+    APPLE_TEAM_ID: settings.APPLE_TEAM_ID,
+    APPLE_CLIENT_ID: settings.APPLE_CLIENT_ID,
+    APPLE_KEY_ID: settings.APPLE_KEY_ID,
+    APPLE_PRIVATE_KEY_BASE64: normalizeOptionalEnvValue(settings.APPLE_PRIVATE_KEY_BASE64),
+    APPLE_PRIVATE_KEY_PATH: normalizeOptionalEnvValue(settings.APPLE_PRIVATE_KEY_PATH),
+  }
+  const parsed = appleRevokeEnvConfig.safeParse(normalizedSettings)
+  if (!parsed.success) {
+    const fields = parsed.error.issues.map((issue) => issue.path.join('.'))
+    throw new Error(`认证配置无效：${fields.join(', ')}`)
+  }
+
+  let privateKeyPem: string
+  let keySourceField: 'APPLE_PRIVATE_KEY_BASE64' | 'APPLE_PRIVATE_KEY_PATH'
+  if (parsed.data.APPLE_PRIVATE_KEY_BASE64) {
+    keySourceField = 'APPLE_PRIVATE_KEY_BASE64'
+    privateKeyPem = Buffer.from(parsed.data.APPLE_PRIVATE_KEY_BASE64, 'base64').toString('utf8')
+  } else if (parsed.data.APPLE_PRIVATE_KEY_PATH) {
+    keySourceField = 'APPLE_PRIVATE_KEY_PATH'
+    try {
+      privateKeyPem = readFileSyncFn(parsed.data.APPLE_PRIVATE_KEY_PATH, 'utf8')
+    } catch {
+      throw new Error('认证配置无效：APPLE_PRIVATE_KEY_PATH')
+    }
+  } else {
+    throw new Error('认证配置无效：APPLE_PRIVATE_KEY_BASE64')
+  }
+
+  try {
+    privateKeyPem = privateKeyPem.trimStart()
+    const key = createPrivateKey(privateKeyPem)
+    if (
+      !privateKeyPem.startsWith('-----BEGIN PRIVATE KEY-----') ||
+      key.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
+    )
+      throw new Error()
+  } catch {
+    throw new Error(`认证配置无效：${keySourceField}`)
+  }
+
+  return {
+    mode: 'apple',
+    teamId: parsed.data.APPLE_TEAM_ID,
+    clientId: parsed.data.APPLE_CLIENT_ID,
+    keyId: parsed.data.APPLE_KEY_ID,
+    privateKeyPem,
+  }
+}
+
 const authConfig = z.object({
   NODE_ENV: nodeEnvironment,
   DEV_AUTH_ENABLED: z.enum(['true', 'false']).default('false'),
+  APPLE_AUTH_MODE: z.enum(['disabled', 'mock', 'apple']).default('disabled'),
+  APPLE_ALLOWED_AUDIENCES: z.string().default(defaultBundleId).transform(splitBundleIds),
+  APPLE_JWKS_URL: z.url({ protocol: /^https?$/ }).default(APPLE_JWKS_URL_DEFAULT),
   JWT_SECRET: z.string().min(32),
   ACCESS_TOKEN_TTL_SECONDS: positiveSeconds.prefault('900'),
   TAKEOVER_TOKEN_TTL_SECONDS: positiveSeconds.prefault('300'),
@@ -112,7 +215,23 @@ export function getDevUserConfig(settings = env()) {
     const fields = auth.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`认证配置无效：${fields.join(', ')}`)
   }
+  if (auth.data.NODE_ENV === 'production' && auth.data.APPLE_AUTH_MODE === 'mock') {
+    throw new Error('认证配置无效：APPLE_AUTH_MODE')
+  }
+  const appleAllowedAudiences = auth.data.APPLE_ALLOWED_AUDIENCES
+  if (auth.data.APPLE_AUTH_MODE === 'apple' && !appleAllowedAudiences.length)
+    throw new Error('认证配置无效：APPLE_ALLOWED_AUDIENCES')
+  if (
+    auth.data.NODE_ENV === 'production' &&
+    auth.data.APPLE_AUTH_MODE === 'apple' &&
+    new URL(auth.data.APPLE_JWKS_URL).protocol !== 'https:'
+  ) {
+    throw new Error('认证配置无效：APPLE_JWKS_URL')
+  }
   return {
+    appleAuthMode: auth.data.APPLE_AUTH_MODE,
+    appleAllowedAudiences,
+    appleJwksUrl: auth.data.APPLE_JWKS_URL,
     databaseUrl,
     devAuthEnabled: auth.data.NODE_ENV === 'development' && auth.data.DEV_AUTH_ENABLED === 'true',
     jwtSecret: auth.data.JWT_SECRET,
@@ -132,8 +251,16 @@ const observabilityConfig = z.object({
   METRICS_AUTH_TOKEN: z.string().trim().min(1).optional(),
 })
 
+const httpSecurityConfig = z.object({
+  RATE_LIMIT_ENABLED: z.enum(['true', 'false']).default('true'),
+  TRUST_PROXY: z.enum(['true', 'false']).default('true'),
+})
+
 export function parseAllowedBundleIds(raw?: string): string[] {
-  if (!raw) return ['com.guqinghua.bita']
+  return raw ? splitBundleIds(raw) : [defaultBundleId]
+}
+
+function splitBundleIds(raw: string) {
   return raw
     .split(',')
     .map((item) => item.trim())
@@ -153,6 +280,7 @@ export type PushConfig =
     }
 
 const pushBaseConfig = z.object({
+  NODE_ENV: nodeEnvironment,
   PUSH_MODE: z.enum(['disabled', 'mock', 'apns']).default('disabled'),
   PUSH_POLL_INTERVAL_MS: integer(200, 60_000).prefault('2000'),
 })
@@ -163,7 +291,7 @@ const apnsEnvConfig = z
     APNS_KEY_ID: z.string().trim().min(1),
     APNS_PRIVATE_KEY_BASE64: z.string().trim().min(1).optional(),
     APNS_PRIVATE_KEY_PATH: z.string().trim().min(1).optional(),
-    APNS_DEFAULT_TOPIC: z.string().trim().min(1).default('com.guqinghua.bita'),
+    APNS_DEFAULT_TOPIC: z.string().trim().min(1).default(defaultBundleId),
   })
   .refine((data) => Boolean(data.APNS_PRIVATE_KEY_BASE64 || data.APNS_PRIVATE_KEY_PATH), {
     path: ['APNS_PRIVATE_KEY_BASE64'],
@@ -176,7 +304,10 @@ export function getPushConfig(
 ): PushConfig {
   const base = parseWorkerEnv(pushBaseConfig, settings)
   if (base.PUSH_MODE === 'disabled') return { mode: 'disabled' }
-  if (base.PUSH_MODE === 'mock') return { mode: 'mock', pollIntervalMs: base.PUSH_POLL_INTERVAL_MS }
+  if (base.PUSH_MODE === 'mock') {
+    if (base.NODE_ENV === 'production') throw new Error('Worker 配置无效：PUSH_MODE')
+    return { mode: 'mock', pollIntervalMs: base.PUSH_POLL_INTERVAL_MS }
+  }
 
   const apns = parseWorkerEnv(apnsEnvConfig, settings)
   let privateKeyPem: string
@@ -200,12 +331,32 @@ export function getPushConfig(
   }
 }
 
-export function getConfig(settings = env()) {
+export const ACCOUNT_DELETION_DEFAULTS = {
+  pollIntervalMs: 5000,
+} as const
+
+const accountDeletionConfig = z.object({
+  ACCOUNT_DELETION_POLL_INTERVAL_MS: integer(500, 60_000).prefault(String(ACCOUNT_DELETION_DEFAULTS.pollIntervalMs)),
+})
+
+export function getAccountDeletionConfig(settings = env()) {
+  const data = parseWorkerEnv(accountDeletionConfig, settings)
+  return {
+    accountDeletionPollIntervalMs: data.ACCOUNT_DELETION_POLL_INTERVAL_MS,
+  }
+}
+
+export function getConfig(
+  settings = env(),
+  readFileSyncFn: (path: string, encoding: BufferEncoding) => string = (path, encoding) =>
+    fs.readFileSync(path, encoding),
+) {
   const host = settings.HOST ?? '127.0.0.1'
   const rawPort = settings.PORT ?? '8000'
   if (!host.trim() || /\s/.test(host)) throw new Error('HOST 格式无效')
   if (!/^\d+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) throw new Error('PORT 格式无效')
   const devUser = getDevUserConfig(settings)
+  const appleRevoke = getAppleRevokeConfig(settings, readFileSyncFn)
   const jobs = jobConfig.safeParse(settings)
   if (!jobs.success) {
     const fields = jobs.error.issues.map((issue) => issue.path.join('.'))
@@ -221,12 +372,23 @@ export function getConfig(settings = env()) {
     const fields = observability.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`可观测性配置无效：${fields.join(', ')}`)
   }
+  const httpSecurity = httpSecurityConfig.safeParse(settings)
+  if (!httpSecurity.success) {
+    const fields = httpSecurity.error.issues.map((issue) => issue.path.join('.'))
+    throw new Error(`HTTP 安全配置无效：${fields.join(', ')}`)
+  }
   return {
     ...devUser,
+    appleTeamId: appleRevoke.mode === 'apple' ? appleRevoke.teamId : undefined,
+    appleClientId: appleRevoke.mode === 'apple' ? appleRevoke.clientId : APPLE_CLIENT_ID_DEFAULT,
+    appleKeyId: appleRevoke.mode === 'apple' ? appleRevoke.keyId : undefined,
+    applePrivateKeyPem: appleRevoke.mode === 'apple' ? appleRevoke.privateKeyPem : undefined,
     host,
     port: Number(rawPort),
     appVersion: observability.data.APP_VERSION ?? observability.data.GIT_SHA ?? 'dev',
     metricsAuthToken: observability.data.METRICS_AUTH_TOKEN,
+    rateLimitEnabled: httpSecurity.data.RATE_LIMIT_ENABLED === 'true',
+    trustProxy: httpSecurity.data.TRUST_PROXY === 'true',
     userMaxActiveJobs: jobs.data.USER_MAX_ACTIVE_RECIPE_JOBS ?? jobs.data.USER_MAX_ACTIVE_JOBS,
     userMaxActiveMealJobs: jobs.data.USER_MAX_ACTIVE_MEAL_JOBS,
     mealJobMaxAttempts: jobs.data.MEAL_JOB_MAX_ATTEMPTS,
@@ -285,7 +447,7 @@ export function getWorkerConfig(settings = env(), { enableMealJobs = false } = {
     workerConfig,
     settings.AI_GENERATOR_MODE === undefined ? settings : { ...settings, RECIPE_GENERATOR_MODE: undefined },
   )
-  const common = { databaseUrl, workerConcurrency: worker.WORKER_CONCURRENCY }
+  const common = { databaseUrl, workerConcurrency: worker.WORKER_CONCURRENCY, ...getAccountDeletionConfig(settings) }
   const mode = worker.AI_GENERATOR_MODE ?? worker.RECIPE_GENERATOR_MODE
 
   if (mode === 'mock') {

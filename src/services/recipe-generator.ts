@@ -20,7 +20,13 @@ export type RecipeModelRoute = {
   maxOutputTokens: number
 }
 
-export type RecipeModelRouter = (ctx: { now: Date; jobId: string; userId: string }) => RecipeModelRoute
+export type RecipeModelRouter = (ctx: {
+  now: Date
+  jobId: string
+  userId: string
+  attemptNumber?: number
+  maxAttempts?: number
+}) => RecipeModelRoute
 
 export type RecipeInvocationMetrics = {
   provider: string
@@ -43,7 +49,10 @@ export type RecipeGenerator = (input: {
   jobId: string
   userId: string
   sourceText: string
+  simpleRecipe?: boolean
   title?: string | null
+  attemptNumber?: number
+  maxAttempts?: number
   onProgressStage?: (stage: RecipeProgressStage) => void
   signal?: AbortSignal
   now?: Date

@@ -20,7 +20,7 @@ const faultBySuffix: Record<string, MockFault> = {
   '0005': 'bad_request',
   '0006': 'silent_tampering',
 }
-const nutrition = { energy_kcal: 130, protein_g: 8, fat_g: 8, carbs_g: 6, fiber_g: 1 }
+const nutrition = { protein_g: 8, fat_g: 8, carbs_g: 6, fiber_g: 1 }
 
 function mockMealEdit(job: Extract<Request, { jobType: 'meal_edit' }>, tamper: boolean) {
   const snapshot = toMealEditPromptSnapshot(job.snapshot)
@@ -43,7 +43,7 @@ function mockMealEdit(job: Extract<Request, { jobType: 'meal_edit' }>, tamper: b
   const half = (value: number | null) => (value === null ? null : value / 2)
   const before = food.estimated_eaten_grams
   food.estimated_eaten_grams = half(before)
-  food.nutrition.energy_kcal = half(food.nutrition.energy_kcal)
+  if (food.nutrition.alcohol_g) food.nutrition.alcohol_g /= 2
   food.nutrition.protein_g = half(food.nutrition.protein_g)
   food.nutrition.fat_g = half(food.nutrition.fat_g)
   food.nutrition.carbs_g = half(food.nutrition.carbs_g)
@@ -99,34 +99,16 @@ function mockContent(job: Request, fault: MockFault | undefined) {
   }
 
   const [source] = job.payload.mealSnapshot.foods
-  const name = source.name ?? '食谱成品'
   return {
-    name,
-    edible: true,
     foods: [
       {
-        name,
-        category: source.category ?? null,
-        quantity: { value: 1, unit: 'portion', size: null },
-        serving_g: 130,
-        weight_adjustment_g: null,
-        weight_adjustment_reason: '',
-        nutrition,
-        ingredients: source.ingredients.map(({ name, category }) => ({
-          name,
-          category: category ?? null,
-          role: 'main',
-        })),
-        ingredient_analysis: source.ingredients.map(({ id, amounts }) => ({
+        ingredients: source.ingredients.map(({ id }) => ({
           ingredient_id: id,
-          amounts: amounts.flatMap(({ id: amountId }) =>
-            amountId
-              ? [{ amount_id: amountId, estimated_input_g: 40, estimated_retained_g: 30, assumption: '估算' }]
-              : [],
-          ),
-          nutrition_basis: { weight_g: 30, food_state: '熟制', reference_per_100g: null, explanation: '按成品估算' },
+          role: 'main',
+          estimated_retained_g: 30,
           nutrition,
         })),
+        assumption: '',
       },
     ],
   }

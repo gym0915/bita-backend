@@ -1,4 +1,4 @@
-// [INPUT]: 读取食记编辑页面、磁盘提示词和模型响应。
+// [INPUT]: 读取食记编辑页面、磁盘提示词、模型响应和营养分析结果。
 // [OUTPUT]: 提供食记快照导入、对话修改和结果展示。
 // [POS]: 工作台食记对话修改页，使用服务端提示词。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -51,7 +51,7 @@
         is_deleted: false,
         assumption: null,
         nutrition: {
-          energy_kcal: n.energy_kcal ?? null,
+          alcohol_g: n.alcohol_g,
           protein_g: n.protein_g ?? null,
           fat_g: n.fat_g ?? null,
           carbs_g: n.carbs_g ?? null,
@@ -67,7 +67,7 @@
           estimated_eaten_grams: ing.estimated_grams ?? null,
           eaten: true,
           is_deleted: false,
-          nutrition: { energy_kcal: null, protein_g: null, fat_g: null, carbs_g: null, fiber_g: null },
+          nutrition: { protein_g: null, fat_g: null, carbs_g: null, fiber_g: null },
           assumption: ing.estimated_grams == null ? null : '图片识别估算',
         })),
       };
@@ -93,9 +93,9 @@
           estimated_eaten_grams: food.serving_g ?? null,
           eaten: true,
           is_deleted: false,
-          assumption: null,
+          assumption: food.assumption?.trim() || null,
           nutrition: {
-            energy_kcal: n.energy_kcal ?? null,
+            alcohol_g: n.alcohol_g,
             protein_g: n.protein_g ?? null,
             fat_g: n.fat_g ?? null,
             carbs_g: n.carbs_g ?? null,
@@ -103,13 +103,11 @@
           },
           ingredients: (food.ingredients || []).map((ing, idx) => {
             const analysis = analyses[idx];
-            const src = srcIngs.find(x => x.id === analysis?.ingredient_id) || srcIngs[idx];
-            const amounts = Array.isArray(analysis?.amounts) ? analysis.amounts : [];
-            const knownGrams = amounts.map(a => a.estimated_retained_grams ?? a.estimated_retained_g).filter(v => typeof v === 'number');
-            const retained = amounts.length && knownGrams.length === amounts.length ? knownGrams.reduce((a, b) => a + b, 0) : null;
+            const src = srcIngs[idx];
+            const retained = analysis?.estimated_retained_g ?? null;
             const an = analysis?.nutrition || {};
             return {
-              id: analysis?.ingredient_id || src?.id || uuid(),
+              id: src?.id || analysis?.ingredient_id || uuid(),
               name: ing.name || '未知食材',
               category: ing.category ?? null,
               role: src?.role || ing.role || 'main',
@@ -119,13 +117,13 @@
               eaten: true,
               is_deleted: false,
               nutrition: {
-                energy_kcal: an.energy_kcal ?? null,
+                alcohol_g: an.alcohol_g,
                 protein_g: an.protein_g ?? null,
                 fat_g: an.fat_g ?? null,
                 carbs_g: an.carbs_g ?? null,
                 fiber_g: an.fiber_g ?? null,
               },
-              assumption: analysis?.nutrition_basis?.explanation ?? null,
+              assumption: analysis?.assumption?.trim() || null,
             };
           }),
         };
@@ -150,7 +148,7 @@
         ).join('') || '<span class="mu sm">无食材</span>';
         return `<article class="box" style="margin-top:10px;padding:14px">
           <div><b>${esc(f.emoji || '')} ${esc((f.quantity_text || '') + f.name)}</b> ${!f.eaten ? '<span class="chip warn">未食用</span>' : ''}</div>
-          <div class="mu sm" style="margin-top:4px">能量 ${n.energy_kcal ?? '—'} kcal · 蛋白 ${n.protein_g ?? '—'} g · 脂肪 ${n.fat_g ?? '—'} g · 碳水 ${n.carbs_g ?? '—'} g · 纤维 ${n.fiber_g ?? '—'} g</div>
+          <div class="mu sm" style="margin-top:4px">能量 ${window.mealEnergy(n, f.estimated_eaten_grams) ?? '—'} kcal · 蛋白 ${n.protein_g ?? '—'} g · 脂肪 ${n.fat_g ?? '—'} g · 碳水 ${n.carbs_g ?? '—'} g · 纤维 ${n.fiber_g ?? '—'} g</div>
           <div style="margin-top:6px">${ings}</div>
         </article>`;
       }).join('');
@@ -195,7 +193,7 @@
 
     lastMessage = msg;
     const prompt = promptTpl
-      .replace('{{snapshot}}', JSON.stringify(snapObj))
+      .replace('{{snapshot}}', JSON.stringify(snapObj, (key, value) => key === 'energy_kcal' ? undefined : value))
       .replace('{{message}}', JSON.stringify(msg))
       .replace('{{follow_up}}', JSON.stringify(followObj));
 
@@ -238,7 +236,7 @@
 
   (async () => {
     try {
-      const res = await fetch('/prompts/food-edit-prompt-v1.0.2.md');
+      const res = await fetch('/prompts/food-edit-prompt-v1.1.2.md');
       if (!res.ok) throw new Error('HTTP ' + res.status);
       el('edit-prompt').value = await res.text();
     } catch (error) { setStatus('提示词加载失败：' + error.message + '。请通过本地服务打开页面。', true); }

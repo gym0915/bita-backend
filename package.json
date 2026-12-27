@@ -10,7 +10,7 @@
     "start:prod": "node dist/server.js",
     "start:worker:prod": "node dist/worker.js",
     "db:migrate:prod": "node dist/scripts/migrate.js",
-    "test": "tsx --test --test-concurrency=1 src/schemas/*.test.ts src/routes/*.test.ts src/services/*.test.ts src/prompts/*.test.ts src/repositories/*.test.ts src/lib/*.test.ts src/scripts/*.test.ts",
+    "test": "tsx --test --test-concurrency=1 src/schemas/*.test.ts src/middleware/*.test.ts src/routes/*.test.ts src/services/*.test.ts src/prompts/*.test.ts src/repositories/*.test.ts src/lib/*.test.ts src/scripts/*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",

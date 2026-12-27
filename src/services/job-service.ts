@@ -41,7 +41,9 @@ function summarizeResult(row: SummaryRow, remainingSlots = 0) {
     return {
       ...parsed.data,
       remainingSlots,
-      candidates: parsed.data.candidates.map(({ cleanedText: _cleanedText, ...candidate }) => candidate),
+      candidates: parsed.data.candidates.map(
+        ({ cleanedText: _cleanedText, complexity: _complexity, ...candidate }) => candidate,
+      ),
     }
   }
   const parsed = resultSchemas[row.jobType].safeParse(row.resultPayload)

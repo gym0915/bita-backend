@@ -8,7 +8,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { RECIPE_PROMPT_VERSION } from '../prompts/recipe-prompt.js'
-import { createDeepSeekRecipeGenerator } from './deepseek-recipe-generator.js'
+import { recipeContentSchema } from '../schemas/recipe.js'
+import { createDeepSeekRecipeGenerator, normalizeRecipeContent } from './deepseek-recipe-generator.js'
 import { invokeDeepSeekResponses } from './deepseek-responses-client.js'
 import { createMockRecipeGenerator } from './mock-recipe-generator.js'
 import { RecipeGenerationError, type RecipeGenerationErrorCode, type RecipeModelRoute } from './recipe-generator.js'
@@ -247,9 +248,28 @@ for (const [label, code, stream, hasUsage] of [
   })
 }
 
+test('关闭思考时等待正文，空白增量不阻止完整正文回退', async () => {
+  const stages: string[] = []
+  const data =
+    event('response.output_text.delta', { delta: ' ' }) +
+    event('response.output_text.done', { text: '{"title":"面"}' }) +
+    finalEvent()
+  await invokeDeepSeekResponses({
+    route: { ...route, reasoningEffort: 'none' },
+    promptVersion: RECIPE_PROMPT_VERSION,
+    instructions,
+    input: input.sourceText,
+    idleTimeoutMs: 1000,
+    totalTimeoutMs: 2000,
+    fetchImpl: async () => new Response(data, { headers }),
+    onProgressStage: (stage) => stages.push(stage),
+  })
+  assert.deepEqual(stages, ['awaiting_output', 'generating'])
+})
+
 test('流式阶段按字段出现顺序递增，跳过迟到字段', async () => {
   const stages: string[] = []
-  const chunks = ['{"ingre', 'dients":[],"steps":[],', '"preparation":[],"tips":[]}']
+  const chunks = ['{"prepa', 'ration":[],"ingredients":[],', '"steps":[],"equipment":[]}']
   const data = chunks.map((delta) => event('response.output_text.delta', { delta })).join('') + finalEvent()
   await invokeDeepSeekResponses({
     route,
@@ -261,5 +281,124 @@ test('流式阶段按字段出现顺序递增，跳过迟到字段', async () =>
     fetchImpl: async () => new Response(data, { headers }),
     onProgressStage: (stage) => stages.push(stage),
   })
-  assert.deepEqual(stages, ['thinking', 'extracting_ingredients', 'structuring_steps', 'polishing'])
+  assert.deepEqual(stages, ['thinking', 'generating', 'structuring_prep', 'extracting_ingredients', 'polishing'])
+})
+
+test('v1.3.0 精简食谱输出经后处理补齐兼容字段并通过校验', () => {
+  const v130Raw = {
+    name: '清炒时蔬',
+    servings: { stated: null, estimated_people: 2 },
+    preparation: [
+      { step: '洗切青菜', details: '青菜洗净切段。', highlights: [], timers: [], tips: ['控干水分防溅油。'] },
+    ],
+    steps: [
+      {
+        order: 1,
+        step: '大火快炒',
+        details: '热锅倒油，下青菜大火翻炒至断生，加盐出锅。',
+        highlights: ['大火'],
+        timers: [],
+        tips: ['控干水分防溅油。', '出锅前再放盐避免出水。'],
+      },
+    ],
+    ingredients: [
+      {
+        name: '青菜',
+        category: 'vegetables',
+        role: 'main',
+        emoji: '🥬',
+        is_estimated: false,
+        substitutes: [],
+        uses: [{ at: '洗切青菜', quantity_value: 300, unit: 'g', quantity_modifier: null, anchor: '青菜' }],
+      },
+    ],
+    time: {
+      stated: null,
+      prep_active_minutes: 3,
+      prep_wait_minutes: 0,
+      steps_active_minutes: 3,
+      steps_wait_minutes: 0,
+    },
+    equipment: [{ name: '炒锅', substitute: null, uses: ['大火快炒'] }],
+    tools: [{ name: '刀', uses: ['洗切青菜'] }],
+    cuisine_tags: ['家常菜'],
+    category: 'vegetables',
+    emoji: '🥬',
+    season: ['四季'],
+    cooking_methods: ['saute'],
+    difficulty: '简单',
+    flavor: { taste: '清淡', mouthfeel: '爽脆' },
+  }
+  const parsed = recipeContentSchema.parse(normalizeRecipeContent(v130Raw))
+  assert.equal(parsed.id, '')
+  assert.equal(parsed.time.basis, '')
+  assert.deepEqual(parsed.tips, ['控干水分防溅油。', '出锅前再放盐避免出水。'])
+  assert.deepEqual(parsed.equipment, [
+    { name: '炒锅', required: false, substitute: null, uses: [{ at: '大火快炒', anchor: null }] },
+  ])
+  assert.deepEqual(parsed.tools, [{ name: '刀', uses: [{ at: '洗切青菜', anchor: null }] }])
+})
+
+test('每次模型请求只记录一次缓存用量，区分未提供与零命中', async (t) => {
+  const logs = t.mock.method(console, 'log', () => {})
+  for (const [details, hit, miss] of [
+    [{ input_tokens_details: { cached_tokens: 7 } }, 7, 3],
+    [{ prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 10 }, 0, 10],
+    [{}, null, null],
+  ] as const) {
+    const data =
+      event('response.output_text.delta', { delta: '{"ok":true}' }) +
+      event('response.completed', { response: { usage: { ...usage, ...details } } })
+    await invokeDeepSeekResponses({
+      route,
+      promptVersion: RECIPE_PROMPT_VERSION,
+      instructions,
+      input: input.sourceText,
+      idleTimeoutMs: 1000,
+      totalTimeoutMs: 2000,
+      fetchImpl: async () => new Response(data, { headers }),
+    })
+    const log = JSON.parse(String(logs.mock.calls.at(-1)?.arguments[0]))
+    assert.deepEqual([log.event, log.cacheHitTokens, log.cacheMissTokens], ['model_usage', hit, miss])
+  }
+  assert.equal(logs.mock.calls.length, 3)
+})
+
+test('简单食谱全程关闭思考，复杂与缺省食谱保留思考并仅在末次重试降级，日志记录复杂度与实际思考模式', async (t) => {
+  const { createAiModelRouter } = await import('./ai-model-router.js')
+  const { content } = await createMockRecipeGenerator({ delayMs: 0, mockFailEnabled: false })(input)
+  const logs = t.mock.method(console, 'log', () => {})
+  const efforts: string[] = []
+  const router = createAiModelRouter({ ...route, reasoningEffort: 'low', idleTimeoutMs: 1000, totalTimeoutMs: 2000 })
+  const run = createDeepSeekRecipeGenerator({
+    routeModel: (context) => router({ ...context, jobType: 'recipe_generate' }),
+    instructions,
+    idleTimeoutMs: 1000,
+    totalTimeoutMs: 2000,
+    fetchImpl: async (_, init) => {
+      efforts.push(JSON.parse(String(init?.body)).reasoning.effort)
+      return new Response(event('response.output_text.done', { text: JSON.stringify(content) }) + finalEvent(), {
+        headers,
+      })
+    },
+  })
+  await run({ ...input, simpleRecipe: true, attemptNumber: 1, maxAttempts: 3 })
+  await run({ ...input, simpleRecipe: true, attemptNumber: 2, maxAttempts: 3 })
+  await run({ ...input, simpleRecipe: true, attemptNumber: 3, maxAttempts: 3 })
+  await run({ ...input, attemptNumber: 1, maxAttempts: 3 })
+  await run({ ...input, attemptNumber: 2, maxAttempts: 3 })
+  await run({ ...input, attemptNumber: 3, maxAttempts: 3 })
+  assert.deepEqual(efforts, ['none', 'none', 'none', 'low', 'low', 'none'])
+  const usageLogs = logs.mock.calls
+    .map((call) => JSON.parse(String(call.arguments[0])))
+    .filter((entry) => entry.event === 'model_usage')
+    .map((entry) => [entry.recipeComplexity, entry.reasoningEffort])
+  assert.deepEqual(usageLogs, [
+    ['simple', 'none'],
+    ['simple', 'none'],
+    ['simple', 'none'],
+    ['complex', 'low'],
+    ['complex', 'low'],
+    ['complex', 'none'],
+  ])
 })

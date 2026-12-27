@@ -32,7 +32,7 @@ function makeSnapshot(): MealNutritionSnapshot {
     ...item,
     quantityText: '1份',
     estimatedGrams: 100,
-    nutrition: { energyKcal: 150, proteinG: 8, fatG: 8, carbsG: 6, fiberG: 1 },
+    nutrition: { energyKcal: 128, proteinG: 8, fatG: 8, carbsG: 6, fiberG: 1 },
   }
   return {
     name: '午餐',
@@ -188,7 +188,7 @@ test('修改食物和食材时清理数量后缀并恢复遗漏的成品克重',
   const food = raw.snapshot.foods[0]
   food.estimated_grams = null
   food.estimated_eaten_grams = 45
-  food.nutrition.energy_kcal = 75
+  food.nutrition.protein_g = 4
   food.quantity_text = ' 半份炒蛋 '
   food.ingredients[0].estimated_eaten_grams = 40
   const result = validateMealEditOutput(raw, base)
@@ -196,7 +196,7 @@ test('修改食物和食材时清理数量后缀并恢复遗漏的成品克重',
     ...base.foods[0],
     estimatedEatenGrams: 45,
     quantityText: '半份',
-    nutrition: { ...base.foods[0].nutrition, energyKcal: 75 },
+    nutrition: { ...base.foods[0].nutrition, energyKcal: 112, proteinG: 4 },
     ingredients: [{ ...base.foods[0].ingredients[0], estimatedEatenGrams: 40 }, base.foods[0].ingredients[1]],
   })
   assert.deepEqual(result.snapshot?.foods[1], base.foods[1])
@@ -225,7 +225,7 @@ test('拒绝未声明食物的名称、克重、营养和食用状态变化', ()
     { name: '面条' },
     { estimated_grams: 90 },
     { estimated_eaten_grams: 90 },
-    { nutrition: { ...reply(base).snapshot.foods[0].nutrition, energy_kcal: 90 } },
+    { nutrition: { ...reply(base).snapshot.foods[0].nutrition, protein_g: 90 } },
     { eaten: false },
     { quantity_text: '2份' },
     { is_deleted: true },
@@ -252,7 +252,7 @@ test('拒绝未声明食材、标为 keep 的食物和食材被静默改写', ()
     { eaten: false },
     { is_deleted: true },
     { assumption: '其他依据' },
-    { nutrition: { ...reply(base).snapshot.foods[0].ingredients[0].nutrition, energy_kcal: 90 } },
+    { nutrition: { ...reply(base).snapshot.foods[0].ingredients[0].nutrition, protein_g: 90 } },
   ]) {
     const raw = reply(base, [change()])
     raw.snapshot.foods[0].estimated_eaten_grams = 45
@@ -438,9 +438,9 @@ test('拒绝空名称、非法营养和非法克重，兼容省略的未知食�
     { name: '  ' },
     { estimated_grams: -1 },
     { estimated_eaten_grams: Infinity },
-    { nutrition: { ...raw.snapshot.foods[0].nutrition, energy_kcal: NaN } },
+    { nutrition: { ...raw.snapshot.foods[0].nutrition, protein_g: NaN } },
     { nutrition: { ...raw.snapshot.foods[0].nutrition, fat_g: -1 } },
-    { nutrition: { ...raw.snapshot.foods[0].nutrition, fiber_g: 9, carbs_g: 1 } },
+    { nutrition: { ...raw.snapshot.foods[0].nutrition, fiber_g: -1, carbs_g: 1 } },
   ]) {
     const invalidRaw = structuredClone(raw)
     Object.assign(invalidRaw.snapshot.foods[0], fields)
@@ -449,4 +449,36 @@ test('拒绝空名称、非法营养和非法克重，兼容省略的未知食�
   raw.snapshot.foods[0].estimated_eaten_grams = 80
   Object.assign(raw.snapshot.foods[0].ingredients[0], { nutrition: {}, assumption: undefined })
   assert.deepEqual(validateMealEditOutput(raw, base).snapshot?.foods[0].ingredients[0].nutrition, unknownNutrition)
+})
+
+test('修改带标签食物份量时使用原始标签，忽略模型热量', () => {
+  const base = makeSnapshot()
+  Object.assign(base.foods[0].nutrition, { labelKcalPer100G: 150, energyKcal: 150 })
+  const raw = reply(base, [change()])
+  raw.snapshot.foods[0].estimated_eaten_grams = 50
+  Object.assign(raw.snapshot.foods[0].nutrition, { energy_kcal: 900, label_per_100g: { value: 800, unit: 'kcal' } })
+  assert.equal(validateMealEditOutput(raw, base).snapshot?.foods[0].nutrition.energyKcal, 75)
+})
+
+test('语音可从未识别照片新增首个食物并由程序计算热量', () => {
+  const food = toMealEditPromptSnapshot(makeSnapshot()).foods[1]
+  const result = validateMealEditOutput(
+    {
+      snapshot: { name: food.name, foods: [food] },
+      changes: [
+        {
+          food_id: food.id,
+          ingredient_id: null,
+          before: null,
+          after: food.name,
+          display_text: '已添加米饭',
+          status: 'add',
+        },
+      ],
+      unresolved: [],
+    },
+    { name: '未识别', foods: [], exclusionReason: 'uncertain' },
+  )
+  assert.equal(result.snapshot?.foods[0].nutrition.energyKcal, 128)
+  assert.equal(result.snapshot?.exclusionReason, undefined)
 })

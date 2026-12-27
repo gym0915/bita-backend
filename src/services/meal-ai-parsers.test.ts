@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Mock 模型响应、冻结食谱输入和媒体尺寸。
- * [OUTPUT]: 验证营养、坐标、食材和用量顺序边界。
+ * [OUTPUT]: 验证营养汇总、食材顺序与坐标边界。
  * [POS]: 覆盖 Worker 落库前的模型输出校验。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -38,6 +38,15 @@ test('图片产出转换克重、份量、营养和唯一 ID', () => {
   assert.equal(new Set(snapshot.foods.flatMap((item) => [item.id, ...item.ingredients.map(({ id }) => id)])).size, 4)
 
   assert.equal(parseMealImageAnalysis({ ...data, edible: false, foods: [] }).snapshot, null)
+  const excluded = parseMealImageAnalysis({
+    name: '钙片',
+    edible: false,
+    foods: [],
+    image_summary: '我看到紫色瓶盖。',
+    exclusion_reason: 'supplement',
+  })
+  assert.equal(excluded.imageSummary, '我看到紫色瓶盖。')
+  assert.equal(excluded.exclusionReason, 'supplement')
   assert.throws(() => parseMealImageAnalysis({ ...data, edible: false }))
   assert.throws(() => parseMealImageAnalysis({ ...data, foods: [] }))
   assert.throws(() => parseMealImageAnalysis({ ...data, foods: Array(9).fill(imageFood) }))
@@ -45,7 +54,7 @@ test('图片产出转换克重、份量、营养和唯一 ID', () => {
     { category: 'unknown' },
     { cooking_method: 'unknown' },
     { serving_g: -1 },
-    { nutrition: { ...rawNutrition, fiber_g: 7 } },
+    { nutrition: { ...rawNutrition, fiber_g: -7 } },
     { quantity: { value: 1, unit: 'ge', size: 'large' } },
     { ingredients: [{ ...imageFood.ingredients[0], category: 'unknown' }] },
   ])
@@ -91,8 +100,8 @@ test('摆盘坐标转换至媒体像素边界，拒绝越界、倒置和类型�
     assert.throws(() => parse({ ...raw, ...changes }))
 })
 
-test('食谱校验食材和用量 ID 顺序，保留已知克重与营养', async () => {
-  const ingredients = ['鸡蛋', '葱'].map((name) => ({
+test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', async () => {
+  const ingredients = ['鸡蛋', '葱', '盐'].map((name) => ({
     id: randomUUID(),
     name,
     amounts: [{ id: randomUUID() }, { id: randomUUID() }],
@@ -114,30 +123,59 @@ test('食谱校验食材和用量 ID 顺序，保留已知克重与营养', asyn
     payload: { mealId: randomUUID(), mealSnapshot },
   })
   const raw = content as {
-    name: string
     foods: [
       {
-        ingredients: { role: string }[]
-        ingredient_analysis: {
+        ingredients: {
           ingredient_id: string
-          amounts: { amount_id: string; estimated_retained_g: number | null }[]
+          role: string
+          estimated_retained_g: number | null
+          nutrition: { [Key in keyof typeof rawNutrition]: number | null }
         }[]
-        nutrition: typeof rawNutrition
+        assumption: string
       },
     ]
   }
-  raw.foods[0].ingredient_analysis[0].ingredient_id = ingredients[0].id.toUpperCase()
-  raw.foods[0].ingredient_analysis[0].amounts[0].estimated_retained_g = null
-  raw.foods[0].ingredients[0].role = 'supporting'
-  raw.foods[0].ingredients[1].role = 'seasoning'
+  assert.equal(parseRecipeNutrition(raw, mealSnapshot).foods[0].nutrition.energyKcal, 384)
+  const [first, second, third] = raw.foods[0].ingredients
+  first.ingredient_id = ingredients[0].id.toUpperCase()
+  first.role = 'supporting'
+  first.nutrition = { energy_kcal: 110, protein_g: null, fat_g: 2, carbs_g: 5, fiber_g: 1 }
+  second.role = 'seasoning'
+  second.estimated_retained_g = 40
+  second.nutrition = { energy_kcal: null, protein_g: null, fat_g: 3, carbs_g: 4, fiber_g: 0 }
+  third.estimated_retained_g = null
+  third.nutrition = { energy_kcal: 70, protein_g: null, fat_g: null, carbs_g: null, fiber_g: 10 }
   const parsed = parseRecipeNutrition(raw, mealSnapshot)
+  assert.equal(parsed.name, '蛋汤')
   assert.deepEqual(
     parsed.foods[0].ingredients.map(({ role }) => role),
-    ['supporting', 'seasoning'],
+    ['supporting', 'seasoning', 'main'],
   )
   assert.equal(parsed.foods[0].ingredients[0].id, ingredients[0].id)
+  assert.equal(parsed.foods[0].ingredients[0].name, ingredients[0].name)
+  assert.equal(parsed.foods[0].ingredients[0].category, null)
   assert.equal(parsed.foods[0].ingredients[0].estimatedRetainedGrams, 30)
-  assert.equal(parsed.foods[0].quantityText, '1份')
+  const [food] = parsed.foods
+  assert.equal(food.quantityText, '1份')
+  assert.equal(food.estimatedGrams, 70)
+  assert.equal(food.estimatedEatenGrams, 70)
+  assert.deepEqual(food.nutrition, { energyKcal: null, proteinG: null, fatG: 5, carbsG: 9, fiberG: 11 })
+
+  const allUnknown = structuredClone(raw)
+  for (const item of allUnknown.foods[0].ingredients) {
+    item.estimated_retained_g = null
+    item.nutrition = { energy_kcal: null, protein_g: null, fat_g: null, carbs_g: null, fiber_g: null }
+  }
+  const [unknownFood] = parseRecipeNutrition(allUnknown, mealSnapshot).foods
+  assert.equal(unknownFood.estimatedGrams, null)
+  assert.equal(unknownFood.estimatedEatenGrams, null)
+  assert.deepEqual(unknownFood.nutrition, { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null })
+
+  allUnknown.foods[0].ingredients[0].estimated_retained_g = 0
+  allUnknown.foods[0].ingredients[0].nutrition = { ...rawNutrition, protein_g: 0, fat_g: 0, carbs_g: 0 }
+  const [zeroFood] = parseRecipeNutrition(allUnknown, mealSnapshot).foods
+  assert.equal(zeroFood.estimatedGrams, 0)
+  assert.equal(zeroFood.nutrition.energyKcal, 0)
   const parse = (change: (value: typeof raw) => void) => {
     const invalid = structuredClone(raw)
     change(invalid)
@@ -147,24 +185,34 @@ test('食谱校验食材和用量 ID 顺序，保留已知克重与营养', asyn
     result.foods[0].ingredients[0].role = 'invalid'
   })
   parse((result) => {
-    result.name = '新名称'
+    result.foods[0].ingredients.reverse()
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis.reverse()
+    result.foods[0].ingredients[0].ingredient_id = randomUUID()
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis[0].ingredient_id = randomUUID()
+    result.foods[0].ingredients.pop()
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis[0].amounts.reverse()
+    result.foods[0].ingredients[0].estimated_retained_g = -1
   })
   parse((result) => {
-    result.foods[0].ingredient_analysis[0].amounts[0].amount_id = randomUUID()
+    result.foods[0].ingredients[0].nutrition.fiber_g = -1
   })
   parse((result) => {
-    result.foods[0].nutrition.fiber_g = 999
+    result.foods[0].ingredients[0].nutrition.protein_g = -1
   })
-  parse((result) => {
-    result.foods[0].nutrition.protein_g = -1
-  })
+})
+
+test('图片热量忽略模型算术，标签按份量换算，纤维独立于可利用碳水', () => {
+  const read = (extra: Record<string, unknown>) =>
+    parseMealImageAnalysis({
+      name: '测试',
+      edible: true,
+      foods: [{ ...imageFood, nutrition: { ...rawNutrition, ...extra } }],
+    }).snapshot?.foods[0].nutrition.energyKcal
+  assert.equal(read({ energy_kcal: 9999, fiber_g: 10 }), 74)
+  assert.equal(read({ alcohol_g: 10 }), 144)
+  assert.equal(read({ label_per_100g: { value: 418.4, unit: 'kJ' } }), 150)
+  assert.equal(read({ label_per_100g: { value: 90, unit: 'kcal' } }), 135)
 })

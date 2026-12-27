@@ -10,27 +10,42 @@ import type { RecipeInvocationMetrics, RecipeModelRoute } from './recipe-generat
 export { RecipeGenerationError as AiGenerationError } from './recipe-generator.js'
 export type AiInvocationMetrics = RecipeInvocationMetrics
 export type AiModelRoute = RecipeModelRoute & { idleTimeoutMs: number; totalTimeoutMs: number }
-export type AiModelRouter = (ctx: { jobType: AiJobType; jobId: string; userId: string; now: Date }) => AiModelRoute
+export type AiModelRouter = (ctx: {
+  jobType: AiJobType
+  jobId: string
+  userId: string
+  now: Date
+  attemptNumber?: number
+  maxAttempts?: number
+}) => AiModelRoute
+
+export function isFinalRetry(attemptNumber?: number, maxAttempts?: number): boolean {
+  return attemptNumber !== undefined && maxAttempts !== undefined && attemptNumber > 1 && attemptNumber >= maxAttempts
+}
 
 type ModelOverride = Partial<Pick<RecipeModelRoute, 'model' | 'reasoningEffort'>>
 type MealRoutes = Partial<Record<Exclude<AiJobType, 'recipe_generate' | 'recipe_triage'>, ModelOverride>>
 const mealDefaults = {
-  meal_image_analysis: { reasoningEffort: 'high', temperature: 0.2, maxOutputTokens: 16_384 },
+  meal_image_analysis: { temperature: 0.2, maxOutputTokens: 16_384 },
   plating_recognition: { reasoningEffort: 'none', temperature: 0.1, maxOutputTokens: 2_048 },
-  recipe_nutrition: { reasoningEffort: 'high', temperature: 0.2, maxOutputTokens: 16_384 },
+  recipe_nutrition: { temperature: 0.2, maxOutputTokens: 16_384 },
   meal_edit: { reasoningEffort: 'none', temperature: 0.2, maxOutputTokens: 16_384 },
 } satisfies Record<Exclude<AiJobType, 'recipe_generate' | 'recipe_triage'>, Partial<AiModelRoute>>
 
 export function createAiModelRouter(route: AiModelRoute, overrides: MealRoutes = {}): AiModelRouter {
-  return ({ jobType }) => {
-    if (jobType === 'recipe_generate' || jobType === 'recipe_triage') return route
+  return ({ jobType, attemptNumber, maxAttempts }) => {
+    const fallbackNoReasoning = isFinalRetry(attemptNumber, maxAttempts)
+    if (jobType === 'recipe_generate' || jobType === 'recipe_triage') {
+      return fallbackNoReasoning ? { ...route, reasoningEffort: 'none' } : route
+    }
 
     const defaults = mealDefaults[jobType]
+    const defaultReasoning = 'reasoningEffort' in defaults ? defaults.reasoningEffort : route.reasoningEffort
     return {
       ...route,
       ...defaults,
       model: overrides[jobType]?.model ?? route.model,
-      reasoningEffort: overrides[jobType]?.reasoningEffort ?? defaults.reasoningEffort,
+      reasoningEffort: fallbackNoReasoning ? 'none' : (overrides[jobType]?.reasoningEffort ?? defaultReasoning),
     }
   }
 }

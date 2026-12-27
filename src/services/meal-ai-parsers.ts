@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用模型 JSON、冻结食谱输入和媒体尺寸。
- * [OUTPUT]: 校验三类模型产出，生成营养快照或摆盘坐标。
+ * [OUTPUT]: 校验三类模型产出，汇总食谱营养，生成快照或摆盘坐标。
  * [POS]: 在 Worker 写库前验证模型输出和食谱明细顺序。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,32 +9,25 @@ import { z } from 'zod'
 import { type MealInitialInput, mealPlatingStateSchema } from '../schemas/meal.js'
 import {
   computeMealNutritionTotals,
+  intakeNutrition,
   MEAL_INGREDIENT_ROLES,
   mealNutritionSnapshotSchema,
 } from '../schemas/meal-nutrition.js'
 
 const nonempty = z.string().trim().min(1)
-const exactName = z.string().refine((value) => value.trim().length > 0)
 const nonnegative = z.number().nonnegative()
 const grams = z.int().nonnegative().nullable()
 const category = z.string().nullable()
 const emoji = nonempty
 
 function nutritionSchema<T extends number | null>(field: z.ZodType<T>) {
-  return z
-    .object({
-      energy_kcal: field,
-      protein_g: field,
-      fat_g: field,
-      carbs_g: field,
-      fiber_g: field,
-    })
-    .refine(({ fiber_g, carbs_g }) => fiber_g === null || carbs_g === null || fiber_g <= carbs_g)
-}
-
-type Nutrition = z.infer<ReturnType<typeof nutritionSchema<number | null>>>
-function nutritionValues({ energy_kcal, protein_g, fat_g, carbs_g, fiber_g }: Nutrition) {
-  return { energyKcal: energy_kcal, proteinG: protein_g, fatG: fat_g, carbsG: carbs_g, fiberG: fiber_g }
+  return z.object({
+    alcohol_g: nonnegative.nullable().optional(),
+    protein_g: field,
+    fat_g: field,
+    carbs_g: field,
+    fiber_g: field,
+  })
 }
 
 const unknownNutrition = { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null }
@@ -146,7 +139,9 @@ const imageFood = z.object({
   cooking_method: cookingMethods,
   quantity: imageQuantity,
   serving_g: nonnegative,
-  nutrition: nutritionSchema(nonnegative),
+  nutrition: nutritionSchema(nonnegative).extend({
+    label_per_100g: z.object({ value: nonnegative, unit: z.enum(['kJ', 'kcal']) }).optional(),
+  }),
   ingredients: z
     .array(
       z.object({
@@ -164,17 +159,28 @@ const imageResult = z
   .object({
     name: nonempty,
     edible: z.boolean(),
+    image_summary: z.string().trim().nullish(),
+    exclusion_reason: z.enum(['supplement', 'medicine', 'non_food', 'uncertain']).nullish(),
     foods: z.array(imageFood).max(8),
   })
   .refine(({ edible, foods }) => edible === foods.length > 0)
 
 export function parseMealImageAnalysis(input: unknown) {
-  const { name, edible, foods } = imageResult.parse(input)
-  if (!edible) return { name, edible, snapshot: null }
+  const { name, edible, foods, image_summary, exclusion_reason } = imageResult.parse(input)
+  if (!edible)
+    return {
+      name,
+      edible,
+      snapshot: null,
+      imageSummary: image_summary?.slice(0, 200) || undefined,
+      exclusionReason: exclusion_reason ?? ('uncertain' as const),
+    }
   const snapshot = mealNutritionSnapshotSchema.parse({
     name,
     foods: foods.map((food) => {
       const { value, unit, size } = food.quantity
+      const label = food.nutrition.label_per_100g
+      const kcal = label && label.value / (label.unit === 'kJ' ? 4.184 : 1)
       const modifier = size === 'large' ? '大' : size === 'small' ? '小' : ''
       return {
         ...visible,
@@ -186,7 +192,7 @@ export function parseMealImageAnalysis(input: unknown) {
         estimatedGrams: food.serving_g,
         estimatedEatenGrams: food.serving_g,
         assumption: null,
-        nutrition: nutritionValues(food.nutrition),
+        nutrition: intakeNutrition(food.nutrition, food.serving_g, kcal),
         ingredients: food.ingredients.map((ingredient) => ({
           ...visible,
           id: randomUUID(),
@@ -271,106 +277,84 @@ export function parsePlatingRecognition(
   })
 }
 
-const recipeNutrition = nutritionSchema(grams)
+const recipeNutrition = nutritionSchema(nonnegative.nullable())
 const recipeResult = z.object({
-  name: exactName,
-  edible: z.literal(true),
   foods: z.tuple([
     z.object({
-      name: exactName,
-      category,
-      quantity: z.strictObject({ value: z.literal(1), unit: z.literal('portion'), size: z.null() }),
-      serving_g: grams,
-      ingredients: z.array(z.object({ name: exactName, category, role: z.enum(MEAL_INGREDIENT_ROLES) })),
-      ingredient_analysis: z.array(
+      ingredients: z.array(
         z.object({
           ingredient_id: z.uuid(),
-          amounts: z.array(
-            z.object({
-              amount_id: z.uuid(),
-              estimated_input_g: grams,
-              estimated_retained_g: grams,
-              assumption: z.string(),
-            }),
-          ),
-          nutrition_basis: z.object({
-            weight_g: grams,
-            food_state: z.string(),
-            reference_per_100g: nutritionSchema(nonnegative.nullable()).nullable(),
-            explanation: z.string(),
-          }),
+          role: z.enum(MEAL_INGREDIENT_ROLES),
+          estimated_retained_g: grams,
           nutrition: recipeNutrition,
         }),
       ),
-      weight_adjustment_g: z.int().nullable(),
-      weight_adjustment_reason: z.string(),
-      nutrition: recipeNutrition,
+      assumption: z.string().default(''),
     }),
   ]),
 })
 
 export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialInput) {
   const {
-    name,
     foods: [food],
   } = recipeResult.parse(input)
   const [source] = mealSnapshot.foods
-  if (
-    (source.name != null && (name !== source.name || food.name !== source.name)) ||
-    food.name !== name ||
-    food.category !== (source.category ?? null) ||
-    food.ingredients.length !== source.ingredients.length ||
-    food.ingredient_analysis.length !== source.ingredients.length
-  ) {
+  if (food.ingredients.length !== source.ingredients.length) {
     throw new Error('营养结果与食谱输入不一致')
   }
   const ingredients = source.ingredients.map((ingredient, index) => {
-    const display = food.ingredients[index]
-    const analysis = food.ingredient_analysis[index]
-    const expectedAmounts = ingredient.amounts.flatMap(({ id }) => (id ? [id.toLowerCase()] : []))
-    if (
-      display.name !== ingredient.name ||
-      display.category !== (ingredient.category ?? null) ||
-      analysis.ingredient_id.toLowerCase() !== ingredient.id.toLowerCase() ||
-      analysis.amounts.length !== expectedAmounts.length ||
-      analysis.amounts.some(({ amount_id }, i) => amount_id.toLowerCase() !== expectedAmounts[i])
-    ) {
-      throw new Error('营养结果与食材或用量输入不一致')
+    const item = food.ingredients[index]
+    if (item.ingredient_id.toLowerCase() !== ingredient.id.toLowerCase()) {
+      throw new Error('营养结果与食材输入不一致')
     }
 
-    const retained = analysis.amounts.reduce<number | null>(
-      (sum, amount) => (amount.estimated_retained_g === null ? sum : (sum ?? 0) + amount.estimated_retained_g),
-      null,
-    )
+    const retained = item.estimated_retained_g
     return {
       ...visible,
       id: ingredient.id,
-      name: display.name,
-      category: display.category,
+      name: ingredient.name,
+      category: ingredient.category ?? null,
       emoji: null,
-      role: display.role,
+      role: item.role,
       estimatedRetainedGrams: retained,
       estimatedEatenGrams: retained,
-      nutrition: nutritionValues(analysis.nutrition),
-      assumption: analysis.nutrition_basis.explanation.trim() || null,
+      nutrition: intakeNutrition(item.nutrition),
+      assumption: null,
     }
   })
+  function sumKnown(valueFor: (ingredient: (typeof ingredients)[number]) => number | null) {
+    return ingredients.reduce<number | null>((sum, ingredient) => {
+      const value = valueFor(ingredient)
+      return value === null ? sum : (sum ?? 0) + value
+    }, null)
+  }
+  const retainedGrams = sumKnown(({ estimatedRetainedGrams }) => estimatedRetainedGrams)
+  const resolvedName = source.name?.trim() || '未命名食谱'
   let foodId = randomUUID()
   while (ingredients.some(({ id }) => id.toLowerCase() === foodId)) foodId = randomUUID()
   return mealNutritionSnapshotSchema.parse({
-    name,
+    name: resolvedName,
     foods: [
       {
         ...visible,
         id: foodId,
-        name: food.name,
-        category: food.category,
+        name: resolvedName,
+        category: source.category ?? null,
         emoji: null,
         quantityText: '1份',
-        estimatedGrams: food.serving_g,
-        estimatedEatenGrams: food.serving_g,
-        assumption: food.weight_adjustment_reason.trim() || null,
-        nutrition: nutritionValues(food.nutrition),
+        estimatedGrams: retainedGrams,
+        estimatedEatenGrams: retainedGrams,
+        assumption: food.assumption.trim() || null,
+        nutrition: {
+          energyKcal: sumKnown(({ nutrition }) => nutrition.energyKcal),
+          ...(ingredients.some((i) => i.nutrition.alcoholG)
+            ? { alcoholG: ingredients.reduce((n, i) => n + (i.nutrition.alcoholG ?? 0), 0) }
+            : {}),
+          proteinG: sumKnown(({ nutrition }) => nutrition.proteinG),
+          fatG: sumKnown(({ nutrition }) => nutrition.fatG),
+          carbsG: sumKnown(({ nutrition }) => nutrition.carbsG),
+          fiberG: sumKnown(({ nutrition }) => nutrition.fiberG),
+        },
         ingredients,
       },
     ],

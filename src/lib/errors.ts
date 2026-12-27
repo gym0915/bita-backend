@@ -1,12 +1,21 @@
 /**
  * [INPUT]: 接收业务错误码、可选提示和安全业务详情。
- * [OUTPUT]: 提供认证、任务、食记快照冲突、重置和媒体的错误码与 HTTP 状态码。
+ * [OUTPUT]: 提供 Apple 登录、账号注销与进度查询、任务、食记快照冲突、重置和媒体的错误码与 HTTP 状态码。
  * [POS]: 业务层与 HTTP 错误处理共用的错误契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export const errors = {
   VALIDATION_ERROR: { status: 400, message: '请求参数无效' },
   INVALID_CREDENTIALS: { status: 401, message: '账号或密码错误' },
+  APPLE_TOKEN_INVALID: { status: 401, message: 'Apple 登录凭证无效，请重试' },
+  APPLE_NONCE_MISMATCH: { status: 401, message: '登录校验未通过，请重试' },
+  APPLE_AUTH_UNAVAILABLE: { status: 503, message: 'Apple 登录服务暂时不可用，请稍后重试' },
+  ACCOUNT_REAUTH_REQUIRED: { status: 400, message: '请先完成 Apple 身份验证后再注销账号' },
+  ACCOUNT_REAUTH_MISMATCH: { status: 403, message: '验证的 Apple 账号与当前登录账号不一致' },
+  APPLE_REAUTH_EXPIRED: { status: 401, message: 'Apple 身份验证已过期，请重新验证后再注销' },
+  APPLE_REVOKE_FAILED: { status: 502, message: 'Apple 授权撤销失败，请稍后重试' },
+  DELETION_STATUS_TOKEN_INVALID: { status: 401, message: '注销状态查询凭证无效或已过期' },
+  ACCOUNT_DELETED: { status: 401, message: '该账号已注销' },
   TOKEN_MISSING: { status: 401, message: '缺少 Access Token' },
   TOKEN_INVALID: { status: 401, message: 'Access Token 无效' },
   TOKEN_EXPIRED: { status: 401, message: 'Access Token 已过期' },
@@ -35,6 +44,8 @@ export const errors = {
   MEDIA_VERIFICATION_FAILED: { status: 422, message: '媒体文件核验失败' },
   MEDIA_IN_USE: { status: 409, message: '媒体资产仍被引用，无法删除' },
   DEVICE_NOT_FOUND: { status: 404, message: '设备登记不存在' },
+  PAYLOAD_TOO_LARGE: { status: 413, message: '请求体过大' },
+  RATE_LIMITED: { status: 429, message: '请求过于频繁，请稍后再试' },
   NOT_FOUND: { status: 404, message: '接口不存在' },
   INTERNAL_ERROR: { status: 500, message: '服务暂不可用' },
 } as const

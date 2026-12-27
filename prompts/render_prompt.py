@@ -17,30 +17,31 @@ TEMPLATES_DIR = PROMPTS_DIR / "templates"
 
 TARGETS = {
     "recipe": {
-        "name": "菜谱结构化 v1.2.1",
-        "template": TEMPLATES_DIR / "recipe-structuring-prompt-v1.2.1.template.md",
-        "out": PROMPTS_DIR / "recipe-structuring-prompt-v1.2.1.md",
+        "name": "菜谱结构化 v1.3.1",
+        "template": TEMPLATES_DIR / "recipe-structuring-prompt-v1.3.1.template.md",
+        "out": PROMPTS_DIR / "recipe-structuring-prompt-v1.3.1.md",
         "profile": "recipe",
         "header": False,
+        "compact": True,
     },
     "image": {
-        "name": "图片与食物分析 v1.2.1",
-        "template": TEMPLATES_DIR / "food-image-nutrition-prompt-v1.2.1.template.md",
-        "out": PROMPTS_DIR / "food-image-nutrition-prompt-v1.2.1.md",
+        "name": "图片与食物分析 v1.3.2",
+        "template": TEMPLATES_DIR / "food-image-nutrition-prompt-v1.3.2.template.md",
+        "out": PROMPTS_DIR / "food-image-nutrition-prompt-v1.3.2.md",
         "profile": "image",
         "header": True,
     },
     "nutrition": {
-        "name": "食谱食记营养分析 v1.0.2",
-        "template": TEMPLATES_DIR / "recipe-data-nutrition-prompt-v1.0.2.template.md",
-        "out": PROMPTS_DIR / "recipe-data-nutrition-prompt-v1.0.2.md",
+        "name": "食谱食记营养分析 v1.2.0",
+        "template": TEMPLATES_DIR / "recipe-data-nutrition-prompt-v1.2.0.template.md",
+        "out": PROMPTS_DIR / "recipe-data-nutrition-prompt-v1.2.0.md",
         "profile": "nutrition",
         "header": False,
     },
     "edit": {
-        "name": "食记对话修改 v1.0.2",
-        "template": TEMPLATES_DIR / "food-edit-prompt-v1.0.2.template.md",
-        "out": PROMPTS_DIR / "food-edit-prompt-v1.0.2.md",
+        "name": "食记对话修改 v1.1.2",
+        "template": TEMPLATES_DIR / "food-edit-prompt-v1.1.2.template.md",
+        "out": PROMPTS_DIR / "food-edit-prompt-v1.1.2.md",
         "profile": "edit",
         "header": False,
     },
@@ -118,6 +119,17 @@ def check_dict(bid, body):
     return set(codes)
 
 
+def compact_dict(bid, body):
+    spec = STRUCTURED[bid]
+    pos_table = body.find(spec["table"])
+    pos_rules = body.find(RULES_H)
+    rows = table_rows(body[pos_table:pos_rules])
+    col = spec["code_col"]
+    label_col = 0 if col == 1 else 1
+    items = [f"`{clean(r[col])}`({r[label_col]})" for r in rows]
+    return " / ".join(items)
+
+
 def render_target(key, write=True):
     cfg = TARGETS[key]
     blocks, versions, _ = load_modules()
@@ -135,7 +147,16 @@ def render_target(key, write=True):
         if bid in STRUCTURED:
             codes[bid] = check_dict(bid, blocks[bid])
 
-    out = re.sub(r"\{\{(?:dict|module):(\w+)\}\}", lambda m: blocks[m.group(1)], tpl)
+    def render_ref(m):
+        bid = m.group(1)
+        if cfg.get("compact") and bid in STRUCTURED:
+            return compact_dict(bid, blocks[bid])
+        # 图片分析暂不接收补充剂，保留其他任务的公共字典。
+        if key == "image":
+            return re.sub(r"(?m)^\|[^\n]*`supplements`[^\n]*\n?", "", blocks[bid]).replace("水、保健品", "水")
+        return blocks[bid]
+
+    out = re.sub(r"\{\{(?:dict|module):(\w+)\}\}", render_ref, tpl)
     if re.search(r"\{\{(?:dict|module):|<!-- (?:BEGIN|END):", out):
         raise ValueError(f"[{key}] 渲染结果残留占位符或标记")
 

@@ -90,7 +90,7 @@ async function validateTarget(tx: Transaction, input: Submission & MealJobInput)
 
   if (jobType !== 'plating_recognition') {
     const [meal] = await tx
-      .select({ sourceKind: meals.sourceKind, currentSnapshotId: meals.currentSnapshotId })
+      .select({ edible: meals.edible, sourceKind: meals.sourceKind, currentSnapshotId: meals.currentSnapshotId })
       .from(meals)
       .where(eq(meals.id, targetEntityId))
     if (jobType === 'meal_edit') {
@@ -99,7 +99,11 @@ async function validateTarget(tx: Transaction, input: Submission & MealJobInput)
       await assertNoActiveMealEditInTransaction(tx, { userId, mealId: targetEntityId })
     } else {
       if (jobType === 'recipe_nutrition' && meal.sourceKind !== 'recipe') throw new AppError('MEAL_SOURCE_MISMATCH')
-      if (meal.currentSnapshotId) throw new AppError('MEAL_ALREADY_ANALYZED')
+      if (jobType === 'meal_image_analysis' && payload.replaceSnapshotId) {
+        if (meal.edible !== false || meal.currentSnapshotId !== payload.replaceSnapshotId)
+          throw new AppError('MEAL_SNAPSHOT_CONFLICT')
+        await assertNoActiveMealEditInTransaction(tx, { userId, mealId: targetEntityId })
+      } else if (meal.currentSnapshotId) throw new AppError('MEAL_ALREADY_ANALYZED')
     }
   }
 
@@ -451,6 +455,7 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
               parentCandidateId: candidate.candidateId,
               inputPayload: {
                 sourceText: candidate.cleanedText,
+                ...(candidate.complexity === 'simple' ? { simpleRecipe: true } : {}),
                 title: candidate.title,
                 plateSeedId: selection.plateSeedId ?? null,
               },

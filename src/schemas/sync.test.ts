@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用同步请求契约和 Mock 食谱 v1 样本。
- * [OUTPUT]: 验证食谱媒体、墓碑脱敏、食记时区和只读营养边界。
+ * [OUTPUT]: 验证食谱媒体、墓碑脱敏、食记时区、贴纸层级和只读营养边界。
  * [POS]: 在 HTTP 接入前验证同步输入规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -11,6 +11,7 @@ import { createMockRecipeGenerator } from '../services/mock-recipe-generator.js'
 import { DEFAULT_MEAL_TIMEZONE, formatLocalDateInTimezone, MEAL_IMAGE_ROLES } from './meal.js'
 import {
   RECIPE_IMAGE_ROLES,
+  syncMutationSchema,
   syncPullQuerySchema,
   syncPullResponseSchema,
   syncPushRequestSchema,
@@ -155,6 +156,7 @@ test('混合拉取与冲突按实体校验正文和空盘样式', () => {
       images: [],
       plating: null,
       pendingStickerBounds: null,
+      wallPlacement: null,
       edible: null,
       imageRecognitionStatus: null,
       currentSnapshotId: null,
@@ -337,5 +339,49 @@ test('食谱墓碑拒绝保留任一活跃字段', () => {
     { pendingStickerBounds: { x: 0, y: 0, width: 1, height: 1 } },
   ]) {
     assert.equal(syncRecipeServerRecordSchema.safeParse({ ...tombstone, ...visible }).success, false)
+  }
+})
+
+test('食记洞洞墙摆放参数校验合法范围并拒绝越界值', () => {
+  const baseMeal = {
+    clientMutationId: randomUUID(),
+    entityType: 'meal' as const,
+    entityId: randomUUID(),
+    baseRevision: 0,
+    operation: 'upsert' as const,
+    payload: {
+      mealDate: new Date().toISOString(),
+      sourceKind: 'image' as const,
+      images: [],
+    },
+  }
+  assert.ok(
+    syncMutationSchema.safeParse({
+      ...baseMeal,
+      payload: { ...baseMeal.payload, wallPlacement: { x: 0.5, y: 1.25, angle: -12.5 } },
+    }).success,
+  )
+  assert.ok(
+    syncMutationSchema.safeParse({
+      ...baseMeal,
+      payload: { ...baseMeal.payload, wallPlacement: null },
+    }).success,
+  )
+  for (const invalid of [
+    { x: 0.5, y: 0.5, angle: 0, zIndex: -1 },
+    { x: 0.5, y: 0.5, angle: 0, zIndex: 1.5 },
+    { x: -0.01, y: 0.5, angle: 0 },
+    { x: 1.01, y: 0.5, angle: 0 },
+    { x: 0.5, y: 20.1, angle: 0 },
+    { x: 0.5, y: 0.5, angle: 181 },
+    { x: 0.5, y: 0.5, angle: -181 },
+  ]) {
+    assert.equal(
+      syncMutationSchema.safeParse({
+        ...baseMeal,
+        payload: { ...baseMeal.payload, wallPlacement: invalid },
+      }).success,
+      false,
+    )
   }
 })

@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 使用 Drizzle PostgreSQL 类型及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义认证、任务与整理进度、食谱、食记、营养快照、媒体、调用和同步幂等表。
+ * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
+ * [OUTPUT]: 定义 Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。食记指向当前营养快照。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,6 +21,12 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
+import {
+  ACCOUNT_DELETION_STATUSES,
+  type AccountDeletionStatus,
+  APPLE_REVOKE_STATUSES,
+  type AppleRevokeStatus,
+} from '../schemas/account-deletion.js'
 import {
   APNS_ENVIRONMENTS,
   type ApnsEnvironment,
@@ -43,6 +49,7 @@ import {
   type MealInitialInput,
   type MealRecognitionInputRole,
   type MealSourceKind,
+  type MealWallPlacement,
 } from '../schemas/meal.js'
 import {
   MEAL_EDIT_STATUSES,
@@ -84,7 +91,41 @@ export const users = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [check('users_last_sync_seq_check', sql`${table.lastSyncSeq} >= 0`)],
+  (table) => [
+    check('users_status_check', sql`${table.status} IN ('active', 'deleting', 'deleted')`),
+    check('users_last_sync_seq_check', sql`${table.lastSyncSeq} >= 0`),
+  ],
+)
+
+export const accountDeletionJobs = pgTable(
+  'account_deletion_jobs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    provider: text('provider').notNull(),
+    status: text('status').$type<AccountDeletionStatus>().notNull().default('cleaning_data'),
+    appleRevokeStatus: text('apple_revoke_status').$type<AppleRevokeStatus>().notNull(),
+    statusTokenHash: text('status_token_hash').notNull(),
+    statusTokenExpiresAt: timestamp('status_token_expires_at', { withTimezone: true }).notNull(),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).defaultNow().notNull(),
+    lastErrorCode: text('last_error_code'),
+    requestedAt: timestamp('requested_at', { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('account_deletion_jobs_user_id_idx').on(table.userId),
+    index('account_deletion_jobs_pending_idx').on(table.nextAttemptAt).where(sql`${table.status} = 'cleaning_data'`),
+    check('account_deletion_jobs_status_check', sql`${table.status} IN (${enumValues(ACCOUNT_DELETION_STATUSES)})`),
+    check(
+      'account_deletion_jobs_revoke_check',
+      sql`${table.appleRevokeStatus} IN (${enumValues(APPLE_REVOKE_STATUSES)})`,
+    ),
+    check('account_deletion_jobs_attempt_count_check', sql`${table.attemptCount} >= 0`),
+  ],
 )
 
 export const userIdentities = pgTable(
@@ -96,11 +137,17 @@ export const userIdentities = pgTable(
       .references(() => users.id),
     provider: text('provider').notNull(),
     providerSubject: text('provider_subject').notNull(),
+    email: text('email'),
+    emailVerified: boolean('email_verified').notNull().default(false),
+    isPrivateEmail: boolean('is_private_email').notNull().default(false),
     passwordHash: text('password_hash'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('user_identities_provider_subject_idx').on(table.provider, table.providerSubject)],
+  (table) => [
+    check('user_identities_provider_check', sql`${table.provider} IN ('dev_password', 'apple')`),
+    uniqueIndex('user_identities_provider_subject_idx').on(table.provider, table.providerSubject),
+  ],
 )
 
 export const refreshSessions = pgTable(
@@ -329,6 +376,7 @@ export const meals = pgTable(
     recognitionInputRole: text('recognition_input_role').$type<MealRecognitionInputRole>(),
     platingJson: jsonb('plating_json').$type<PlatingState>(),
     pendingStickerBoundsJson: jsonb('pending_sticker_bounds_json').$type<NormalizedRect>(),
+    wallPlacementJson: jsonb('wall_placement_json').$type<MealWallPlacement>(),
     currentSnapshotId: uuid('current_snapshot_id').references((): AnyPgColumn => mealNutritionAnalyses.id, {
       onDelete: 'set null',
     }),

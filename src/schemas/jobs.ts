@@ -21,6 +21,8 @@ export const JOB_TYPES = AI_JOB_TYPES
 export const RECIPE_PROGRESS_STAGES = [
   'queued',
   'thinking',
+  'awaiting_output',
+  'generating',
   'extracting_ingredients',
   'structuring_prep',
   'structuring_steps',
@@ -71,6 +73,7 @@ export const triageCandidateSchema = z.object({
   title: z.string().min(1),
   summary: z.string(),
   relationType: z.enum(['single', 'variant', 'side_dish', 'collection_item']),
+  complexity: z.enum(['simple', 'complex']).optional(),
   cleanedText: z.string().min(1),
 })
 export const triageResultSchema = z.object({
@@ -106,7 +109,11 @@ const languageTag = z
     }
   }, 'language 必须是有效的语言标签')
 
-export const mealImageAnalysisInputSchema = z.object({ mealId: jobUuid, imageAssetId: jobUuid })
+export const mealImageAnalysisInputSchema = z.object({
+  mealId: jobUuid,
+  imageAssetId: jobUuid,
+  replaceSnapshotId: jobUuid.optional(),
+})
 export const platingRecognitionInputSchema = z.object({
   targetType: targetEntityType,
   targetId: jobUuid,
@@ -162,7 +169,7 @@ export const mealEditResultSchema = z.object({
 })
 const jobResult = z.union([
   triageResultSchema.extend({
-    candidates: z.array(triageCandidateSchema.omit({ cleanedText: true })),
+    candidates: z.array(triageCandidateSchema.omit({ cleanedText: true, complexity: true })),
     remainingSlots: z.number().int().nonnegative(),
   }),
   mealImageAnalysisResultSchema,

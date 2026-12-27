@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test、媒体仓储与独立测试账号。
- * [OUTPUT]: 验证哈希复用、并发确认、孤儿过期和实体与任务引用保护。
+ * [OUTPUT]: 验证注销隔离、哈希复用、并发确认、孤儿过期和实体与任务引用保护。
  * [POS]: 经 PostgreSQL 事务和约束检验媒体生命周期。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -59,6 +59,12 @@ function pending(userId: string, sha256 = createHash('sha256').update(randomUUID
     purpose: 'original',
   })
 }
+
+test('注销受理后拒绝在途请求新增媒体资产', async (t) => {
+  const userId = await createUser(t)
+  await db.update(users).set({ status: 'deleting', deletedAt: new Date() }).where(eq(users.id, userId))
+  await assert.rejects(pending(userId), { code: 'SESSION_REVOKED' })
+})
 
 async function ready(userId: string, sha256?: string) {
   const uploaded = await pending(userId, sha256)

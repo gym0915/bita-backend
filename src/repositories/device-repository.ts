@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用 Drizzle 连接、userDevices 表及设备停用原因类型。
+ * [INPUT]: 使用账号锁、Drizzle 连接、userDevices 表及设备停用原因类型。
  * [OUTPUT]: 提供设备登记 Upsert（含同机切号抢占停用）、解绑、查询活跃设备及按账号停用方法。
  * [POS]: 推送设备数据访问层。被 device-service 和 push-dispatcher-service 调用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -8,6 +8,8 @@ import { and, eq, ne } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import { userDevices } from '../db/schema.js'
 import type { ApnsEnvironment, DeviceDisabledReason } from '../schemas/devices.js'
+
+import { lockUserForSync } from './sync-account-lock.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
@@ -40,6 +42,7 @@ export function createDeviceRepository(db: Database) {
       bundleId: string
     }) {
       return db.transaction(async (tx) => {
+        await lockUserForSync(tx, input.userId)
         const now = new Date()
         await tx
           .update(userDevices)

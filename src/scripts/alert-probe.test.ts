@@ -5,11 +5,16 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
+import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { promisify } from 'node:util'
 import { parsePrometheusMetrics, reconcileAlertState, runProbe } from '../../scripts/alert-probe.mjs'
+
+const execFileAsync = promisify(execFile)
 
 test('解析 Prometheus 文本并正确触发、冷却去重与恢复 3 项 SLO 告警', () => {
   const sampleMetrics = parsePrometheusMetrics(`
@@ -132,4 +137,70 @@ test('runProbe 拉取端点并向脱敏 Webhook 发送告警与恢复通知', as
   })
   assert.equal(sentBodies.length, 2)
   assert.equal(sentBodies[1].alert.status, 'resolved')
+})
+
+test('CLI 直接执行 scripts/alert-probe.mjs 会真正运行探针并投递 Webhook 告警', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'bita-probe-cli-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const stateFile = join(dir, 'state.json')
+
+  const receivedWebhooks: Array<{ msg_type: string; alert: { key: string; status: string } }> = []
+  const server = http.createServer((req, res) => {
+    if (req.url === '/health/ready') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ status: 'ok' }))
+      return
+    }
+    if (req.url === '/metrics') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' })
+      res.end('bita_jobs_queued_max_wait_ms 125000\n')
+      return
+    }
+    if (req.url === '/webhook' && req.method === 'POST') {
+      let body = ''
+      req.on('data', (chunk) => {
+        body += chunk
+      })
+      req.on('end', () => {
+        receivedWebhooks.push(JSON.parse(body))
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())))
+  })
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const baseUrl = `http://127.0.0.1:${address.port}`
+
+  const { stdout } = await execFileAsync(process.execPath, ['scripts/alert-probe.mjs'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      ALERT_BASE_URL: baseUrl,
+      ALERT_WEBHOOK_URL: `${baseUrl}/webhook`,
+      ALERT_STATE_FILE: stateFile,
+      ALERT_ENV_NAME: 'staging',
+    },
+  })
+
+  const summary = JSON.parse(stdout.trim()) as {
+    event: string
+    readyOk: boolean
+    notificationsSent: number
+  }
+  assert.equal(summary.event, 'probe_completed')
+  assert.equal(summary.readyOk, true)
+  assert.equal(summary.notificationsSent, 1)
+  assert.equal(receivedWebhooks.length, 1)
+  assert.equal(receivedWebhooks[0].msg_type, 'text')
+  assert.equal(receivedWebhooks[0].alert.key, 'job_queue_wait_high')
+  assert.equal(receivedWebhooks[0].alert.status, 'firing')
 })

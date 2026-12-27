@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle 连接及账号、会话与接管凭证表。
- * [OUTPUT]: 查询身份和会话，按统一锁序执行会话变更。
+ * [OUTPUT]: 按 Apple 主体建号，查询身份和会话，按统一锁序执行会话变更与设备停用。
  * [POS]: 认证业务访问 PostgreSQL 的入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -19,6 +19,16 @@ const devProvider = 'dev_password'
 type Database = ReturnType<typeof createDatabase>['db']
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 
+type AppleEmail = Pick<typeof userIdentities.$inferSelect, 'email' | 'emailVerified' | 'isPrivateEmail'>
+const profile = {
+  account: sql<
+    string | null
+  >`case when ${userIdentities.provider} = 'dev_password' then ${userIdentities.providerSubject} end`,
+  provider: userIdentities.provider,
+  email: userIdentities.email,
+  isPrivateEmail: userIdentities.isPrivateEmail,
+}
+
 function lockUser(tx: Transaction, userId: string) {
   return tx.select().from(users).where(eq(users.id, userId)).for('update')
 }
@@ -34,7 +44,7 @@ async function revokeSession(
   tx: Transaction,
   userId: string,
   sessionId: string,
-  reason: 'logout' | 'token_reuse' | 'expired' | 'relogin' | 'takeover',
+  reason: 'logout' | 'token_reuse' | 'expired' | 'relogin' | 'takeover' | 'account_deleted',
   now: Date,
 ) {
   const revoked = await tx
@@ -54,7 +64,7 @@ async function revokeSession(
       .update(userDevices)
       .set({
         enabled: false,
-        disabledReason: reason === 'logout' ? 'logout' : 'session_revoked',
+        disabledReason: reason === 'logout' || reason === 'account_deleted' ? reason : 'session_revoked',
         disabledAt: now,
         updatedAt: now,
       })
@@ -73,7 +83,7 @@ async function lockSessionState(tx: Transaction, userId: string) {
   return {
     user,
     session,
-    revoke: (sessionId: string, reason: 'expired' | 'relogin' | 'takeover', now: Date) =>
+    revoke: (sessionId: string, reason: 'expired' | 'relogin' | 'takeover' | 'account_deleted', now: Date) =>
       revokeSession(tx, userId, sessionId, reason, now),
     async createSession(values: Omit<typeof refreshSessions.$inferInsert, 'userId'>) {
       await incrementSessionVersion(tx, userId)
@@ -102,13 +112,22 @@ async function lockSessionState(tx: Transaction, userId: string) {
     },
     consumeTakeover: (id: string, now: Date) =>
       tx.update(sessionTakeovers).set({ consumedAt: now }).where(eq(sessionTakeovers.id, id)),
-    async findDevAccount() {
-      const [identity] = await tx
-        .select({ account: userIdentities.providerSubject })
-        .from(userIdentities)
-        .where(and(eq(userIdentities.userId, userId), eq(userIdentities.provider, devProvider)))
-        .limit(1)
-      return identity?.account ?? null
+    async fillAppleEmail(sub: string, details: AppleEmail) {
+      await tx
+        .update(userIdentities)
+        .set({ ...details, updatedAt: new Date() })
+        .where(
+          and(
+            eq(userIdentities.userId, userId),
+            eq(userIdentities.provider, 'apple'),
+            eq(userIdentities.providerSubject, sub),
+            isNull(userIdentities.email),
+          ),
+        )
+    },
+    async profile() {
+      const [identity] = await tx.select(profile).from(userIdentities).where(eq(userIdentities.userId, userId)).limit(1)
+      return identity
     },
   }
 }
@@ -117,6 +136,31 @@ export type LockedSession = Awaited<ReturnType<typeof lockSessionState>>
 
 export function createAuthRepository(db: Database) {
   return {
+    async resolveAppleUser(sub: string, details: AppleEmail, displayName: string) {
+      async function lookup() {
+        const [record] = await db
+          .select({ userId: userIdentities.userId })
+          .from(userIdentities)
+          .where(and(eq(userIdentities.provider, 'apple'), eq(userIdentities.providerSubject, sub)))
+        return record
+      }
+      const existing = await lookup()
+      if (existing) return existing
+      try {
+        return await db.transaction(async (tx) => {
+          const [{ id: userId }] = await tx.insert(users).values({ displayName }).returning({ id: users.id })
+          await tx.insert(userIdentities).values({ userId, provider: 'apple', providerSubject: sub, ...details })
+          return { userId }
+        })
+      } catch (error) {
+        const cause =
+          error instanceof Error ? (error.cause as { code?: string; constraint?: string } | undefined) : undefined
+        if (cause?.code !== '23505' || cause.constraint !== 'user_identities_provider_subject_idx') throw error
+        const winner = await lookup()
+        if (!winner) throw error
+        return winner
+      }
+    },
     async findDevIdentity(account: string) {
       const [record] = await db
         .select({ user: users, passwordHash: userIdentities.passwordHash })
@@ -149,11 +193,11 @@ export function createAuthRepository(db: Database) {
         .select({
           session: refreshSessions,
           user: users,
-          account: userIdentities.providerSubject,
+          ...profile,
         })
         .from(refreshSessions)
         .innerJoin(users, eq(refreshSessions.userId, users.id))
-        .leftJoin(userIdentities, and(eq(userIdentities.userId, users.id), eq(userIdentities.provider, devProvider)))
+        .leftJoin(userIdentities, eq(userIdentities.userId, users.id))
         .where(eq(refreshSessions.id, sessionId))
         .limit(1)
       return record
