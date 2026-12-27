@@ -16,7 +16,6 @@ const request = { jobId: randomUUID(), userId: randomUUID(), instructions: '', i
 const rawNutrition = { energy_kcal: 100, protein_g: 8, fat_g: 2, carbs_g: 6, fiber_g: 1 }
 const imageFood = {
   name: '蛋汤',
-  category: 'soups',
   cooking_method: 'boil',
   emoji: '🥣',
   serving_g: 150,
@@ -51,7 +50,6 @@ test('图片产出转换克重、份量、营养和唯一 ID', () => {
   assert.throws(() => parseMealImageAnalysis({ ...data, foods: [] }))
   assert.throws(() => parseMealImageAnalysis({ ...data, foods: Array(9).fill(imageFood) }))
   for (const changes of [
-    { category: 'unknown' },
     { cooking_method: 'unknown' },
     { serving_g: -1 },
     { nutrition: { ...rawNutrition, fiber_g: -7 } },
@@ -111,7 +109,6 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
       {
         name: '蛋汤',
         sourceKind: 'recipe',
-        category: 'soups',
         ingredients,
         steps: [],
       },

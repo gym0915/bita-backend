@@ -21,7 +21,6 @@ const zeroNutrition = { energyKcal: 0, proteinG: 0, fatG: 0, carbsG: 0, fiberG: 
 
 function makeSnapshot(): MealNutritionSnapshot {
   const item = {
-    category: null,
     emoji: null,
     estimatedEatenGrams: 100,
     eaten: true,
@@ -46,6 +45,7 @@ function makeSnapshot(): MealNutritionSnapshot {
             ...item,
             id: ingredientId,
             name: '鸡蛋',
+            category: null,
             role: 'main',
             estimatedRetainedGrams: 90,
             nutrition: unknownNutrition,
@@ -54,6 +54,7 @@ function makeSnapshot(): MealNutritionSnapshot {
             ...item,
             id: anotherIngredientId,
             name: '油',
+            category: null,
             role: 'seasoning',
             estimatedRetainedGrams: 10,
             nutrition: unknownNutrition,

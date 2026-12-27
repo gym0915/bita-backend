@@ -60,7 +60,6 @@ export function intakeNutrition(
 const mealNutritionItemSchema = z.object({
   id: z.uuid(),
   name: nonEmptyText,
-  category: nullableText,
   emoji: nullableText,
   estimatedEatenGrams: nonNegativeFiniteNullable,
   eaten: z.boolean(),
@@ -77,6 +76,7 @@ const uneatenGramsIssue = { path: ['estimatedEatenGrams'], message: '未食用�
 
 export const mealNutritionIngredientSchema = mealNutritionItemSchema
   .extend({
+    category: nullableText,
     estimatedRetainedGrams: nonNegativeFiniteNullable,
     role: z.enum(MEAL_INGREDIENT_ROLES).default('main'),
   })

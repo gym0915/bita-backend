@@ -17,7 +17,7 @@ TEMPLATES_DIR = PROMPTS_DIR / "templates"
 
 TARGETS = {
     "recipe": {
-        "name": "菜谱结构化 v1.3.1",
+        "name": "食谱结构化 v1.3.1",
         "template": TEMPLATES_DIR / "recipe-structuring-prompt-v1.3.1.template.md",
         "out": PROMPTS_DIR / "recipe-structuring-prompt-v1.3.1.md",
         "profile": "recipe",
@@ -25,30 +25,29 @@ TARGETS = {
         "compact": True,
     },
     "image": {
-        "name": "图片与食物分析 v1.3.2",
-        "template": TEMPLATES_DIR / "food-image-nutrition-prompt-v1.3.2.template.md",
-        "out": PROMPTS_DIR / "food-image-nutrition-prompt-v1.3.2.md",
+        "name": "图片与食物分析 v1.3.3",
+        "template": TEMPLATES_DIR / "food-image-nutrition-prompt-v1.3.3.template.md",
+        "out": PROMPTS_DIR / "food-image-nutrition-prompt-v1.3.3.md",
         "profile": "image",
         "header": True,
     },
     "nutrition": {
-        "name": "食谱食记营养分析 v1.2.0",
-        "template": TEMPLATES_DIR / "recipe-data-nutrition-prompt-v1.2.0.template.md",
-        "out": PROMPTS_DIR / "recipe-data-nutrition-prompt-v1.2.0.md",
+        "name": "食谱食记营养分析 v1.2.1",
+        "template": TEMPLATES_DIR / "recipe-data-nutrition-prompt-v1.2.1.template.md",
+        "out": PROMPTS_DIR / "recipe-data-nutrition-prompt-v1.2.1.md",
         "profile": "nutrition",
         "header": False,
     },
     "edit": {
-        "name": "食记对话修改 v1.1.2",
-        "template": TEMPLATES_DIR / "food-edit-prompt-v1.1.2.template.md",
-        "out": PROMPTS_DIR / "food-edit-prompt-v1.1.2.md",
+        "name": "食记对话修改 v1.1.3",
+        "template": TEMPLATES_DIR / "food-edit-prompt-v1.1.3.template.md",
+        "out": PROMPTS_DIR / "food-edit-prompt-v1.1.3.md",
         "profile": "edit",
         "header": False,
     },
 }
 
 STRUCTURED = {
-    "food_category":       {"table": "**分类表：**",     "code_col": 1},
     "ingredient_category": {"table": "**分类表：**",     "code_col": 0},
     "ingredient_role":     {"table": "**角色表：**",     "code_col": 0},
     "cooking_method":      {"table": "**烹饪方式表：**", "code_col": 0},
@@ -151,9 +150,6 @@ def render_target(key, write=True):
         bid = m.group(1)
         if cfg.get("compact") and bid in STRUCTURED:
             return compact_dict(bid, blocks[bid])
-        # 图片分析暂不接收补充剂，保留其他任务的公共字典。
-        if key == "image":
-            return re.sub(r"(?m)^\|[^\n]*`supplements`[^\n]*\n?", "", blocks[bid]).replace("水、保健品", "水")
         return blocks[bid]
 
     out = re.sub(r"\{\{(?:dict|module):(\w+)\}\}", render_ref, tpl)
@@ -172,8 +168,8 @@ def render_target(key, write=True):
                 obj = json.loads(line)
                 n_ex += 1
                 for food in obj.get("foods", []):
-                    if food["category"] not in codes["food_category"]:
-                        raise ValueError(f"[{key}] 示例食物分类不在字典中：{food['category']}")
+                    if "category" in food:
+                        raise ValueError(f"[{key}] 示例食物不应包含已移除的 category 字段：{food.get('name')}")
                     if food["cooking_method"] not in codes["cooking_method"]:
                         raise ValueError(f"[{key}] 示例烹饪方式不在字典中：{food['cooking_method']}")
                     for ing in food.get("ingredients", []):
@@ -212,6 +208,8 @@ def render_target(key, write=True):
                 snap = obj["snapshot"] if "snapshot" in obj else obj
                 n_ex += 1
                 for food in snap.get("foods", []):
+                    if "category" in food:
+                        raise ValueError(f"[{key}] 示例食物不应包含已移除的 category 字段：{food.get('name')}")
                     for ing in food.get("ingredients", []):
                         if ing.get("role") not in codes["ingredient_role"]:
                             raise ValueError(f"[{key}] 示例食材 role 不在字典中：{ing.get('name')} -> {ing.get('role')}")
@@ -237,7 +235,7 @@ def render_target(key, write=True):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="渲染并校验 4 份有谱主提示词")
+    ap = argparse.ArgumentParser(description="渲染并校验 4 份主提示词")
     ap.add_argument("--all", action="store_true", help="渲染全部 4 份提示词")
     ap.add_argument("--target", choices=list(TARGETS.keys()), help="仅渲染指定提示词")
     args = ap.parse_args()

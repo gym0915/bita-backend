@@ -7,14 +7,16 @@
 import type { RecipeProgressStage } from '../schemas/jobs.js'
 import type { RecipeContent } from '../schemas/recipe.js'
 
-export type DeepSeekReasoningEffort = 'none' | 'low' | 'high' | 'max'
+export type AiProvider = 'deepseek' | 'qwen'
+export type AiReasoningEffort = 'none' | 'low' | 'high' | 'max'
+export type DeepSeekReasoningEffort = AiReasoningEffort
 
 export type RecipeModelRoute = {
-  provider: string
+  provider: AiProvider | string
   baseUrl: string
   apiKey: string
   model: string
-  reasoningEffort: DeepSeekReasoningEffort
+  reasoningEffort: AiReasoningEffort
   temperature: number
   topP: number
   maxOutputTokens: number

@@ -32,9 +32,11 @@ test('加载提示词并原样渲染语言和冻结输入', async () => {
   const { mealImage, plating, recipeNutrition, mealEdit } = await loadAiPrompts()
   assert.deepEqual(
     [MEAL_IMAGE_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION, MEAL_EDIT_PROMPT_VERSION],
-    ['food-image-nutrition-prompt-v1.3.2', 'recipe-data-nutrition-prompt-v1.2.0', 'food-edit-prompt-v1.1.2'],
+    ['food-image-nutrition-prompt-v1.3.3', 'recipe-data-nutrition-prompt-v1.2.1', 'food-edit-prompt-v1.1.3'],
   )
   for (const prompt of [recipeNutrition, mealEdit]) assert.ok(!prompt.includes('summary'))
+  assert.ok(!mealImage.includes('food_category'))
+  assert.ok(mealImage.includes('食物层不输出 `category`'))
   assert.ok(mealImage.includes('image_summary'))
   assert.ok(mealEdit.indexOf('{{snapshot}}') > mealEdit.lastIndexOf('示例'))
   assert.ok(mealEdit.trimEnd().endsWith('{{message}}'))
@@ -96,7 +98,6 @@ test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的�
   const item = {
     id: 'ab000000-0000-4000-8000-000000000001',
     name: '{{message}}',
-    category: null,
     emoji: null,
     estimatedEatenGrams: 50,
     eaten: true,
@@ -115,6 +116,7 @@ test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的�
           {
             ...item,
             id: 'ab000000-0000-4000-8000-000000000002',
+            category: null,
             estimatedRetainedGrams: 100,
             role: 'main' as const,
           },
@@ -127,7 +129,6 @@ test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的�
   const common = {
     id: item.id,
     name: item.name,
-    category: null,
     emoji: null,
     estimated_eaten_grams: 50,
     eaten: true,
@@ -146,6 +147,7 @@ test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的�
           {
             ...common,
             id: snapshot.foods[0].ingredients[0].id,
+            category: null,
             estimated_retained_grams: 100,
             role: 'main',
           },

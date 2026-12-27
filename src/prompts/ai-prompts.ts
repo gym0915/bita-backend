@@ -8,11 +8,11 @@ import { readFile } from 'node:fs/promises'
 import type { MealInitialInput } from '../schemas/meal.js'
 import type { MealEditFollowUpContext, MealNutritionSnapshot, MealNutritionTotals } from '../schemas/meal-nutrition.js'
 
-export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v1.3.2'
+export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v1.3.3'
 export const PLATING_PROMPT_VERSION = 'object-recognition-and-plating-prompt-v1.1.0'
-export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v1.2.0'
+export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v1.2.1'
 
-export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v1.1.2'
+export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v1.1.3'
 const mealEditPlaceholders = ['{{snapshot}}', '{{message}}', '{{follow_up}}'] as const
 
 export async function loadAiPrompts(directory = new URL('../../prompts/', import.meta.url)) {
@@ -64,7 +64,6 @@ function toPromptItem(item: NutritionItem) {
   return {
     id: item.id,
     name: item.name,
-    category: item.category,
     emoji: item.emoji,
     estimated_eaten_grams: item.estimatedEatenGrams,
     eaten: item.eaten,
@@ -83,6 +82,7 @@ export function toMealEditPromptSnapshot(snapshot: MealNutritionSnapshot) {
       estimated_grams: food.estimatedGrams,
       ingredients: food.ingredients.map((ingredient) => ({
         ...toPromptItem(ingredient),
+        category: ingredient.category,
         estimated_retained_grams: ingredient.estimatedRetainedGrams,
         role: ingredient.role,
       })),

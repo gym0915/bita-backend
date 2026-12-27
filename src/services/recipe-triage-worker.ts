@@ -15,8 +15,8 @@ import type { EnqueueRecipeJob } from '../repositories/job-repository.js'
 import { lockUserForSync } from '../repositories/sync-account-lock.js'
 import type { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import { createRecipeTriageJobSchema, triageCandidateSchema } from '../schemas/jobs.js'
+import { invokeAiModel } from './ai-model-client.js'
 import { isFinalRetry } from './ai-model-router.js'
-import { invokeDeepSeekResponses } from './deepseek-responses-client.js'
 import { RecipeGenerationError, type RecipeInvocationMetrics, type RecipeModelRoute } from './recipe-generator.js'
 import { logWorkerEvent } from './recipe-job-worker.js'
 
@@ -55,7 +55,7 @@ export function createTriageGenerator(options: {
   totalTimeoutMs: number
 }): Generate {
   return (sourceText, signal, retry) =>
-    invokeDeepSeekResponses({
+    invokeAiModel({
       ...options,
       jobType: 'recipe_triage',
       jobId: retry?.jobId,
