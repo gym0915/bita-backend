@@ -387,15 +387,20 @@ export type ManualEditMealNutritionResponse = z.infer<typeof manualEditMealNutri
 function editFood(food: MealNutritionFood, edit: z.infer<typeof manualEdit>): MealNutritionFood {
   const grams = edit.estimatedEatenGrams ?? food.estimatedEatenGrams
   if (!edit.eaten) return { ...food, eaten: false, estimatedEatenGrams: grams }
-  if (grams === food.estimatedEatenGrams && (food.eaten || !food.ingredients.length)) return { ...food, eaten: true }
-  const next = { ...food, eaten: true }
-  if (
-    grams != null &&
-    grams !== food.estimatedEatenGrams &&
-    food.estimatedEatenGrams &&
-    includedIngredients(food).length
-  ) {
-    return { ...scaleFood(next, grams / food.estimatedEatenGrams), estimatedEatenGrams: grams }
+  let next = { ...food, eaten: true }
+  if (!food.eaten && !includedIngredients(food).length && food.ingredients.some((item) => !item.isDeleted)) {
+    const ingredients = food.ingredients.map((item) => {
+      if (item.isDeleted) return item
+      const retained = item.estimatedRetainedGrams
+      const restore = item.estimatedEatenGrams === 0 && retained != null && retained > 0
+      return { ...item, eaten: true, estimatedEatenGrams: restore ? retained : item.estimatedEatenGrams }
+    })
+    next = recalculateFoodNutrition({ ...next, ingredients }, food)
+  }
+  const current = next.estimatedEatenGrams
+  if (edit.estimatedEatenGrams == null || grams === current) return next
+  if (grams != null && current && includedIngredients(next).length) {
+    return { ...scaleFood(next, grams / current), estimatedEatenGrams: grams }
   }
   return recalculateFoodNutrition({ ...next, estimatedEatenGrams: grams })
 }

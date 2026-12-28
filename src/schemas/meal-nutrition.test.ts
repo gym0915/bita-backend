@@ -187,3 +187,39 @@ test('手动编辑归一化克重和 UUID，拒绝重复目标、越界和客户
   for (const estimatedEatenGrams of [-1, 50000.01, Infinity, NaN])
     assert.throws(() => parse([{ ...edit, estimatedEatenGrams }]))
 })
+
+test('整菜恢复时仅在活跃食材全部未吃时恢复各项，零克重回填保留量', () => {
+  const basis = { proteinG: 10, fatG: 0, carbsG: 0, fiberG: 0 }
+  const part = {
+    ...ingredient,
+    eaten: false,
+    nutritionPer100g: basis,
+    estimatedRetainedGrams: 25,
+    nutrition: scalePer100g(basis, 25),
+  }
+  const second = { ...part, id: randomUUID(), estimatedEatenGrams: 0, nutrition: scalePer100g(basis, 0) }
+  const deleted = { ...part, id: randomUUID(), isDeleted: true }
+  const base = mealNutritionSnapshotSchema.parse({
+    name: '早餐',
+    foods: [{ ...food, estimatedGrams: 75, eaten: false, ingredients: [part, second, deleted] }],
+  })
+  const restore = { foodId: food.id, eaten: true }
+  const [result] = applyManualEdits(base, [restore]).foods
+  assert.equal(result.eaten, true)
+  assert.deepEqual(
+    result.ingredients.map((i) => [i.eaten, i.estimatedEatenGrams]),
+    [
+      [true, 25],
+      [true, 25],
+      [false, 25],
+    ],
+  )
+  assert.deepEqual(result.ingredients[2], base.foods[0].ingredients[2])
+  assert.equal(result.estimatedEatenGrams, 50)
+  assert.equal(result.nutrition.energyKcal, 20)
+  const [scaled] = applyManualEdits(base, [{ ...restore, estimatedEatenGrams: 100 }]).foods
+  assert.equal(scaled.nutrition.energyKcal, 40)
+  const partial = applyManualEdits(base, [{ ...restore, ingredientId: part.id }])
+  const off = applyManualEdits(partial, [{ ...restore, eaten: false }])
+  assert.deepEqual(applyManualEdits(off, [restore]), partial)
+})
