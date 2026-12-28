@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Mock 模型响应、冻结食谱输入和媒体尺寸。
- * [OUTPUT]: 验证营养汇总、食材顺序与坐标边界。
+ * [OUTPUT]: 验证营养汇总、短序号与 UUID 的位置匹配及坐标边界。
  * [POS]: 覆盖 Worker 落库前的模型输出校验。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -132,8 +132,19 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
       },
     ]
   }
-  assert.equal(parseRecipeNutrition(raw, mealSnapshot).foods[0].nutrition.energyKcal, 384)
-  const [first, second, third] = raw.foods[0].ingredients
+  const items = raw.foods[0].ingredients
+  assert.deepEqual(
+    items.map((item) => item.ingredient_id),
+    ['i1', 'i2', 'i3'],
+  )
+  const [first, second, third] = items
+  first.ingredient_id = 'I1'
+  const [mapped] = parseRecipeNutrition(raw, mealSnapshot).foods
+  assert.equal(mapped.nutrition.energyKcal, 384)
+  assert.deepEqual(
+    mapped.ingredients.map(({ id }) => id),
+    ingredients.map(({ id }) => id),
+  )
   first.ingredient_id = ingredients[0].id.toUpperCase()
   first.role = 'supporting'
   first.nutrition = { energy_kcal: 110, protein_g: null, fat_g: 2, carbs_g: 5, fiber_g: 1 }
@@ -184,9 +195,11 @@ test('食谱校验食材 ID 顺序，分别汇总已知克重与五项营养', a
   parse((result) => {
     result.foods[0].ingredients.reverse()
   })
-  parse((result) => {
-    result.foods[0].ingredients[0].ingredient_id = randomUUID()
-  })
+  for (const invalidId of ['i2', 'i99', 'i01', ' i1', '', ingredients[1].id, randomUUID()]) {
+    parse((result) => {
+      result.foods[0].ingredients[0].ingredient_id = invalidId
+    })
+  }
   parse((result) => {
     result.foods[0].ingredients.pop()
   })

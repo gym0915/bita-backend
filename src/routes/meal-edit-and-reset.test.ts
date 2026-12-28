@@ -320,19 +320,12 @@ test('食记编辑的重试与终态日志分别保留解析和审计拒绝原�
   const fixture = await makeMeal(user, snapshot)
   const text = '用户原话只用于请求'
   const submission = await readSubmission(await submit(user, inputFor(fixture, text)))
-  const edited = toMealEditPromptSnapshot(fixture.snapshot.snapshotJson)
-  const [food] = edited.foods
-  food.eaten = false
-  const [ingredient] = food.ingredients
-  ingredient.assumption = '只出现在模型食材里的值'
-  ingredient.estimated_retained_grams = 80
-  const change = {
-    food_id: food.id,
-    ingredient_id: null,
-    before: '一碗',
-    after: '未食用',
-    display_text: '该道食物未食用',
-    status: 'modify',
+  const invalid = {
+    op: 'update_item',
+    food_ref: 'F1',
+    ingredient_ref: 'I1',
+    assumption: '只出现在模型食材里的值',
+    estimated_retained_grams: 80,
   }
   let calls = 0
   const generate = responsesGenerator(async () => {
@@ -340,7 +333,7 @@ test('食记编辑的重试与终态日志分别保留解析和审计拒绝原�
     const events = [{ type: 'response.output_text.delta', delta: '{流中原文' }, { type: 'response.completed' }]
     return calls === 1
       ? new Response(events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''))
-      : modelStream({ snapshot: edited, changes: [change], unresolved: [] })
+      : modelStream({ ops: [calls === 2 ? invalid : { op: 'mark_uneaten', food_ref: 'F1' }], unresolved: [] })
   })
   const worker = createAiJobWorker(createWorkerJobRepository(db), generate, prompts)
   const log = t.mock.method(console, 'log', () => {})
@@ -366,9 +359,9 @@ test('食记编辑的重试与终态日志分别保留解析和审计拒绝原�
         2,
         'job_failed',
         'meal_edit_validation',
-        'UNEATEN_INGREDIENT_FIELDS_CHANGED',
-        'snapshot.foods.0.ingredients.0',
-        ['estimatedRetainedGrams'],
+        'PATCH_SCHEMA_UNRECOGNIZED_KEYS',
+        'ops.0',
+        undefined,
       ],
     ],
   )
@@ -378,7 +371,6 @@ test('食记编辑的重试与终态日志分别保留解析和审计拒绝原�
   assert.equal((await getEdit(submission.editId)).status, 'failed')
   assert.equal((await getMeal(fixture.meal.id)).currentSnapshotId, fixture.snapshot.id)
 
-  ingredient.estimated_retained_grams = 100
   const retry = await readSubmission(
     await submit(user, {
       ...inputFor(fixture, text),
@@ -410,8 +402,7 @@ test('明确范围、已有追问或只有一项食物时交给模型', async ()
       calls.push(input.payload.message)
       return responsesGenerator(async () =>
         modelStream({
-          snapshot: null,
-          changes: [],
+          ops: [],
           unresolved: [],
         }),
       )(input)
@@ -439,25 +430,8 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
   const { meal, snapshot } = fixture
   const message = '米饭只吃了一半，标题改为 "$& 午餐"'
   const followUp = { previousMessage: message, question: '青菜吃了吗？' }
-  const editedSnapshot = toMealEditPromptSnapshot(snapshot.snapshotJson)
-  const [rice] = editedSnapshot.foods
-  rice.estimated_eaten_grams = 50
-  rice.nutrition = { protein_g: 2, fat_g: 1, carbs_g: 12, fiber_g: 1 }
-  editedSnapshot.name = '$& 午餐'
-  const modelOutput = {
-    snapshot: editedSnapshot,
-    changes: [
-      {
-        food_id: rice.id,
-        ingredient_id: null,
-        before: '100 克',
-        after: '50 克',
-        display_text: '米饭减半',
-        status: 'modify',
-      },
-    ],
-    unresolved: [],
-  }
+  const [rice] = snapshot.snapshotJson.foods
+  const modelOutput = { meal_name: '$& 午餐', ops: [{ op: 'scale_food', food_ref: 'F1', ratio: 0.5 }], unresolved: [] }
   const first = await readSubmission(await submit(user, inputFor(fixture, ' ' + message + ' ')))
   const calls: Record<string, unknown>[] = []
   const generate = responsesGenerator(async (_url, options) => {
@@ -467,8 +441,7 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
       calls.length === 1
         ? modelOutput
         : {
-            snapshot: null,
-            changes: [],
+            ops: [],
             unresolved: ['请说明青菜是否食用'],
           },
     )
@@ -499,7 +472,7 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
   assert.deepEqual([v2.provider, v2.modelName, v2.promptVersion], ['deepseek', 'fixture', MEAL_EDIT_PROMPT_VERSION])
   assert.deepEqual(
     [updated.currentSnapshotId, updated.title, updated.revision, updated.syncSeq],
-    [v2.id, editedSnapshot.name, meal.revision + 1, meal.syncSeq + 1],
+    [v2.id, modelOutput.meal_name, meal.revision + 1, meal.syncSeq + 1],
   )
   assert.deepEqual(firstResult, {
     mealId: meal.id,
@@ -515,7 +488,7 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
           ingredientId: null,
           before: '100 克',
           after: '50 克',
-          displayText: '米饭减半',
+          displayText: '米饭 100 克 → 50 克',
           status: 'modify',
         },
       ],
@@ -897,15 +870,18 @@ test('未计入照片可首次补录，重置后恢复原始识别说明', async
   const submission = await readSubmission(await submit(user, inputFor(fixture, '这是米饭，一碗')))
   const generate = responsesGenerator(async () =>
     modelStream({
-      snapshot: { name: rice.name, foods: [rice] },
-      changes: [
+      meal_name: rice.name,
+      ops: [
         {
-          food_id: rice.id,
-          ingredient_id: null,
-          before: null,
-          after: '一碗米饭',
-          display_text: '已补记一碗米饭',
-          status: 'add',
+          op: 'add_food',
+          food: {
+            name: rice.name,
+            quantity_text: rice.quantity_text,
+            estimated_grams: 100,
+            estimated_eaten_grams: 100,
+            nutrition: rice.nutrition,
+            ingredients: [],
+          },
         },
       ],
       unresolved: [],
