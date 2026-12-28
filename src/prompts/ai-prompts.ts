@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 读取版本化提示词及食记冻结输入、营养快照和追问。
- * [OUTPUT]: 加载并校验模板，生成食材短序号、精简食谱快照与食记编辑短编号上下文，并保留旧版编辑快照转换。
+ * [OUTPUT]: 加载并校验模板，生成食材短序号、精简食谱快照与不含营养数据的编辑短编号上下文，并保留旧版编辑快照转换。
  * [POS]: Worker 注册视觉、营养和对话修改队列前加载指令并构建编辑引用索引。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,11 +8,11 @@ import { readFile } from 'node:fs/promises'
 import type { MealInitialInput } from '../schemas/meal.js'
 import type { MealEditFollowUpContext, MealNutritionSnapshot, MealNutritionTotals } from '../schemas/meal-nutrition.js'
 
-export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v1.3.4'
+export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v2.0.0'
 export const PLATING_PROMPT_VERSION = 'object-recognition-and-plating-prompt-v1.2.1'
-export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v1.2.2'
+export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v2.0.0'
 
-export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v1.2.0'
+export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v2.0.0'
 const mealEditPlaceholders = ['{{snapshot}}', '{{message}}', '{{follow_up}}'] as const
 
 export async function loadAiPrompts(directory = new URL('../../prompts/', import.meta.url)) {
@@ -113,23 +113,13 @@ export type MealEditRefEntry = {
 
 export type MealEditRefMap = Map<string, MealEditRefEntry>
 
-type CompactPromptNutrition = {
-  alcohol_g?: number
-  protein_g?: number
-  fat_g?: number
-  carbs_g?: number
-  fiber_g?: number
-}
-
 type CompactPromptIngredient = {
   ref: string
   name: string
-  category?: string
   role: MealNutritionSnapshot['foods'][number]['ingredients'][number]['role']
   estimated_retained_grams: number | null
   estimated_eaten_grams: number | null
   eaten?: false
-  nutrition?: CompactPromptNutrition
 }
 
 type CompactPromptFood = {
@@ -139,26 +129,12 @@ type CompactPromptFood = {
   estimated_grams: number | null
   estimated_eaten_grams: number | null
   eaten?: false
-  nutrition?: CompactPromptNutrition
   ingredients: CompactPromptIngredient[]
 }
 
 export type MealEditPromptSnapshot = {
   name: string
   foods: CompactPromptFood[]
-}
-
-function toCompactPromptNutrition(
-  values: MealNutritionTotals & { alcoholG?: number },
-): CompactPromptNutrition | undefined {
-  const nutrition: CompactPromptNutrition = {
-    ...(values.alcoholG ? { alcohol_g: values.alcoholG } : {}),
-    ...(values.proteinG !== null ? { protein_g: values.proteinG } : {}),
-    ...(values.fatG !== null ? { fat_g: values.fatG } : {}),
-    ...(values.carbsG !== null ? { carbs_g: values.carbsG } : {}),
-    ...(values.fiberG !== null ? { fiber_g: values.fiberG } : {}),
-  }
-  return Object.keys(nutrition).length > 0 ? nutrition : undefined
 }
 
 export function buildMealEditPromptContext(snapshot: MealNutritionSnapshot): {
@@ -178,21 +154,17 @@ export function buildMealEditPromptContext(snapshot: MealNutritionSnapshot): {
       if (ingredient.isDeleted) continue
       const ingredientRef = `I${ingredients.length + 1}`
       ingredientRefs.set(ingredientRef, ingredientIndex)
-      const nutrition = toCompactPromptNutrition(ingredient.nutrition)
       ingredients.push({
         ref: ingredientRef,
         name: ingredient.name,
-        ...(ingredient.category !== null ? { category: ingredient.category } : {}),
         role: ingredient.role,
         estimated_retained_grams: ingredient.estimatedRetainedGrams,
         estimated_eaten_grams: ingredient.estimatedEatenGrams,
         ...(ingredient.eaten ? {} : { eaten: false }),
-        ...(nutrition ? { nutrition } : {}),
       })
     }
 
     refMap.set(foodRef, { foodIndex, ingredients: ingredientRefs })
-    const nutrition = toCompactPromptNutrition(food.nutrition)
     foods.push({
       ref: foodRef,
       name: food.name,
@@ -200,7 +172,6 @@ export function buildMealEditPromptContext(snapshot: MealNutritionSnapshot): {
       estimated_grams: food.estimatedGrams,
       estimated_eaten_grams: food.estimatedEatenGrams,
       ...(food.eaten ? {} : { eaten: false }),
-      ...(nutrition ? { nutrition } : {}),
       ingredients,
     })
   }
