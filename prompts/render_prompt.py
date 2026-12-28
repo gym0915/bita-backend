@@ -25,34 +25,34 @@ TARGETS = {
         "compact": True,
     },
     "image": {
-        "name": "图片与食物分析 v1.3.3",
-        "template": TEMPLATES_DIR / "food-image-nutrition-prompt-v1.3.3.template.md",
-        "out": PROMPTS_DIR / "food-image-nutrition-prompt-v1.3.3.md",
+        "name": "图片与食物分析 v1.3.4",
+        "template": TEMPLATES_DIR / "food-image-nutrition-prompt-v1.3.4.template.md",
+        "out": PROMPTS_DIR / "food-image-nutrition-prompt-v1.3.4.md",
         "profile": "image",
-        "header": True,
+        "header": False,
     },
     "nutrition": {
-        "name": "食谱食记营养分析 v1.2.1",
-        "template": TEMPLATES_DIR / "recipe-data-nutrition-prompt-v1.2.1.template.md",
-        "out": PROMPTS_DIR / "recipe-data-nutrition-prompt-v1.2.1.md",
+        "name": "食谱食记营养分析 v1.2.2",
+        "template": TEMPLATES_DIR / "recipe-data-nutrition-prompt-v1.2.2.template.md",
+        "out": PROMPTS_DIR / "recipe-data-nutrition-prompt-v1.2.2.md",
         "profile": "nutrition",
         "header": False,
     },
     "edit": {
-        "name": "食记对话修改 v1.1.3",
-        "template": TEMPLATES_DIR / "food-edit-prompt-v1.1.3.template.md",
-        "out": PROMPTS_DIR / "food-edit-prompt-v1.1.3.md",
+        "name": "食记对话修改 v1.2.0",
+        "template": TEMPLATES_DIR / "food-edit-prompt-v1.2.0.template.md",
+        "out": PROMPTS_DIR / "food-edit-prompt-v1.2.0.md",
         "profile": "edit",
         "header": False,
     },
 }
 
 STRUCTURED = {
-    "ingredient_category": {"table": "**分类表：**",     "code_col": 0},
-    "ingredient_role":     {"table": "**角色表：**",     "code_col": 0},
-    "cooking_method":      {"table": "**烹饪方式表：**", "code_col": 0},
-    "unit":                {"table": "**单位表：**",     "code_col": 0},
-    "recipe_tab":          {"table": "**分类表：**",     "code_col": 0},
+    "ingredient_category": "**分类表：**",
+    "ingredient_role":     "**角色表：**",
+    "cooking_method":      "**烹饪方式表：**",
+    "unit":                "**单位表：**",
+    "recipe_tab":          "**分类表：**",
 }
 RULES_H, EXAMPLES_H = "**判定规则：**", "**判例与示例：**"
 
@@ -99,19 +99,30 @@ def clean(code):
     return re.sub(r"[`\s]", "", code)
 
 
+def dict_entries(bid, body):
+    heading = STRUCTURED[bid]
+    before_rules, separator, _ = body.partition(RULES_H)
+    if not separator or heading not in before_rules or EXAMPLES_H in before_rules:
+        raise ValueError(f"[{bid}] 缺少字典标题或判定规则，或顺序错误")
+    content = before_rules.split(heading, 1)[1].strip()
+    if content.startswith("|"):
+        return [(clean(row[0]), row[1]) for row in table_rows(content)]
+    entries = []
+    for line in content.splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"- `([a-z_]+)`（([^：]+)：.+）", line.strip())
+        if not match:
+            raise ValueError(f"[{bid}] 无效字典条目：{line}")
+        entries.append(match.groups())
+    return entries
+
+
 def check_dict(bid, body):
-    spec = STRUCTURED[bid]
-    heads = [spec["table"], RULES_H, EXAMPLES_H]
-    pos = [body.find(h) for h in heads]
-    if min(pos) < 0:
-        raise ValueError(f"[{bid}] 缺少必需部分：{[h for h, p in zip(heads, pos) if p < 0]}")
-    if pos != sorted(pos):
-        raise ValueError(f"[{bid}] 三部分顺序应为：{heads}")
-    table = table_rows(body[pos[0]:pos[1]])
-    codes = [clean(r[spec["code_col"]]) for r in table]
-    if len(codes) != len(set(codes)):
-        raise ValueError(f"[{bid}] 表里有重复编码")
-    examples = table_rows(body[pos[2]:])
+    codes = [code for code, _ in dict_entries(bid, body)]
+    if not codes or not all(codes) or len(codes) != len(set(codes)):
+        raise ValueError(f"[{bid}] 编码为空或重复")
+    examples = table_rows(body.partition(EXAMPLES_H)[2])
     bad = [clean(r[1]) for r in examples if clean(r[1]) not in codes]
     if bad:
         raise ValueError(f"[{bid}] 判例里有不在表中的编码：{bad}")
@@ -119,14 +130,7 @@ def check_dict(bid, body):
 
 
 def compact_dict(bid, body):
-    spec = STRUCTURED[bid]
-    pos_table = body.find(spec["table"])
-    pos_rules = body.find(RULES_H)
-    rows = table_rows(body[pos_table:pos_rules])
-    col = spec["code_col"]
-    label_col = 0 if col == 1 else 1
-    items = [f"`{clean(r[col])}`({r[label_col]})" for r in rows]
-    return " / ".join(items)
+    return " / ".join(f"`{code}`({label})" for code, label in dict_entries(bid, body))
 
 
 def render_target(key, write=True):
@@ -201,20 +205,51 @@ def render_target(key, write=True):
         for ph in ("{{snapshot}}", "{{message}}", "{{follow_up}}"):
             if out.count(ph) != 1:
                 raise ValueError(f"[{key}] 必须恰好包含 1 个 {ph} 占位符")
-        n_ex = 0
+        valid_ops = {
+            "scale_food",
+            "mark_uneaten",
+            "delete_item",
+            "rename_item",
+            "update_item",
+            "add_food",
+            "add_ingredient",
+        }
+        n_ex, n_added_roles = 0, 0
+        in_fence = False
         for line in out.splitlines():
-            if (line.startswith('{"name":') or line.startswith('{"snapshot":')) and line.rstrip().endswith("}"):
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if not in_fence and line.startswith("{") and line.rstrip().endswith("}"):
                 obj = json.loads(line)
-                snap = obj["snapshot"] if "snapshot" in obj else obj
+                if "ops" not in obj:
+                    continue
                 n_ex += 1
-                for food in snap.get("foods", []):
-                    if "category" in food:
-                        raise ValueError(f"[{key}] 示例食物不应包含已移除的 category 字段：{food.get('name')}")
-                    for ing in food.get("ingredients", []):
+                for op in obj["ops"]:
+                    kind = op.get("op")
+                    if kind not in valid_ops:
+                        raise ValueError(f"[{key}] 示例包含未知 op：{kind}")
+                    if kind == "add_food":
+                        food = op.get("food") or {}
+                        if "category" in food or "id" in food or "is_deleted" in food:
+                            raise ValueError(f"[{key}] add_food 示例食物包含禁止字段：{food.get('name')}")
+                        for ing in food.get("ingredients", []):
+                            if "id" in ing or "is_deleted" in ing:
+                                raise ValueError(f"[{key}] add_food 示例食材包含禁止字段：{ing.get('name')}")
+                            if ing.get("role") not in codes["ingredient_role"]:
+                                raise ValueError(f"[{key}] add_food 示例食材 role 不在字典中：{ing.get('name')} -> {ing.get('role')}")
+                            n_added_roles += 1
+                    elif kind == "add_ingredient":
+                        ing = op.get("ingredient") or {}
+                        if "id" in ing or "is_deleted" in ing:
+                            raise ValueError(f"[{key}] add_ingredient 示例食材包含禁止字段：{ing.get('name')}")
                         if ing.get("role") not in codes["ingredient_role"]:
-                            raise ValueError(f"[{key}] 示例食材 role 不在字典中：{ing.get('name')} -> {ing.get('role')}")
+                            raise ValueError(f"[{key}] add_ingredient 示例食材 role 不在字典中：{ing.get('name')} -> {ing.get('role')}")
+                        n_added_roles += 1
         if n_ex == 0:
-            raise ValueError(f"[{key}] 未找到食记修改 JSON 示例")
+            raise ValueError(f"[{key}] 未找到食记修改 Patch JSON 示例")
+        if n_added_roles == 0:
+            raise ValueError(f"[{key}] 示例缺少新增食材的 role 校验样本")
 
     if cfg.get("header"):
         info = "；".join(f"{r} {versions[r]}" for r in all_refs)

@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import {
+  buildMealEditPromptContext,
   loadAiPrompts,
   MEAL_EDIT_PROMPT_VERSION,
   MEAL_IMAGE_PROMPT_VERSION,
@@ -20,7 +21,7 @@ import {
   renderRecipeNutritionPrompt,
 } from './ai-prompts.js'
 
-test('加载提示词并原样渲染语言和冻结输入', async () => {
+test('加载提示词并渲染精简食谱快照', async () => {
   for (const name of [
     'food-image-nutrition-prompt-v1.2.0',
     'recipe-data-nutrition-prompt-v1.0.0',
@@ -32,13 +33,17 @@ test('加载提示词并原样渲染语言和冻结输入', async () => {
   assert.deepEqual(
     [MEAL_IMAGE_PROMPT_VERSION, PLATING_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION, MEAL_EDIT_PROMPT_VERSION],
     [
-      'food-image-nutrition-prompt-v1.3.3',
-      'object-recognition-and-plating-prompt-v1.2.0',
-      'recipe-data-nutrition-prompt-v1.2.1',
-      'food-edit-prompt-v1.1.3',
+      'food-image-nutrition-prompt-v1.3.4',
+      'object-recognition-and-plating-prompt-v1.2.1',
+      'recipe-data-nutrition-prompt-v1.2.2',
+      'food-edit-prompt-v1.2.0',
     ],
   )
   for (const prompt of [recipeNutrition, mealEdit]) assert.ok(!prompt.includes('summary'))
+  assert.ok(mealImage.startsWith('# 图片与食物分析提示词 v1.3.4'))
+  assert.ok(!mealImage.includes('判例与示例'))
+  const examples = mealImage.split('示范（仅展示格式，须按当前图片重新判断）：')[1].split('## 三、')[0]
+  assert.equal(examples.trim().split('\n').length, 3)
   assert.ok(!mealImage.includes('food_category'))
   assert.ok(mealImage.includes('食物层不输出 `category`'))
   assert.ok(mealImage.includes('image_summary'))
@@ -65,8 +70,91 @@ test('加载提示词并原样渲染语言和冻结输入', async () => {
     foods: [{ steps: [], ingredients: [], name: food.name, sourceKind: food.sourceKind }],
   } satisfies typeof input
   const rendered = renderRecipeNutritionPrompt('{{meal_snapshot}}', input)
-  assert.deepEqual(JSON.parse(rendered), input)
+  assert.deepEqual(JSON.parse(rendered), { name: food.name, ingredients: [], steps: [] })
   assert.equal(renderRecipeNutritionPrompt('{{meal_snapshot}}', reordered), rendered)
+})
+
+test('19 项食材按原序编号，步骤按顺序渲染，快照字节数至少减少一半', (t) => {
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+  const steps = ['切丁', '腌制', '炒香配料', '加入鸡肉翻炒', '收汁'].map((details, sortOrder) => ({
+    id: uuid(100 + sortOrder),
+    phase: sortOrder < 2 ? '准备' : '烹饪',
+    details,
+    sortOrder,
+    sourceStepCode: `S${sortOrder}`,
+  }))
+  const names = '鸡肉 黄瓜 胡萝卜 花生 葱 姜 蒜 干辣椒 花椒 盐 糖 醋 生抽 老抽 料酒 淀粉 油 水 胡椒粉'.split(' ')
+  const ingredients = names.map((name, index) => {
+    const step = steps[index % steps.length]
+    return {
+      id: uuid(index),
+      name,
+      category: index ? null : '肉类',
+      isEstimated: false,
+      amounts: [
+        {
+          id: uuid(200 + index),
+          value: index ? index : 300,
+          unit: '克',
+          modifier: index ? '' : '约',
+          sourceAnchor: name,
+          stepID: step.id,
+          sourceStepCode: step.sourceStepCode,
+        },
+      ],
+    }
+  })
+  const food = {
+    name: '宫保鸡丁',
+    cookingMethods: ['炒'],
+    sourceKind: 'recipe' as const,
+    ingredients,
+    steps: [...steps].reverse(),
+  }
+  const input = { foods: [food] } satisfies Parameters<typeof renderRecipeNutritionPrompt>[1]
+  const rendered = renderRecipeNutritionPrompt('{{meal_snapshot}}', input)
+  assert.deepEqual(JSON.parse(rendered), {
+    name: food.name,
+    cookingMethods: ['炒'],
+    ingredients: names.map((name, index) => ({
+      ref: `i${index + 1}`,
+      name,
+      ...(index ? {} : { category: '肉类' }),
+      amounts: [index ? { value: index, unit: '克' } : { value: 300, unit: '克', modifier: '约' }],
+    })),
+    steps: steps.map(({ phase, details }) => ({ phase, details })),
+  })
+  assert.equal(food.steps[0].sortOrder, 4)
+  assert.equal(renderRecipeNutritionPrompt('{{meal_snapshot}}', { foods: [{ ...food, steps }] }), rendered)
+  const before = Buffer.byteLength(JSON.stringify(input))
+  const after = Buffer.byteLength(rendered)
+  t.diagnostic(`19 项食材快照：${before} → ${after} 字节`)
+  assert.ok(after < before / 2)
+})
+
+test('省略空字段和空用量，保留零值', () => {
+  const rendered = renderRecipeNutritionPrompt('{{meal_snapshot}}', {
+    foods: [
+      {
+        sourceKind: 'recipe',
+        name: ' ',
+        cookingMethods: [],
+        steps: [],
+        ingredients: [
+          {
+            id: '00000000-0000-4000-8000-000000000001',
+            name: '盐',
+            category: '',
+            amounts: [{ value: null, unit: ' ', modifier: '' }, { value: 0 }, { modifier: '适量' }],
+          },
+        ],
+      },
+    ],
+  })
+  assert.deepEqual(JSON.parse(rendered), {
+    ingredients: [{ ref: 'i1', name: '盐', amounts: [{ value: 0 }, { modifier: '适量' }] }],
+    steps: [],
+  })
 })
 
 test('提示词缺失、为空或缺少占位符时拒绝启动加载', async (t) => {
@@ -93,7 +181,7 @@ test('提示词缺失、为空或缺少占位符时拒绝启动加载', async (t
   }
 })
 
-test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的占位符', async () => {
+test('食记编辑模板使用精简短编号快照并保留 JSON 转义和输入中的占位符', async () => {
   const { mealEdit } = await loadAiPrompts()
   const message = '少吃一半 "$& $1"\n{{follow_up}}'
   const followUp = { previousMessage: '上轮 {{snapshot}}', question: '还有吗？' }
@@ -129,30 +217,24 @@ test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的�
   }
   const rendered = renderMealEditPrompt('{{snapshot}}\n{{message}}\n{{follow_up}}', { snapshot, message, followUp })
   const [json, messageJson, followUpJson] = rendered.split('\n')
-  const common = {
-    id: item.id,
-    name: item.name,
-    emoji: null,
-    estimated_eaten_grams: 50,
-    eaten: true,
-    is_deleted: false,
-    nutrition: { protein_g: 9, fat_g: 1, carbs_g: 12, fiber_g: null },
-    assumption: null,
-  }
   assert.deepEqual(JSON.parse(json), {
     name: snapshot.name,
     foods: [
       {
-        ...common,
+        ref: 'F1',
+        name: item.name,
         quantity_text: '半碗',
         estimated_grams: 100,
+        estimated_eaten_grams: 50,
+        nutrition: { protein_g: 9, fat_g: 1, carbs_g: 12 },
         ingredients: [
           {
-            ...common,
-            id: snapshot.foods[0].ingredients[0].id,
-            category: null,
-            estimated_retained_grams: 100,
+            ref: 'I1',
+            name: item.name,
             role: 'main',
+            estimated_retained_grams: 100,
+            estimated_eaten_grams: 50,
+            nutrition: { protein_g: 9, fat_g: 1, carbs_g: 12 },
           },
         ],
       },
@@ -162,4 +244,178 @@ test('食记编辑模板使用 snake_case 并保留 JSON 转义和输入中的�
   assert.deepEqual(JSON.parse(followUpJson), followUp)
   assert.equal(renderMealEditPrompt('{{follow_up}}', { snapshot, message }), 'null')
   assert.match(renderMealEditPrompt(mealEdit, { snapshot, message }), /当前食记：\{/)
+})
+
+test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，按规则裁剪字段', () => {
+  const emptyNutrition = { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null }
+  const snapshot = {
+    name: '晚餐',
+    foods: [
+      {
+        id: 'ab000000-0000-4000-8000-000000000010',
+        name: '已删菜',
+        emoji: '🥗',
+        quantityText: '1盘',
+        estimatedGrams: 100,
+        estimatedEatenGrams: 100,
+        eaten: true,
+        isDeleted: true,
+        nutrition: { energyKcal: 50, proteinG: 2, fatG: 1, carbsG: 8, fiberG: 2 },
+        assumption: '历史估算',
+        ingredients: [],
+      },
+      {
+        id: 'ab000000-0000-4000-8000-000000000011',
+        name: '炒蛋',
+        emoji: '🍳',
+        quantityText: null,
+        estimatedGrams: 120,
+        estimatedEatenGrams: 0,
+        eaten: false,
+        isDeleted: false,
+        nutrition: { energyKcal: 0, proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 },
+        assumption: '未食用',
+        ingredients: [
+          {
+            id: 'ab000000-0000-4000-8000-000000000012',
+            name: '已删葱花',
+            category: 'vegetables',
+            role: 'seasoning' as const,
+            emoji: null,
+            estimatedRetainedGrams: 5,
+            estimatedEatenGrams: 5,
+            eaten: true,
+            isDeleted: true,
+            nutrition: emptyNutrition,
+            assumption: null,
+          },
+          {
+            id: 'ab000000-0000-4000-8000-000000000013',
+            name: '鸡蛋',
+            category: 'eggs',
+            role: 'main' as const,
+            emoji: '🥚',
+            estimatedRetainedGrams: 110,
+            estimatedEatenGrams: 0,
+            eaten: false,
+            isDeleted: false,
+            nutrition: emptyNutrition,
+            assumption: '未食用',
+          },
+          {
+            id: 'ab000000-0000-4000-8000-000000000014',
+            name: '料酒',
+            category: null,
+            role: 'seasoning' as const,
+            emoji: null,
+            estimatedRetainedGrams: null,
+            estimatedEatenGrams: null,
+            eaten: true,
+            isDeleted: false,
+            nutrition: { ...emptyNutrition, alcoholG: 2.5, labelKcalPer100G: 90 },
+            assumption: null,
+          },
+        ],
+      },
+      {
+        id: 'ab000000-0000-4000-8000-000000000015',
+        name: '清汤',
+        emoji: null,
+        quantityText: '1碗',
+        estimatedGrams: null,
+        estimatedEatenGrams: null,
+        eaten: true,
+        isDeleted: false,
+        nutrition: { ...emptyNutrition, alcoholG: 0 },
+        assumption: null,
+        ingredients: [
+          {
+            id: 'ab000000-0000-4000-8000-000000000016',
+            name: '白萝卜',
+            category: 'vegetables',
+            role: 'supporting' as const,
+            emoji: null,
+            estimatedRetainedGrams: 60,
+            estimatedEatenGrams: 60,
+            eaten: true,
+            isDeleted: false,
+            nutrition: { energyKcal: 12, proteinG: null, fatG: null, carbsG: 3, fiberG: 1 },
+            assumption: null,
+          },
+        ],
+      },
+    ],
+  }
+
+  const { promptSnapshot, refMap } = buildMealEditPromptContext(snapshot)
+  assert.deepEqual(promptSnapshot, {
+    name: '晚餐',
+    foods: [
+      {
+        ref: 'F1',
+        name: '炒蛋',
+        estimated_grams: 120,
+        estimated_eaten_grams: 0,
+        eaten: false,
+        nutrition: { protein_g: 0, fat_g: 0, carbs_g: 0, fiber_g: 0 },
+        ingredients: [
+          {
+            ref: 'I1',
+            name: '鸡蛋',
+            category: 'eggs',
+            role: 'main',
+            estimated_retained_grams: 110,
+            estimated_eaten_grams: 0,
+            eaten: false,
+          },
+          {
+            ref: 'I2',
+            name: '料酒',
+            role: 'seasoning',
+            estimated_retained_grams: null,
+            estimated_eaten_grams: null,
+            nutrition: { alcohol_g: 2.5 },
+          },
+        ],
+      },
+      {
+        ref: 'F2',
+        name: '清汤',
+        quantity_text: '1碗',
+        estimated_grams: null,
+        estimated_eaten_grams: null,
+        ingredients: [
+          {
+            ref: 'I1',
+            name: '白萝卜',
+            category: 'vegetables',
+            role: 'supporting',
+            estimated_retained_grams: 60,
+            estimated_eaten_grams: 60,
+            nutrition: { carbs_g: 3, fiber_g: 1 },
+          },
+        ],
+      },
+    ],
+  })
+  assert.deepEqual(
+    refMap,
+    new Map([
+      [
+        'F1',
+        {
+          foodIndex: 1,
+          ingredients: new Map([
+            ['I1', 1],
+            ['I2', 2],
+          ]),
+        },
+      ],
+      ['F2', { foodIndex: 2, ingredients: new Map([['I1', 0]]) }],
+    ]),
+  )
+  assert.equal(
+    renderMealEditPrompt('{{snapshot}}', { promptSnapshot, message: '测试' }),
+    JSON.stringify(promptSnapshot),
+  )
 })

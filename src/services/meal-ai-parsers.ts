@@ -1,11 +1,12 @@
 /**
- * [INPUT]: 使用模型 JSON、冻结食谱输入和媒体尺寸。
+ * [INPUT]: 使用模型 JSON、冻结食谱输入、ai-prompts 的食材短序号和媒体尺寸。
  * [OUTPUT]: 校验三类模型产出，汇总食谱营养，生成快照或摆盘坐标。
  * [POS]: 在 Worker 写库前验证模型输出和食谱明细顺序。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { formatRecipeIngredientRef } from '../prompts/ai-prompts.js'
 import { type MealInitialInput, mealPlatingStateSchema } from '../schemas/meal.js'
 import {
   computeMealNutritionTotals,
@@ -259,7 +260,7 @@ const recipeResult = z.object({
     z.object({
       ingredients: z.array(
         z.object({
-          ingredient_id: z.uuid(),
+          ingredient_id: z.string().min(1),
           role: z.enum(MEAL_INGREDIENT_ROLES),
           estimated_retained_g: grams,
           nutrition: recipeNutrition,
@@ -280,7 +281,8 @@ export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialIn
   }
   const ingredients = source.ingredients.map((ingredient, index) => {
     const item = food.ingredients[index]
-    if (item.ingredient_id.toLowerCase() !== ingredient.id.toLowerCase()) {
+    const ref = item.ingredient_id.toLowerCase()
+    if (ref !== formatRecipeIngredientRef(index) && ref !== ingredient.id.toLowerCase()) {
       throw new Error('营养结果与食材输入不一致')
     }
 

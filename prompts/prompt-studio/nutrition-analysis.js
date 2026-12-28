@@ -1,5 +1,5 @@
 // [INPUT]: 读取营养分析页面、磁盘提示词和模型响应。
-// [OUTPUT]: 汇总逐项食谱营养，展示结果与历史。
+// [OUTPUT]: 精简食谱快照，按序号还原食材 ID，汇总营养并展示历史。
 // [POS]: 工作台食谱营养分析页，使用服务端提示词。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 (() => {
@@ -51,6 +51,25 @@
     '肉类':'🥩', '水产类':'🐟', '蛋类':'🥚', '乳制品':'🥛', '油脂类':'🧀', '调味品':'🧂',
     '饮品类':'🥤', '其他':'📦'
   };
+  const ingredientRef = index => `i${index + 1}`;
+  function promptSnapshot({name, cookingMethods, ingredients, steps}) {
+    return {
+      ...(name?.trim() && {name}),
+      ...(cookingMethods?.length && {cookingMethods}),
+      ingredients: ingredients.map(({name, category, amounts}, index) => ({
+        ref: ingredientRef(index),
+        name,
+        ...(category?.trim() && {category}),
+        amounts: (amounts ?? []).map(({value, unit, modifier}) => ({
+          ...(value != null && value !== '' && {value}),
+          ...(unit?.trim() && {unit}),
+          ...(modifier?.trim() && {modifier})
+        })).filter(amount => Object.keys(amount).length)
+      })),
+      steps: [...(steps ?? [])].sort((a, b) => a.sortOrder - b.sortOrder).map(({phase, details}) => ({phase, details}))
+    };
+  }
+
   function calculateTotals(food, inputIngredients) {
     if (!Array.isArray(food.ingredient_analysis) || food.ingredient_analysis.length !== inputIngredients.length) throw new Error('食材分析明细不完整');
     const fields = ['energy_kcal', 'carbs_g', 'protein_g', 'fat_g', 'fiber_g'];
@@ -58,9 +77,12 @@
     const nonnegative = value => value === null || (Number.isSafeInteger(value) && value >= 0);
     let retained = null;
     for (const [index, item] of food.ingredient_analysis.entries()) {
-      if (typeof item.ingredient_id !== 'string' || item.ingredient_id.toLowerCase() !== inputIngredients[index].id.toLowerCase()) {
+      const id = inputIngredients[index].id;
+      const ref = typeof item.ingredient_id === 'string' ? item.ingredient_id.toLowerCase() : '';
+      if (ref !== ingredientRef(index) && ref !== id.toLowerCase()) {
         throw new Error('食材标识或顺序不匹配');
       }
+      item.ingredient_id = id;
       const weight = item.estimated_retained_g;
       if (!nonnegative(weight)) throw new Error('重量明细无效');
       if (weight !== null) retained = (retained ?? 0) + weight;
@@ -90,8 +112,6 @@
       if (!Array.isArray(ingredients) || ingredients.some(item => typeof item.id !== 'string' || !item.id)) {
         throw new Error('每个食材都需要 id');
       }
-      delete snapshot.foods[0].recipeEstimatedPeople;
-      delete snapshot.foods[0].recipeServingsText;
     } catch (error) { status('输入无效：' + error.message); return; }
     const c = cfg(), prompt = el('nutrition-prompt').value.trim();
     if (!c.key) { status('请先在设置中填写 API Key'); return; }
@@ -110,7 +130,7 @@
         model: c.model,
         messages: [
           {role: 'system', content: prompt.replace('{{meal_snapshot}}', '（见用户消息）')},
-          {role: 'user', content: JSON.stringify(snapshot)}
+          {role: 'user', content: JSON.stringify(promptSnapshot(snapshot.foods[0]))}
         ],
         response_format: {type: 'json_object'}, stream: true, stream_options: {include_usage: true},
         thinking: {type: c.think ? 'enabled' : 'disabled'}, max_tokens: c.maxTokens
@@ -258,7 +278,7 @@
     } catch (error) { runState = error.name === 'AbortError' ? '已停止' : '失败'; failureReason = error.name === 'AbortError' ? '用户停止' : (error.message || '未知错误'); status(error.name === 'AbortError' ? '已停止' : '分析失败：' + failureReason); }
     finally {
       recordHistory({timestamp, elapsed: Math.round(performance.now() - startedAt), state: runState,
-        prompt: prompt === window.nutritionBuiltinPrompt ? 'v1.2.1' : 'v1.2.1（已编辑）',
+        prompt: prompt === window.nutritionBuiltinPrompt ? 'v1.2.2' : 'v1.2.2（已编辑）',
         model: c.model, think: c.think ? '开 · ' + (['low', 'high'].includes(c.effort) ? c.effort : 'high') : '关',
         tokens, inputTokens, totalTokens, reasoningTokens, cachedTokens, reason: failureReason});
       controller = null; el('nutrition-go').disabled = false; el('nutrition-stop').hidden = true;
@@ -266,7 +286,7 @@
   };
   (async () => {
     try {
-      const response = await fetch('/prompts/recipe-data-nutrition-prompt-v1.2.1.md');
+      const response = await fetch('/prompts/recipe-data-nutrition-prompt-v1.2.2.md');
       if (!response.ok) throw new Error('HTTP ' + response.status);
       el('nutrition-prompt').value = await response.text();
       window.nutritionBuiltinPrompt = el('nutrition-prompt').value.trim();

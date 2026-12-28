@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用任务仓储、对象读图、文件头校验、摆盘图片缩放配置和内存缩放函数、版本化指令和模型生成器。
+ * [INPUT]: 使用任务仓储、对象读图、文件头校验、摆盘图片缩放配置和内存缩放函数、版本化指令、食记 Patch 引擎和模型生成器。
  * [OUTPUT]: 消费视觉、营养和食记修改任务，逐次记账并提交无点评结果。
- * [POS]: 仅向生成器提交 JPEG、PNG 和 WebP 视觉输入，并传递取消信号。模型结果校验后由仓储提交终态。
+ * [POS]: 仅向生成器提交 JPEG、PNG 和 WebP 视觉输入，并传递取消信号。食记修改经短引用映射与 Patch 校验后由仓储提交终态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { ZodError } from 'zod'
@@ -11,6 +11,7 @@ import { runWithLogContext } from '../lib/logger.js'
 import type { ObjectStorage } from '../lib/object-storage.js'
 import { resizePlatingImage } from '../lib/plating-image-resize.js'
 import {
+  buildMealEditPromptContext,
   type loadAiPrompts,
   MEAL_EDIT_PROMPT_VERSION,
   MEAL_IMAGE_PROMPT_VERSION,
@@ -38,13 +39,15 @@ import {
   parsePlatingRecognition,
   parseRecipeNutrition,
 } from './meal-ai-parsers.js'
-import { MealEditValidationError, validateMealEditOutput } from './meal-edit-validator.js'
+import { applyMealEditPatch } from './meal-edit-patch.js'
+import { MealEditValidationError } from './meal-edit-validator.js'
 import type { OutputValidationDiagnostic, RecipeGenerationErrorCode } from './recipe-generator.js'
 import { logWorkerEvent } from './recipe-job-worker.js'
 
 type Repository = ReturnType<typeof createWorkerJobRepository>
 type Asset = NonNullable<Awaited<ReturnType<Repository['findReadyImage']>>>
 type Claimed = NonNullable<Awaited<ReturnType<Repository['claimAiJob']>>>
+type EditContext = ReturnType<typeof buildMealEditPromptContext>
 type EditJob = Extract<MealJobInput, { jobType: 'meal_edit' }>
 type ModelJob = Exclude<MealJobInput, EditJob> | (EditJob & { snapshot: MealNutritionSnapshot })
 
@@ -142,11 +145,15 @@ function buildRequest(
   job: ModelJob,
   prompts: Prompts,
   image: ResponsesInput,
+  promptSnapshot?: EditContext['promptSnapshot'],
 ): Pick<ModelRequest, 'promptVersion' | 'instructions' | 'input' | 'textFormat'> {
   if (job.jobType === 'meal_edit') {
     return {
       promptVersion: MEAL_EDIT_PROMPT_VERSION,
-      instructions: renderMealEditPrompt(prompts.mealEdit, { ...job.payload, snapshot: job.snapshot }),
+      instructions: renderMealEditPrompt(
+        prompts.mealEdit,
+        promptSnapshot ? { ...job.payload, promptSnapshot } : { ...job.payload, snapshot: job.snapshot },
+      ),
       input: '请按要求返回 JSON。',
     }
   }
@@ -174,6 +181,7 @@ function parseOutput(
   metrics: AiInvocationMetrics,
   asset: Asset | undefined,
   editId: string | undefined,
+  refMap: EditContext['refMap'] | undefined,
 ): Parameters<Repository['completeMealJob']>[1] {
   if (job.jobType === 'plating_recognition') {
     const { targetType, targetId, imageAssetId, foregroundRole, language } = job.payload
@@ -193,13 +201,14 @@ function parseOutput(
   }
   if (job.jobType === 'meal_edit') {
     if (!editId) throw new Error('食记编辑记录不存在')
+    if (!refMap) throw new Error('食记编辑引用映射不存在')
     return {
       jobType: job.jobType,
       value: {
         ...invocation,
         editId,
         baseSnapshotId: job.payload.baseSnapshotId,
-        ...validateMealEditOutput(content, job.snapshot),
+        ...applyMealEditPatch(content, job.snapshot, refMap),
       },
     }
   }
@@ -356,6 +365,7 @@ export function createAiJobWorker(
 
         let modelJob: ModelJob
         let editId: string | undefined
+        let editContext: EditContext | undefined
         if (job.jobType === 'meal_edit') {
           const { mealId, baseSnapshotId } = job.payload
           const context = await repository
@@ -364,6 +374,7 @@ export function createAiJobWorker(
           const snapshot = mealNutritionSnapshotSchema.safeParse(context?.snapshot)
           if (!context || !snapshot.success) return finishFailure('JOB_INPUT_INVALID', false)
           editId = context.edit.id
+          editContext = buildMealEditPromptContext(snapshot.data)
           const { instructionText: message, followUpContextJson: followUp } = context.edit
           modelJob = {
             ...job,
@@ -403,7 +414,7 @@ export function createAiJobWorker(
             userId,
             attemptNumber,
             maxAttempts,
-            ...buildRequest(modelJob, prompts, image),
+            ...buildRequest(modelJob, prompts, image, editContext?.promptSnapshot),
             signal,
           })
           if (
@@ -417,7 +428,7 @@ export function createAiJobWorker(
           }
           invocation = response.invocation
           rawModelContent = response.content
-          output = parseOutput(modelJob, response.content, invocation, asset, editId)
+          output = parseOutput(modelJob, response.content, invocation, asset, editId, editContext?.refMap)
         } catch (error) {
           if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
             console.error(`\n========== [AI 任务失败原因] jobId=${jobId} jobType=${modelJob.jobType} ==========`)
