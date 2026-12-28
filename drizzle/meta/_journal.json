@@ -141,6 +141,13 @@
       "when": 1798042907095,
       "tag": "0019_meal_wall_placement",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798443306557,
+      "tag": "0020_meal_manual_edit",
+      "breakpoints": true
     }
   ]
 }

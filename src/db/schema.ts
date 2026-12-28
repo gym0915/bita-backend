@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
  * [OUTPUT]: 定义 Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
- * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。食记指向当前营养快照。
+ * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。手动编辑按账号与请求编号防重。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { sql } from 'drizzle-orm'
@@ -431,6 +431,7 @@ export const mealNutritionAnalyses = pgTable(
     version: integer('version').notNull(),
     previousSnapshotId: uuid('previous_snapshot_id'),
     sourceJobId: uuid('source_job_id').references(() => aiJobs.id, { onDelete: 'set null' }),
+    clientRequestId: uuid('client_request_id'),
     formatVersion: integer('format_version').notNull().default(1),
     snapshotJson: jsonb('snapshot_json').$type<MealNutritionSnapshot>().notNull(),
     energyKcal: doublePrecision('energy_kcal'),
@@ -457,6 +458,9 @@ export const mealNutritionAnalyses = pgTable(
     check('meal_nutrition_analyses_fat_g_check', sql`${table.fatG} IS NULL OR ${table.fatG} >= 0`),
     check('meal_nutrition_analyses_carbs_g_check', sql`${table.carbsG} IS NULL OR ${table.carbsG} >= 0`),
     check('meal_nutrition_analyses_fiber_g_check', sql`${table.fiberG} IS NULL OR ${table.fiberG} >= 0`),
+    uniqueIndex('meal_nutrition_analyses_user_client_request_idx')
+      .on(table.userId, table.clientRequestId)
+      .where(sql`${table.clientRequestId} IS NOT NULL`),
     uniqueIndex('meal_nutrition_analyses_meal_active_version_idx')
       .on(table.mealId, table.version)
       .where(sql`${table.deletedAt} IS NULL`),
