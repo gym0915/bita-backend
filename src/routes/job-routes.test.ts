@@ -1030,7 +1030,7 @@ test('食谱营养冻结输入，食材 ID 错误有限重试，成功结果不�
   )
   assert.equal(food.estimatedGrams, 60)
   assert.equal(food.estimatedEatenGrams, 60)
-  assert.deepEqual(food.nutrition, { energyKcal: 256, proteinG: 16, fatG: 16, carbsG: 12, fiberG: 2 })
+  assert.deepEqual(food.nutrition, { energyKcal: 76.8, proteinG: 4.8, fatG: 4.8, carbsG: 3.6, fiberG: 0.6 })
   assert.equal((await getAttempts(retryJob.id)).length, 1)
   assert.equal((await getMeal(meal.id)).syncSeq, 4)
   await readJobResponse(await postMealJob('recipe-nutrition', retry), 200)

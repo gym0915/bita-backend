@@ -1,10 +1,13 @@
 /**
- * [INPUT]: 使用 Zod 表达营养快照与对话修改契约。
- * [OUTPUT]: 按可利用碳水、蛋白质、脂肪与酒精换算能量，提供快照与编辑校验、允许部分营养缺失的合计和同步结构。
+ * [INPUT]: 依赖 Zod 校验快照和编辑意图，使用 AppError 报告无效目标。
+ * [OUTPUT]: 提供每 100g 基准换算、食物与整餐重算、手动编辑和同步契约。
  * [POS]: 食记仓储与同步接口共用服务端营养和编辑结构。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
+import { AppError } from '../lib/errors.js'
+
+export const MEAL_NUTRITION_FORMAT_VERSION = 2
 
 export const MEAL_RECOGNITION_STATUSES = ['pending', 'analyzing', 'succeeded', 'failed'] as const
 export const MEAL_EDIT_STATUSES = ['running', 'succeeded', 'unchanged', 'failed'] as const
@@ -57,6 +60,15 @@ export function intakeNutrition(
   })
 }
 
+export const mealNutritionPer100gSchema = mealNutritionValuesSchema.omit({ energyKcal: true }).strict()
+export const mealResidualNutritionSchema = z.strictObject({
+  proteinG: z.number().nonnegative(),
+  fatG: z.number().nonnegative(),
+  carbsG: z.number().nonnegative(),
+  fiberG: z.number().nonnegative(),
+  alcoholG: z.number().nonnegative().optional(),
+})
+
 const mealNutritionItemSchema = z.object({
   id: z.uuid(),
   name: nonEmptyText,
@@ -65,31 +77,22 @@ const mealNutritionItemSchema = z.object({
   eaten: z.boolean(),
   isDeleted: z.boolean(),
   nutrition: mealNutritionValuesSchema,
+  nutritionPer100g: mealNutritionPer100gSchema,
   assumption: nullableText,
 })
 
-function hasValidEatenGrams(item: z.infer<typeof mealNutritionItemSchema>) {
-  return item.eaten || item.estimatedEatenGrams === 0
-}
+export const mealNutritionIngredientSchema = mealNutritionItemSchema.extend({
+  category: nullableText,
+  estimatedRetainedGrams: nonNegativeFiniteNullable,
+  role: z.enum(MEAL_INGREDIENT_ROLES).default('main'),
+})
 
-const uneatenGramsIssue = { path: ['estimatedEatenGrams'], message: '未食用时摄入克重必须为零' }
-
-export const mealNutritionIngredientSchema = mealNutritionItemSchema
-  .extend({
-    category: nullableText,
-    estimatedRetainedGrams: nonNegativeFiniteNullable,
-    role: z.enum(MEAL_INGREDIENT_ROLES).default('main'),
-  })
-  .refine(hasValidEatenGrams, uneatenGramsIssue)
-
-export const mealNutritionFoodSchema = mealNutritionItemSchema
-  .extend({
-    nutrition: mealNutritionValuesSchema,
-    quantityText: nullableText,
-    estimatedGrams: nonNegativeFiniteNullable,
-    ingredients: z.array(mealNutritionIngredientSchema),
-  })
-  .refine(hasValidEatenGrams, uneatenGramsIssue)
+export const mealNutritionFoodSchema = mealNutritionItemSchema.extend({
+  residualNutrition: mealResidualNutritionSchema,
+  quantityText: nullableText,
+  estimatedGrams: nonNegativeFiniteNullable,
+  ingredients: z.array(mealNutritionIngredientSchema),
+})
 
 export const mealNutritionSnapshotSchema = z
   .object({
@@ -188,3 +191,240 @@ export const mealSyncedEditSchema = z.strictObject({
   createdAt: dateTime,
   updatedAt: dateTime,
 })
+
+export type MealNutritionFood = z.infer<typeof mealNutritionFoodSchema>
+export type MealNutritionIngredient = z.infer<typeof mealNutritionIngredientSchema>
+export type MealNutritionPer100g = z.infer<typeof mealNutritionPer100gSchema>
+type Residual = z.infer<typeof mealResidualNutritionSchema>
+type Nutrition = z.infer<typeof mealNutritionValuesSchema>
+type Macro = keyof Residual
+
+export function round2(value: number) {
+  return Math.round(value * 100) / 100
+}
+
+export function sumKnown(values: (number | null)[]) {
+  const known = values.filter((value) => value !== null)
+  return known.length ? round2(known.reduce((sum, value) => sum + value, 0)) : null
+}
+
+function mapMacros(value: (key: Macro) => number | null, labelKcalPer100G?: number): MealNutritionPer100g {
+  const alcoholG = value('alcoholG')
+  return {
+    proteinG: value('proteinG'),
+    fatG: value('fatG'),
+    carbsG: value('carbsG'),
+    fiberG: value('fiberG'),
+    ...(alcoholG != null && alcoholG > 0 ? { alcoholG } : {}),
+    ...(labelKcalPer100G != null ? { labelKcalPer100G } : {}),
+  }
+}
+
+export function fromRawPer100g(raw: Parameters<typeof intakeNutrition>[0]) {
+  const source = {
+    proteinG: raw.protein_g,
+    fatG: raw.fat_g,
+    carbsG: raw.carbs_g,
+    fiberG: raw.fiber_g,
+    alcoholG: raw.alcohol_g,
+  }
+  return mapMacros((key) => (source[key] == null ? null : round2(source[key])))
+}
+
+export function derivePer100g(nutrition: Nutrition, grams: number | null, labelKcal = nutrition.labelKcalPer100G) {
+  return mapMacros((key) => {
+    const value = nutrition[key]
+    return value == null || !grams ? null : round2((value * 100) / grams)
+  }, labelKcal)
+}
+
+function intake(macros: MealNutritionPer100g, grams: number | null) {
+  return intakeNutrition(
+    {
+      protein_g: macros.proteinG,
+      carbs_g: macros.carbsG,
+      fat_g: macros.fatG,
+      fiber_g: macros.fiberG,
+      alcohol_g: macros.alcoholG,
+    },
+    grams,
+    macros.labelKcalPer100G,
+  )
+}
+
+export function scalePer100g(basis: MealNutritionPer100g, grams: number | null) {
+  return intake(
+    mapMacros((key) => {
+      const value = basis[key]
+      return value == null || grams == null ? null : round2((value * grams) / 100)
+    }, basis.labelKcalPer100G),
+    grams,
+  )
+}
+
+export function zeroResidualNutrition(): Residual {
+  return { proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 }
+}
+
+function sumIngredients(ingredients: MealNutritionIngredient[], key: Macro) {
+  return sumKnown(ingredients.map(({ nutrition }) => nutrition[key] ?? null))
+}
+
+export function deriveResidualNutrition(nutrition: Nutrition, ingredients: MealNutritionIngredient[]): Residual {
+  if (!ingredients.length) return zeroResidualNutrition()
+  return mealResidualNutritionSchema.parse(
+    mapMacros((key) => round2(Math.max(0, (nutrition[key] ?? 0) - (sumIngredients(ingredients, key) ?? 0)))),
+  )
+}
+
+function includedIngredients(food: MealNutritionFood) {
+  return food.ingredients.filter((item) => !item.isDeleted && item.eaten)
+}
+
+function adjustedGrams(previous: MealNutritionFood, included: MealNutritionIngredient[]) {
+  const prior = includedIngredients(previous)
+  const total = sumKnown(included.map((item) => item.estimatedEatenGrams))
+  // 全部未吃后再恢复时，按初始成品与食材的差值还原汤汁重量。
+  const before = prior.length ? previous.estimatedEatenGrams : previous.estimatedGrams
+  const parts = prior.length
+    ? sumKnown(prior.map((item) => item.estimatedEatenGrams))
+    : sumKnown(previous.ingredients.map((item) => item.estimatedRetainedGrams))
+  if (before == null || parts == null) return total
+  return round2(Math.max(0, before - parts + (total ?? 0)))
+}
+
+export function recalculateFoodNutrition(food: MealNutritionFood, previous?: MealNutritionFood): MealNutritionFood {
+  if (food.isDeleted) return food
+  const next = {
+    ...food,
+    ingredients: food.ingredients.map((item) =>
+      item.isDeleted
+        ? item
+        : {
+            ...item,
+            nutrition: scalePer100g(item.nutritionPer100g, item.estimatedEatenGrams),
+          },
+    ),
+  }
+  if (!next.eaten) return next
+  const included = includedIngredients(next)
+  if (!included.length) {
+    if (next.ingredients.some((item) => !item.isDeleted)) next.eaten = false
+    else next.nutrition = scalePer100g(next.nutritionPer100g, next.estimatedEatenGrams)
+    return next
+  }
+  if (previous) next.estimatedEatenGrams = adjustedGrams(previous, included)
+  const macros = mapMacros((key) => {
+    const sum = sumIngredients(included, key)
+    const residual = next.residualNutrition[key] ?? 0
+    return sum == null && !residual ? null : round2((sum ?? 0) + residual)
+  }, next.nutritionPer100g.labelKcalPer100G)
+  next.nutrition = intake(macros, next.estimatedEatenGrams)
+  return next
+}
+
+export function recalculateMealSnapshot(
+  snapshot: MealNutritionSnapshot,
+  previous?: MealNutritionSnapshot,
+): MealNutritionSnapshot {
+  return {
+    ...snapshot,
+    foods: snapshot.foods.map((food) =>
+      recalculateFoodNutrition(
+        food,
+        previous?.foods.find((item) => item.id === food.id),
+      ),
+    ),
+  }
+}
+
+export function scaleFood(food: MealNutritionFood, ratio: number): MealNutritionFood {
+  const scale = (value: number | null) => (value == null ? null : round2(value * ratio))
+  return recalculateFoodNutrition({
+    ...food,
+    estimatedEatenGrams: scale(food.estimatedEatenGrams),
+    ingredients: food.ingredients.map((item) =>
+      item.eaten && !item.isDeleted ? { ...item, estimatedEatenGrams: scale(item.estimatedEatenGrams) } : item,
+    ),
+    residualNutrition: mealResidualNutritionSchema.parse(mapMacros((key) => scale(food.residualNutrition[key] ?? 0))),
+  })
+}
+
+const uuid = z.uuid().toLowerCase()
+const manualEdit = z
+  .strictObject({
+    foodId: uuid,
+    ingredientId: uuid.nullish(),
+    eaten: z.boolean(),
+    estimatedEatenGrams: z.number().min(0).max(50000).transform(round2).optional(),
+  })
+  .transform((edit) => ({ ...edit, eaten: edit.eaten && edit.estimatedEatenGrams !== 0 }))
+
+export const manualEditMealNutritionSchema = z.strictObject({
+  clientRequestId: uuid,
+  baseSnapshotId: uuid,
+  edits: z
+    .array(manualEdit)
+    .min(1)
+    .max(32)
+    .refine(
+      (edits) => new Set(edits.map((edit) => `${edit.foodId}/${edit.ingredientId ?? ''}`)).size === edits.length,
+      '编辑目标不能重复',
+    ),
+})
+
+export const manualEditMealNutritionResponseSchema = z.strictObject({
+  mealId: uuid,
+  unchanged: z.boolean(),
+  revision: z.int().positive(),
+  syncSeq: z.int().positive(),
+  analysis: mealSyncedNutritionAnalysisSchema,
+})
+
+export type ManualEditMealNutrition = z.infer<typeof manualEditMealNutritionSchema>
+export type ManualEditMealNutritionResponse = z.infer<typeof manualEditMealNutritionResponseSchema>
+
+function editFood(food: MealNutritionFood, edit: z.infer<typeof manualEdit>): MealNutritionFood {
+  const grams = edit.estimatedEatenGrams ?? food.estimatedEatenGrams
+  if (!edit.eaten) return { ...food, eaten: false, estimatedEatenGrams: grams }
+  if (grams === food.estimatedEatenGrams && (food.eaten || !food.ingredients.length)) return { ...food, eaten: true }
+  const next = { ...food, eaten: true }
+  if (
+    grams != null &&
+    grams !== food.estimatedEatenGrams &&
+    food.estimatedEatenGrams &&
+    includedIngredients(food).length
+  ) {
+    return { ...scaleFood(next, grams / food.estimatedEatenGrams), estimatedEatenGrams: grams }
+  }
+  return recalculateFoodNutrition({ ...next, estimatedEatenGrams: grams })
+}
+
+export function applyManualEdits(
+  snapshot: MealNutritionSnapshot,
+  edits: ManualEditMealNutrition['edits'],
+): MealNutritionSnapshot {
+  const foods = [...snapshot.foods]
+  for (const edit of edits) {
+    const index = foods.findIndex((item) => !item.isDeleted && item.id.toLowerCase() === edit.foodId)
+    const food = foods[index]
+    if (!food) throw new AppError('VALIDATION_ERROR')
+    if (!edit.ingredientId) {
+      foods[index] = editFood(food, edit)
+      continue
+    }
+    const target = food.ingredients.find((item) => !item.isDeleted && item.id.toLowerCase() === edit.ingredientId)
+    if (!target) throw new AppError('VALIDATION_ERROR')
+    const ingredients = food.ingredients.map((item) =>
+      item !== target
+        ? item
+        : {
+            ...item,
+            eaten: edit.eaten,
+            estimatedEatenGrams: edit.estimatedEatenGrams ?? item.estimatedEatenGrams,
+          },
+    )
+    foods[index] = recalculateFoodNutrition({ ...food, eaten: food.eaten || edit.eaten, ingredients }, food)
+  }
+  return { ...snapshot, foods }
+}

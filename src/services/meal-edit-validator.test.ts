@@ -21,6 +21,7 @@ const zeroNutrition = { energyKcal: 0, proteinG: 0, fatG: 0, carbsG: 0, fiberG: 
 
 function makeSnapshot(): MealNutritionSnapshot {
   const item = {
+    nutritionPer100g: { proteinG: null, carbsG: null, fiberG: null, fatG: null },
     emoji: null,
     estimatedEatenGrams: 100,
     eaten: true,
@@ -29,6 +30,8 @@ function makeSnapshot(): MealNutritionSnapshot {
   }
   const food = {
     ...item,
+    residualNutrition: { proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 },
+    nutritionPer100g: { proteinG: 8, fatG: 8, carbsG: 6, fiberG: 1 },
     quantityText: '1份',
     estimatedGrams: 100,
     nutrition: { energyKcal: 128, proteinG: 8, fatG: 8, carbsG: 6, fiberG: 1 },

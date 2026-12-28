@@ -7,12 +7,14 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
+  derivePer100g,
   intakeNutrition,
   MEAL_INGREDIENT_ROLES,
   type MealEditResponsePayload,
   type MealNutritionSnapshot,
   mealEditChangeSchema,
   mealNutritionSnapshotSchema,
+  zeroResidualNutrition,
 } from '../schemas/meal-nutrition.js'
 import type { OutputValidationDiagnostic } from './recipe-generator.js'
 
@@ -135,6 +137,7 @@ function mapItem(
     estimatedEatenGrams: item.estimated_eaten_grams,
     eaten: item.eaten,
     isDeleted: item.is_deleted,
+    nutritionPer100g: base?.nutritionPer100g ?? derivePer100g(nutrition, item.estimated_eaten_grams),
     nutrition,
     assumption: item.assumption,
   }
@@ -162,6 +165,7 @@ function mapFood(
   })
   return {
     ...mapItem(raw, canonicalId, false, base),
+    residualNutrition: base?.residualNutrition ?? zeroResidualNutrition(),
     quantityText: raw.quantity_text,
     estimatedGrams: raw.estimated_grams,
     ingredients,
