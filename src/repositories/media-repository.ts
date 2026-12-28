@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 创建资产前锁定活跃账号。使用媒体、AI 任务和账号表、sync-account-lock 的账号锁及对象键生成函数。
  * [OUTPUT]: 提供媒体复用、实体引用、无引用软删除和分批回收。
- * [POS]: 媒体绑定和软删除共用资产锁。就绪资产回收用账号锁协调 AI 任务提交。
+ * [POS]: 同步解绑、直接删除和定时回收均保护未结束任务的输入图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { randomUUID } from 'node:crypto'
@@ -18,8 +18,7 @@ type PendingAsset = Pick<MediaAsset, 'userId' | 'sha256' | 'mimeType' | 'byteSiz
 type Entity = Pick<typeof mediaReferences.$inferSelect, 'userId' | 'entityType' | 'entityId'>
 type AssetReference = Pick<typeof mediaReferences.$inferSelect, 'role' | 'mediaAssetId'>
 type MarkReadyResult =
-  | { asset: MediaAsset; deduplicated: false }
-  | { asset: MediaAsset; deduplicated: true; redundantObjectKey: string }
+  { asset: MediaAsset; deduplicated: false } | { asset: MediaAsset; deduplicated: true; redundantObjectKey: string }
 type ReplaceReferencesResult = { ok: false; invalidAssetIds: string[] } | { ok: true; unboundAssetIds: string[] }
 type DeleteAssetResult =
   | { status: 'not_found' }
@@ -29,6 +28,25 @@ type DeleteAssetResult =
 
 const readyAsset = and(eq(mediaAssets.status, 'ready'), isNull(mediaAssets.deletedAt))
 const pendingStorageDelete = and(eq(mediaAssets.status, 'deleted'), isNull(mediaAssets.storageDeletedAt))
+
+const activeJob = sql`${aiJobs.status} in ('queued', 'active', 'processing')`
+const jobImageId = sql<string>`lower(${aiJobs.inputPayload}->>'imageAssetId')`
+
+async function countAssetReferences(tx: Transaction, userId: string, ids: string[]) {
+  const entities = await tx
+    .select({ id: mediaReferences.mediaAssetId, total: count() })
+    .from(mediaReferences)
+    .where(inArray(mediaReferences.mediaAssetId, ids))
+    .groupBy(mediaReferences.mediaAssetId)
+  const jobs = await tx
+    .select({ id: jobImageId, total: count() })
+    .from(aiJobs)
+    .where(and(eq(aiJobs.userId, userId), activeJob, inArray(jobImageId, ids)))
+    .groupBy(jobImageId)
+  const counts = new Map(entities.map(({ id, total }) => [id, total]))
+  for (const { id, total } of jobs) counts.set(id, (counts.get(id) ?? 0) + total)
+  return counts
+}
 
 function orphanPending(olderThan: Date) {
   return and(eq(mediaAssets.status, 'pending'), isNull(mediaAssets.deletedAt), lt(mediaAssets.createdAt, olderThan))
@@ -204,17 +222,11 @@ export function createMediaRepository(db: Database) {
       if (candidates.length === 0) return { deletedAssets, retainedAssetIds }
 
       // 在拿到锁后重新读取引用。绑定事务此时已提交或仍在等待资产锁。
-      const counts = await tx
-        .select({ id: mediaReferences.mediaAssetId, total: count() })
-        .from(mediaReferences)
-        .where(
-          inArray(
-            mediaReferences.mediaAssetId,
-            candidates.map(({ id }) => id),
-          ),
-        )
-        .groupBy(mediaReferences.mediaAssetId)
-      const referencesByAsset = new Map(counts.map(({ id, total }) => [id, total]))
+      const referencesByAsset = await countAssetReferences(
+        tx,
+        userId,
+        candidates.map(({ id }) => id),
+      )
       for (const { id, objectKey } of candidates) {
         if (referencesByAsset.get(id)) retainedAssetIds.push(id)
         else deletedAssets.push({ id, objectKey })
@@ -239,6 +251,7 @@ export function createMediaRepository(db: Database) {
     async deleteAssetIfUnreferenced(userId: string, assetId: string): Promise<DeleteAssetResult> {
       return db.transaction(
         async (tx) => {
+          await lockUserForSync(tx, userId)
           const [asset] = await lockOwnedAssets(tx, userId, [assetId])
           if (!asset) return { status: 'not_found' }
           const { id, objectKey, storageDeletedAt } = asset
@@ -246,10 +259,7 @@ export function createMediaRepository(db: Database) {
             return { status: 'already_deleted', asset: { id, objectKey, storageDeletedAt } }
           }
 
-          const [{ referenceCount }] = await tx
-            .select({ referenceCount: count() })
-            .from(mediaReferences)
-            .where(eq(mediaReferences.mediaAssetId, id))
+          const referenceCount = (await countAssetReferences(tx, userId, [id])).get(id) ?? 0
           if (referenceCount > 0) return { status: 'in_use', referenceCount }
 
           await tx
@@ -313,10 +323,7 @@ export function createMediaRepository(db: Database) {
                 .select({ id: aiJobs.id })
                 .from(aiJobs)
                 .where(
-                  and(
-                    sql`${aiJobs.status} in ('queued', 'active', 'processing')`,
-                    sql`${aiJobs.inputPayload}->>'imageAssetId' = ${mediaAssets.id}::text`,
-                  ),
+                  and(activeJob, eq(aiJobs.userId, mediaAssets.userId), eq(jobImageId, sql`${mediaAssets.id}::text`)),
                 ),
             ),
           )
