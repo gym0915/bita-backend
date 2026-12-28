@@ -386,7 +386,8 @@ test('食记编辑的重试与终态日志分别保留解析和审计拒绝原�
   const [, updated] = await getSnapshots(fixture.meal.id)
   assert.equal(updated.snapshotJson.foods[0].ingredients[0].assumption, null)
   assert.equal(updated.snapshotJson.foods[0].ingredients[0].estimatedRetainedGrams, 100)
-  assert.equal(updated.snapshotJson.foods[0].ingredients[0].estimatedEatenGrams, 0)
+  assert.equal(updated.snapshotJson.foods[0].eaten, false)
+  assert.deepEqual(updated.snapshotJson.foods[0].ingredients, snapshot.foods[0].ingredients)
 })
 
 test('明确范围、已有追问或只有一项食物时交给模型', async () => {

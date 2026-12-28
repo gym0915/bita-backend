@@ -20,6 +20,7 @@ function fixture(): MealNutritionSnapshot {
     eaten: true,
     isDeleted: false,
     estimatedEatenGrams: 20,
+    nutritionPer100g: { proteinG: 10, fatG: 5, carbsG: 20, fiberG: 5 },
     nutrition: { proteinG: 2, fatG: 1, carbsG: 4, fiberG: 1, energyKcal: 33 },
   }
   const child = {
@@ -36,8 +37,9 @@ function fixture(): MealNutritionSnapshot {
     name: '辣白菜',
     quantityText: '一份',
     estimatedGrams: 200,
+    residualNutrition: { proteinG: 8, fatG: 4, carbsG: 16, fiberG: 4 },
     estimatedEatenGrams: 100,
-    nutrition: { proteinG: 10, fatG: 5, carbsG: 20, fiberG: null, energyKcal: 165 },
+    nutrition: { proteinG: 10, fatG: 5, carbsG: 20, fiberG: 5, energyKcal: 165 },
     ingredients: [{ ...child, id: randomUUID(), isDeleted: true }, child],
   }
   return { name: '午餐', foods: [{ ...food, id: randomUUID(), isDeleted: true, ingredients: [] }, food] }
@@ -51,13 +53,22 @@ test('缩放按摄入量换算标签热量，跳过已删和未吃项', () => {
   const base = fixture()
   const food = base.foods[1]
   food.nutrition.labelKcalPer100G = 122.55
-  food.ingredients.push({ ...food.ingredients[1], id: randomUUID(), eaten: false, estimatedEatenGrams: 0 })
+  food.nutritionPer100g = { ...food.nutritionPer100g, labelKcalPer100G: 122.55 }
+  food.ingredients.push({ ...food.ingredients[1], id: randomUUID(), eaten: false })
   const original = structuredClone(base)
   const { snapshot, response } = apply(base, { op: 'scale_food', ...ref, target_eaten_grams: 50 })
   assert.ok(snapshot)
   const next = snapshot.foods[1]
   assert.equal(next.estimatedGrams, 200)
-  assert.deepEqual(next.nutrition, { ...food.nutrition, proteinG: 5, fatG: 2.5, carbsG: 10, energyKcal: 61.28 })
+  assert.deepEqual(next.residualNutrition, { proteinG: 4, fatG: 2, carbsG: 8, fiberG: 2 })
+  assert.deepEqual(next.nutrition, {
+    ...food.nutrition,
+    proteinG: 5,
+    fatG: 2.5,
+    carbsG: 10,
+    fiberG: 2.5,
+    energyKcal: 61.28,
+  })
   assert.equal(next.ingredients[1].estimatedEatenGrams, 10)
   assert.equal(next.ingredients[1].estimatedRetainedGrams, 40)
   assert.equal(next.ingredients[1].nutrition.energyKcal, 16.5)
@@ -97,47 +108,52 @@ test('整道删除冻结原值，整道未吃保留成品量，均只记一条',
         isDeleted: true,
         ingredients: base.foods[1].ingredients.map((i) => ({ ...i, isDeleted: true })),
       })
-    else
-      for (const item of [food, food.ingredients[1]]) {
-        assert.equal(item.estimatedEatenGrams, 0)
-        assert.equal(item.eaten, false)
-        assert.equal(item.nutrition.energyKcal, 0)
-      }
+    else assert.deepEqual(food, { ...base.foods[1], eaten: false })
   }
 })
-test('单食材未吃扣减父项，显式营养优先', () => {
+test('最后一项未吃时保留食材和基底，整菜退出合计', () => {
   const base = fixture()
   const result = apply(base, { op: 'mark_uneaten', ...childRef })
-  assert.equal(result.snapshot?.foods[1].nutrition.energyKcal, 132)
-  assert.equal(result.snapshot?.foods[1].ingredients[1].eaten, false)
-  assert.equal(
-    apply(base, { op: 'delete_item', ...childRef, food_nutrition: macros }).snapshot?.foods[1].nutrition.energyKcal,
-    33,
-  )
+  const food = result.snapshot?.foods[1]
+  assert.equal(food?.eaten, false)
+  assert.deepEqual(food?.ingredients[1], { ...base.foods[1].ingredients[1], eaten: false })
+  assert.deepEqual(food?.residualNutrition, base.foods[1].residualNutrition)
+})
+test('仅改食材克重时按基准重算，显式营养刷新基准', () => {
+  const base = fixture()
+  const first = apply(base, { op: 'update_item', ...childRef, estimated_eaten_grams: 30 }).snapshot
+  assert.equal(first?.foods[1].nutrition.energyKcal, 181.5)
+  const changed = apply(base, { op: 'update_item', ...childRef, estimated_eaten_grams: 50, nutrition: macros }).snapshot
+  assert.equal(changed?.foods[1].ingredients[1].nutritionPer100g.proteinG, 4)
 })
 test('同批修改按对象合并，保留原 ID 与成品重', () => {
   const base = fixture()
   const { snapshot, response } = apply(
     base,
     { op: 'rename_item', ...childRef, name: '大白菜' },
-    { op: 'update_item', ...childRef, estimated_eaten_grams: 30, nutrition: macros },
-    { op: 'update_item', ...ref, nutrition: macros },
+    { op: 'update_item', ...childRef, estimated_eaten_grams: 30 },
   )
   assert.ok(snapshot)
   const food = snapshot.foods[1]
   assert.equal(food.ingredients[1].id, base.foods[1].ingredients[1].id)
   assert.equal(food.ingredients[1].estimatedRetainedGrams, 40)
   assert.equal(food.ingredients[1].name, '大白菜')
-  assert.equal(food.nutrition.energyKcal, 33)
+  assert.equal(food.nutrition.energyKcal, 181.5)
   assert.equal(response.changes.length, 2)
 })
 test('新增分配唯一 ID，剥离重复名称并计入酒精', () => {
-  const ingredient = { name: '米酒', role: 'main', nutrition: { ...macros, alcohol_g: 2 } }
+  const ingredient = { name: '米酒', role: 'main', estimated_eaten_grams: 100, per_100g: { ...macros, alcohol_g: 2 } }
   const { snapshot, response } = apply(
     fixture(),
     {
       op: 'add_food',
-      food: { name: '米酒', quantity_text: '1杯米酒', nutrition: ingredient.nutrition, ingredients: [ingredient] },
+      food: {
+        name: '米酒',
+        quantity_text: '1杯米酒',
+        estimated_eaten_grams: 100,
+        per_100g: ingredient.per_100g,
+        ingredients: [ingredient],
+      },
     },
     { op: 'add_ingredient', ...ref, ingredient },
   )
