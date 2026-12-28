@@ -410,11 +410,14 @@ export function applyManualEdits(
   edits: ManualEditMealNutrition['edits'],
 ): MealNutritionSnapshot {
   const foods = [...snapshot.foods]
+  // 同批食材共用变更前的成品量，全部未吃时保留原菜品数据。
+  const beforeIngredients = new Map<number, MealNutritionFood>()
   for (const edit of edits) {
     const index = foods.findIndex((item) => !item.isDeleted && item.id.toLowerCase() === edit.foodId)
     const food = foods[index]
     if (!food) throw new AppError('VALIDATION_ERROR')
     if (!edit.ingredientId) {
+      beforeIngredients.delete(index)
       foods[index] = editFood(food, edit)
       continue
     }
@@ -429,7 +432,9 @@ export function applyManualEdits(
             estimatedEatenGrams: edit.estimatedEatenGrams ?? item.estimatedEatenGrams,
           },
     )
-    foods[index] = recalculateFoodNutrition({ ...food, eaten: food.eaten || edit.eaten, ingredients }, food)
+    const previous = beforeIngredients.get(index) ?? food
+    beforeIngredients.set(index, previous)
+    foods[index] = recalculateFoodNutrition({ ...previous, eaten: food.eaten || edit.eaten, ingredients }, previous)
   }
   return { ...snapshot, foods }
 }

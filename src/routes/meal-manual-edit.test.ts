@@ -397,6 +397,8 @@ test('同食物下所有食材均标未吃时自动联动整道菜未吃，恢�
   const [dishV2] = allUneaten.analysis.snapshot.foods
   const [eggV2, tomatoV2] = dishV2.ingredients
   assert.equal(dishV2.eaten, false)
+  assert.equal(dishV2.estimatedEatenGrams, dish.estimatedEatenGrams)
+  assert.deepEqual(dishV2.nutrition, dish.nutrition)
   assert.deepEqual([eggV2.eaten, eggV2.estimatedEatenGrams], [false, 100])
   assert.deepEqual(eggV2.nutrition, egg.nutrition)
   assert.deepEqual([tomatoV2.eaten, tomatoV2.estimatedEatenGrams], [false, 100])
