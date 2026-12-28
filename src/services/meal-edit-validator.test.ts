@@ -17,7 +17,6 @@ const anotherFoodId = 'aaaaaaaa-0000-4000-8000-000000000004'
 const newFoodId = 'aaaaaaaa-0000-4000-8000-000000000005'
 const newIngredientId = 'aaaaaaaa-0000-4000-8000-000000000006'
 const unknownNutrition = { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null }
-const zeroNutrition = { energyKcal: 0, proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 }
 
 function makeSnapshot(): MealNutritionSnapshot {
   const item = {
@@ -270,7 +269,7 @@ test('拒绝未声明食材、标为 keep 的食物和食材被静默改写', ()
   invalid(raw, base)
 })
 
-test('整道未食用归零摄入，保留食材原估算说明和历史软删食材', () => {
+test('整道未食用保留摄入数据，保留食材原估算说明和历史软删食材', () => {
   const base = makeSnapshot()
   base.foods[0].ingredients[0].assumption = null
   base.foods[0].ingredients[1].isDeleted = true
@@ -281,18 +280,12 @@ test('整道未食用归零摄入，保留食材原估算说明和历史软删�
   assert.deepEqual(result.snapshot?.foods[0], {
     ...base.foods[0],
     eaten: false,
-    estimatedEatenGrams: 0,
-    nutrition: zeroNutrition,
-    ingredients: [
-      { ...base.foods[0].ingredients[0], eaten: false, estimatedEatenGrams: 0, nutrition: zeroNutrition },
-      base.foods[0].ingredients[1],
-    ],
   })
   raw.snapshot.foods[0].ingredients[0].estimated_retained_grams = 999
   invalid(raw, base)
 })
 
-test('仅食材未食用时归零食材克重和五项营养', () => {
+test('仅食材未食用时保留食材克重和五项营养', () => {
   const base = makeSnapshot()
   const raw = reply(base, [change('modify', foodId, ingredientId)])
   raw.snapshot.foods[0].ingredients[0].eaten = false
@@ -300,8 +293,6 @@ test('仅食材未食用时归零食材克重和五项营养', () => {
   assert.deepEqual(result.snapshot?.foods[0].ingredients[0], {
     ...base.foods[0].ingredients[0],
     eaten: false,
-    estimatedEatenGrams: 0,
-    nutrition: zeroNutrition,
   })
   assert.deepEqual(result.snapshot?.foods[0].nutrition, base.foods[0].nutrition)
 })

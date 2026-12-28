@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用模型 JSON、基准营养快照和营养契约。
  * [OUTPUT]: 提供无点评快照、变更声明与脱敏拒绝原因。无变更时保留一条待澄清建议。
- * [POS]: Worker 写入营养版本前的模型输出边界。
+ * [POS]: 校验完整快照。Worker 的指令解析复用此处的校验错误。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { isDeepStrictEqual } from 'node:util'
@@ -107,18 +107,7 @@ function groupChanges(changes: Change[]) {
   return groups
 }
 
-const zeroNutrition = { energyKcal: 0, proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 }
-
-function withoutIntake<T extends Pick<Food, 'eaten' | 'estimatedEatenGrams' | 'nutrition'>>(item: T): T {
-  return { ...item, eaten: false, estimatedEatenGrams: 0, nutrition: { ...zeroNutrition } }
-}
-
-function mapItem(
-  item: z.infer<typeof rawItem>,
-  canonicalId: (id: string) => string,
-  forceUneaten = false,
-  base?: Food | Ingredient,
-) {
+function mapItem(item: z.infer<typeof rawItem>, canonicalId: (id: string) => string, base?: Food | Ingredient) {
   const label = base?.name === item.name ? base.nutrition.labelKcalPer100G : undefined
   const nutrition = intakeNutrition(item.nutrition, item.estimated_eaten_grams, label)
   // Unchanged portions can contain partial recipe sums. Keep the verified source energy.
@@ -130,7 +119,7 @@ function mapItem(
   ) {
     nutrition.energyKcal = base.nutrition.energyKcal
   }
-  const mapped = {
+  return {
     id: canonicalId(item.id),
     name: item.name,
     emoji: item.emoji,
@@ -141,7 +130,6 @@ function mapItem(
     nutrition,
     assumption: item.assumption,
   }
-  return !mapped.eaten || forceUneaten ? withoutIntake(mapped) : mapped
 }
 
 function mapFood(
@@ -156,7 +144,7 @@ function mapFood(
     const role = item.role ?? baseIngredients.get(canonicalId(item.id))?.role
     requireValid(role, 'MISSING_INGREDIENT_ROLE', `${path}.ingredients.${index}.role`)
     return {
-      ...mapItem(item, canonicalId, !raw.eaten && !isDeleted, baseIngredients.get(canonicalId(item.id))),
+      ...mapItem(item, canonicalId, baseIngredients.get(canonicalId(item.id))),
       category: item.category,
       estimatedRetainedGrams: item.estimated_retained_grams,
       isDeleted,
@@ -164,7 +152,7 @@ function mapFood(
     }
   })
   return {
-    ...mapItem(raw, canonicalId, false, base),
+    ...mapItem(raw, canonicalId, base),
     residualNutrition: base?.residualNutrition ?? zeroResidualNutrition(),
     quantityText: raw.quantity_text,
     estimatedGrams: raw.estimated_grams,
@@ -267,9 +255,9 @@ function auditFood(base: Food | undefined, next: Food, changes: ChangeGroup | un
     const change = changes?.get(item.id)
     if (!change && (!base || foodChange?.status === 'delete')) return item
     const previous = baseIngredients.get(item.id)
-    // 整道未食用时，食材只随之归零摄入。估算说明沿用原值。
+    // 整道未食用时，保留食材状态、克重和估算说明。
     if (!change && previous && foodChange?.status === 'modify' && base?.eaten && !next.eaten && !item.isDeleted) {
-      const expected = withoutIntake(previous)
+      const expected = previous
       const normalized = { ...item, assumption: previous.assumption }
       if (!isDeepStrictEqual(expected, normalized)) {
         // 两边均已通过 Schema 校验。只输出字段名。
