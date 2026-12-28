@@ -287,7 +287,7 @@ test('初始营养写入统计列并推进食记版本，普通更新保留权�
   assert.deepEqual(saved.snapshotJson, snapshot)
   assert.equal(saved.version, 1)
   assert.equal(saved.previousSnapshotId, null)
-  assert.equal(saved.formatVersion, 2)
+  assert.equal(saved.formatVersion, 1)
   assert.equal(meal.title, snapshot.name)
   assert.equal(meal.initialSummary, null)
   assert.equal(meal.currentSnapshotId, saved.id)

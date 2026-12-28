@@ -180,6 +180,7 @@ test('独立 Worker 恢复消费，pg-boss 重试耗尽后同步失败，并可�
       ...process.env,
       DATABASE_URL: databaseUrl,
       NODE_ENV: 'test',
+      AI_GENERATOR_MODE: 'mock',
       RECIPE_GENERATOR_MODE: 'mock',
       DEEPSEEK_API_KEY: fakeKey,
       WORKER_CONCURRENCY: '3',

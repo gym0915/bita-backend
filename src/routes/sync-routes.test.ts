@@ -489,7 +489,7 @@ test('食记换图和改摆盘保留营养历史，冲突与墓碑保护跨账�
         id: analysis.id,
         version: 1,
         previousSnapshotId: null,
-        formatVersion: 2,
+        formatVersion: 1,
         snapshot,
         totals: nutrition,
         provider: null,

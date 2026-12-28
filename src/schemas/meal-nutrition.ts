@@ -7,7 +7,7 @@
 import { z } from 'zod'
 import { AppError } from '../lib/errors.js'
 
-export const MEAL_NUTRITION_FORMAT_VERSION = 2
+export const MEAL_NUTRITION_FORMAT_VERSION = 1
 
 export const MEAL_RECOGNITION_STATUSES = ['pending', 'analyzing', 'succeeded', 'failed'] as const
 export const MEAL_EDIT_STATUSES = ['running', 'succeeded', 'unchanged', 'failed'] as const
@@ -172,7 +172,7 @@ export const mealSyncedNutritionAnalysisSchema = z.strictObject({
   id: z.uuid(),
   version: z.int().positive(),
   previousSnapshotId: z.uuid().nullable(),
-  formatVersion: z.int().positive(),
+  formatVersion: z.literal(MEAL_NUTRITION_FORMAT_VERSION),
   snapshot: mealNutritionSnapshotSchema,
   totals: mealNutritionTotalsSchema,
   provider: nullableText,

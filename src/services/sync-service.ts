@@ -1,11 +1,12 @@
 /**
- * [INPUT]: 使用多实体同步仓储、响应契约、可选媒体清理回调与同步变更指标回调。
+ * [INPUT]: 使用多实体同步仓储、营养格式校验、响应契约、可选媒体清理回调与同步变更指标回调。
  * [OUTPUT]: 提交推送变更并清理对象。返回增量、首屏快照和历史回填（含食记洞洞墙摆放参数）。
  * [POS]: 增量、冲突、引导和回填共用食谱与食记序列化。手动编辑复用营养快照序列化。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { z } from 'zod'
 import type { createSyncRepository } from '../repositories/sync-repository.js'
+import { mealSyncedNutritionAnalysisSchema } from '../schemas/meal-nutrition.js'
 import type {
   syncBootstrapQuerySchema,
   syncBootstrapResponseSchema,
@@ -44,7 +45,7 @@ export function serializeMealAnalysis(row: NutritionRow) {
     id,
     version,
     previousSnapshotId,
-    formatVersion,
+    formatVersion: mealSyncedNutritionAnalysisSchema.shape.formatVersion.parse(formatVersion),
     snapshot: snapshotJson,
     provider,
     modelName,

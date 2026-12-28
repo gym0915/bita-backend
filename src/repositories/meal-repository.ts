@@ -341,7 +341,7 @@ export function createMealRepository(db: Database) {
       if (!meal || meal.currentSnapshotId !== baseSnapshotId) throw new AppError('MEAL_SNAPSHOT_CONFLICT')
 
       const [base] = await tx
-        .select({ version: mealNutritionAnalyses.version, formatVersion: mealNutritionAnalyses.formatVersion })
+        .select({ version: mealNutritionAnalyses.version })
         .from(mealNutritionAnalyses)
         .where(and(activeMealSnapshots(input), eq(mealNutritionAnalyses.id, baseSnapshotId)))
       const editFilter = and(
@@ -366,7 +366,7 @@ export function createMealRepository(db: Database) {
             previousSnapshotId: baseSnapshotId,
             sourceJobId: jobId,
             version: base.version + 1,
-            formatVersion: base.formatVersion,
+            formatVersion: MEAL_NUTRITION_FORMAT_VERSION,
             snapshotJson: snapshot,
             provider,
             modelName,
