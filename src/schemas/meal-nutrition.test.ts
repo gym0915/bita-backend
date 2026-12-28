@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import {
   applyManualEdits,
   computeMealNutritionTotals,
+  manualEditMealNutritionSchema,
   mealEditResponsePayloadSchema,
   mealNutritionSnapshotSchema,
   scalePer100g,
@@ -170,4 +171,19 @@ test('全部食材未吃时保留克重和基底，恢复后仍按原克重计�
   assert.deepEqual(off.foods[0].ingredients[0], { ...base.foods[0].ingredients[0], eaten: false })
   assert.deepEqual(computeMealNutritionTotals(off), zero)
   assert.deepEqual(applyManualEdits(off, [{ ...target, eaten: true }]), base)
+})
+
+test('手动编辑归一化克重和 UUID，拒绝重复目标、越界和客户端营养数据', () => {
+  const input = { clientRequestId: randomUUID(), baseSnapshotId: randomUUID() }
+  const edit = { foodId: food.id, eaten: true }
+  const parse = (edits: unknown[]) => manualEditMealNutritionSchema.parse({ ...input, edits }).edits
+  assert.deepEqual(parse([{ ...edit, estimatedEatenGrams: 0 }]), [{ ...edit, eaten: false, estimatedEatenGrams: 0 }])
+  assert.equal(parse([{ ...edit, estimatedEatenGrams: 10.126 }])[0].estimatedEatenGrams, 10.13)
+  assert.equal(parse([{ ...edit, estimatedEatenGrams: 50000 }])[0].estimatedEatenGrams, 50000)
+  assert.throws(() => parse([edit, { ...edit, foodId: food.id.toUpperCase(), ingredientId: null }]))
+  assert.throws(() => parse([{ ...edit, nutrition: zero }]))
+  assert.throws(() => parse([]))
+  assert.throws(() => parse(Array.from({ length: 33 }, () => ({ ...edit, foodId: randomUUID() }))))
+  for (const estimatedEatenGrams of [-1, 50000.01, Infinity, NaN])
+    assert.throws(() => parse([{ ...edit, estimatedEatenGrams }]))
 })
