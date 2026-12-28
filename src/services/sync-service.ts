@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用多实体同步仓储、响应契约、可选媒体清理回调与同步变更指标回调。
  * [OUTPUT]: 提交推送变更并清理对象。返回增量、首屏快照和历史回填（含食记洞洞墙摆放参数）。
- * [POS]: 增量、冲突、引导和回填共用食谱与食记序列化。食记不输出点评。
+ * [POS]: 增量、冲突、引导和回填共用食谱与食记序列化。手动编辑复用营养快照序列化。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { z } from 'zod'
@@ -20,6 +20,39 @@ import type {
   syncRecipeBackfillResponseSchema,
   syncRecipeServerRecordSchema,
 } from '../schemas/sync.js'
+
+type NutritionRow = Extract<SyncRow, { entityType: 'meal' }>['nutritionAnalyses'][number]
+
+export function serializeMealAnalysis(row: NutritionRow) {
+  const {
+    id,
+    version,
+    previousSnapshotId,
+    formatVersion,
+    snapshotJson,
+    provider,
+    modelName,
+    promptVersion,
+    createdAt,
+    energyKcal,
+    proteinG,
+    fatG,
+    carbsG,
+    fiberG,
+  } = row
+  return {
+    id,
+    version,
+    previousSnapshotId,
+    formatVersion,
+    snapshot: snapshotJson,
+    provider,
+    modelName,
+    promptVersion,
+    totals: { energyKcal, proteinG, fatG, carbsG, fiberG },
+    createdAt: createdAt.toISOString(),
+  }
+}
 
 type SyncRepository = ReturnType<typeof createSyncRepository>
 type SyncRow = Awaited<ReturnType<SyncRepository['pullChanges']>>['changes'][number]
@@ -85,35 +118,7 @@ function serializeMeal(
           edible,
           imageRecognitionStatus,
           currentSnapshotId,
-          nutritionAnalyses: record.nutritionAnalyses.map(
-            ({
-              id,
-              version,
-              previousSnapshotId,
-              formatVersion,
-              snapshotJson,
-              provider,
-              modelName,
-              promptVersion,
-              createdAt,
-              energyKcal,
-              proteinG,
-              fatG,
-              carbsG,
-              fiberG,
-            }) => ({
-              id,
-              version,
-              previousSnapshotId,
-              formatVersion,
-              snapshot: snapshotJson,
-              provider,
-              modelName,
-              promptVersion,
-              totals: { energyKcal, proteinG, fatG, carbsG, fiberG },
-              createdAt: createdAt.toISOString(),
-            }),
-          ),
+          nutritionAnalyses: record.nutritionAnalyses.map(serializeMealAnalysis),
           edits: record.edits.map(
             ({
               id,
