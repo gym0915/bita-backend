@@ -310,3 +310,25 @@ test('就绪资产按核验时间分批回收，保留实体和未终态任务�
     assert.equal(asset.deletedAt, null)
   }
 })
+
+test('摆盘任务排队或执行时保护已解绑的前景图，任务结束后允许删除', async (t) => {
+  const userId = await createUser(t)
+  const asset = await ready(userId)
+  await db.insert(aiJobs).values({
+    userId,
+    jobType: 'plating_recognition',
+    clientRequestId: randomUUID(),
+    inputPayload: { imageAssetId: asset.id },
+  })
+  for (const status of ['queued', 'processing'] as const) {
+    await db.update(aiJobs).set({ status }).where(eq(aiJobs.userId, userId))
+    const result = await db.transaction((tx) => repository.markUnreferencedAssetsDeleted(tx, userId, [asset.id]))
+    assert.deepEqual(result, { deletedAssets: [], retainedAssetIds: [asset.id] })
+    assert.deepEqual(await repository.deleteAssetIfUnreferenced(userId, asset.id), {
+      status: 'in_use',
+      referenceCount: 1,
+    })
+  }
+  await db.update(aiJobs).set({ status: 'succeeded' }).where(eq(aiJobs.userId, userId))
+  assert.equal((await repository.deleteAssetIfUnreferenced(userId, asset.id)).status, 'deleted')
+})

@@ -17,7 +17,6 @@ import {
   PLATING_PROMPT_VERSION,
   RECIPE_NUTRITION_PROMPT_VERSION,
   renderMealEditPrompt,
-  renderPlatingPrompt,
   renderRecipeNutritionPrompt,
 } from './ai-prompts.js'
 
@@ -31,8 +30,13 @@ test('加载提示词并原样渲染语言和冻结输入', async () => {
   }
   const { mealImage, plating, recipeNutrition, mealEdit } = await loadAiPrompts()
   assert.deepEqual(
-    [MEAL_IMAGE_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION, MEAL_EDIT_PROMPT_VERSION],
-    ['food-image-nutrition-prompt-v1.3.3', 'recipe-data-nutrition-prompt-v1.2.1', 'food-edit-prompt-v1.1.3'],
+    [MEAL_IMAGE_PROMPT_VERSION, PLATING_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION, MEAL_EDIT_PROMPT_VERSION],
+    [
+      'food-image-nutrition-prompt-v1.3.3',
+      'object-recognition-and-plating-prompt-v1.2.0',
+      'recipe-data-nutrition-prompt-v1.2.1',
+      'food-edit-prompt-v1.1.3',
+    ],
   )
   for (const prompt of [recipeNutrition, mealEdit]) assert.ok(!prompt.includes('summary'))
   assert.ok(!mealImage.includes('food_category'))
@@ -52,9 +56,8 @@ test('加载提示词并原样渲染语言和冻结输入', async () => {
   assert.ok(mealImage.includes('同框时只分析普通食品'))
   assert.ok(mealEdit.includes('暂不支持记录保健品'))
   assert.ok(mealEdit.includes('只修改苹果'))
-  assert.ok(plating.includes('{{language}}'))
-  assert.ok(!renderPlatingPrompt(plating, 'en-US').includes('{{language}}'))
-  assert.equal(renderPlatingPrompt('{{language}}/{{language}}'), 'zh-CN/zh-CN')
+  assert.ok(!plating.includes('{{language}}'))
+  assert.ok(!plating.includes('language'))
   assert.ok(recipeNutrition.includes('{{meal_snapshot}}'))
   const food = { sourceKind: 'recipe' as const, name: '$& $1', ingredients: [], steps: [] }
   const input = { foods: [food] } satisfies Parameters<typeof renderRecipeNutritionPrompt>[1]
@@ -73,13 +76,13 @@ test('提示词缺失、为空或缺少占位符时拒绝启动加载', async (t
   await assert.rejects(loadAiPrompts(url), { code: 'ENOENT' })
   await writeFile(join(dir, MEAL_EDIT_PROMPT_VERSION + '.md'), '{{snapshot}} {{message}} {{follow_up}}')
   await writeFile(join(dir, MEAL_IMAGE_PROMPT_VERSION + '.md'), ' ')
-  await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), '{{language}}')
+  await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), '定位物体')
   await writeFile(join(dir, RECIPE_NUTRITION_PROMPT_VERSION + '.md'), '{{meal_snapshot}}')
   await assert.rejects(loadAiPrompts(url), new RegExp(MEAL_IMAGE_PROMPT_VERSION))
   await writeFile(join(dir, MEAL_IMAGE_PROMPT_VERSION + '.md'), '识别食物')
-  await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), '定位物体')
+  await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), ' ')
   await assert.rejects(loadAiPrompts(url), new RegExp(PLATING_PROMPT_VERSION))
-  await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), '{{language}}')
+  await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), '定位物体')
   await writeFile(join(dir, RECIPE_NUTRITION_PROMPT_VERSION + '.md'), '营养估算')
   await assert.rejects(loadAiPrompts(url), new RegExp(RECIPE_NUTRITION_PROMPT_VERSION))
   await writeFile(join(dir, RECIPE_NUTRITION_PROMPT_VERSION + '.md'), '{{meal_snapshot}}')

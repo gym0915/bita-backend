@@ -1,13 +1,15 @@
 /**
- * [INPUT]: 使用任务仓储、对象读图、文件头校验、版本化指令和模型生成器。
+ * [INPUT]: 使用任务仓储、对象读图、文件头校验、摆盘图片缩放配置和内存缩放函数、版本化指令和模型生成器。
  * [OUTPUT]: 消费视觉、营养和食记修改任务，逐次记账并提交无点评结果。
  * [POS]: 仅向生成器提交 JPEG、PNG 和 WebP 视觉输入，并传递取消信号。模型结果校验后由仓储提交终态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { ZodError } from 'zod'
+import { getPlatingImageMaxEdge } from '../config.js'
 import { matchesImageFileHeader } from '../lib/image-file-header.js'
 import { runWithLogContext } from '../lib/logger.js'
 import type { ObjectStorage } from '../lib/object-storage.js'
+import { resizePlatingImage } from '../lib/plating-image-resize.js'
 import {
   type loadAiPrompts,
   MEAL_EDIT_PROMPT_VERSION,
@@ -15,7 +17,6 @@ import {
   PLATING_PROMPT_VERSION,
   RECIPE_NUTRITION_PROMPT_VERSION,
   renderMealEditPrompt,
-  renderPlatingPrompt,
   renderRecipeNutritionPrompt,
 } from '../prompts/ai-prompts.js'
 import type { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
@@ -160,7 +161,7 @@ function buildRequest(
     return {
       input: image,
       promptVersion: PLATING_PROMPT_VERSION,
-      instructions: renderPlatingPrompt(prompts.plating, job.payload.language),
+      instructions: prompts.plating,
       textFormat: { type: 'json_schema', name: 'plating_recognition', strict: true, schema: PLATING_JSON_SCHEMA },
     }
   }
@@ -217,6 +218,7 @@ export function createAiJobWorker(
   generate: MealAiGenerator,
   prompts: Prompts,
   storage?: Pick<ObjectStorage, 'getObject'>,
+  platingImageMaxEdge = getPlatingImageMaxEdge(),
 ) {
   return {
     async processJob(jobId: string, jobType: MealAiJobType, attemptNumber: number, signal?: AbortSignal) {
@@ -334,13 +336,17 @@ export function createAiJobWorker(
             }
             if (!object?.bytes.length) return finishFailure('MEDIA_OBJECT_MISSING', false)
             if (!matchesImageFileHeader(object.bytes, mimeType)) return finishFailure('MEDIA_FORMAT_UNSUPPORTED', false)
+            const bytes =
+              job.jobType === 'plating_recognition'
+                ? await resizePlatingImage(object.bytes, platingImageMaxEdge)
+                : object.bytes
             image = [
               {
                 role: 'user',
                 content: [
                   {
                     type: 'input_image',
-                    image_url: `data:${mimeType};base64,${Buffer.from(object.bytes).toString('base64')}`,
+                    image_url: `data:${mimeType};base64,${Buffer.from(bytes).toString('base64')}`,
                   },
                 ],
               },

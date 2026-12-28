@@ -19,7 +19,9 @@ food-edit-prompt-v1.1.2.md: 历史版本（支持从空食记补录，固定规�
 food-edit-prompt-v1.1.1.md: 排除保健品，保留普通食品编辑。
 food-edit-prompt-v1.1.0.md: 修改实际摄入量，服务端重算能量。
 food-image-nutrition-prompt-v1.2.1.md: 为视觉模型定义食物、食材与初始营养输出。
-object-recognition-and-plating-prompt-v1.1.0.md: 为视觉模型定义摆盘坐标与结果语言。
+object-recognition-and-plating-prompt-v1.2.0.md: 当前摆盘提示词，去重精简保留全部规则，定义摆盘坐标与负提示点。
+object-recognition-and-plating-prompt-v1.1.1.md: 历史版本（移除多语言参数）。
+object-recognition-and-plating-prompt-v1.1.0.md: 历史版本（含 language 多语言参数，为视觉模型定义摆盘坐标与结果语言）。
 recipe-data-nutrition-prompt-v1.0.2.md: 为文本模型定义食谱营养估算和食材角色（历史版本）。
 recipe-data-nutrition-prompt-v1.0.3.md: 为文本模型定义精简版食谱营养估算和食材角色（历史版本）。
 recipe-data-nutrition-prompt-v1.1.0.md: 为文本模型定义重量与营养解耦、单一归属口径且合并数组的精简版食谱营养估算和食材角色（历史版本，名称分类回填与总重总营养均由后端自动处理）。

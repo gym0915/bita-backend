@@ -9,7 +9,7 @@ import type { MealInitialInput } from '../schemas/meal.js'
 import type { MealEditFollowUpContext, MealNutritionSnapshot, MealNutritionTotals } from '../schemas/meal-nutrition.js'
 
 export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v1.3.3'
-export const PLATING_PROMPT_VERSION = 'object-recognition-and-plating-prompt-v1.1.0'
+export const PLATING_PROMPT_VERSION = 'object-recognition-and-plating-prompt-v1.2.0'
 export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v1.2.1'
 
 export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v1.1.3'
@@ -26,15 +26,11 @@ export async function loadAiPrompts(directory = new URL('../../prompts/', import
 
   const [mealImage, plating, recipeNutrition, mealEdit] = await Promise.all([
     load(MEAL_IMAGE_PROMPT_VERSION),
-    load(PLATING_PROMPT_VERSION, '{{language}}'),
+    load(PLATING_PROMPT_VERSION),
     load(RECIPE_NUTRITION_PROMPT_VERSION, '{{meal_snapshot}}'),
     load(MEAL_EDIT_PROMPT_VERSION, ...mealEditPlaceholders),
   ])
   return { mealImage, plating, recipeNutrition, mealEdit }
-}
-
-export function renderPlatingPrompt(template: string, language = 'zh-CN') {
-  return template.replaceAll('{{language}}', () => language)
 }
 
 export function renderRecipeNutritionPrompt(template: string, mealSnapshot: MealInitialInput) {

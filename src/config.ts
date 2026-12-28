@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置，使用 node:fs 读取私钥，使用 node:crypto 校验曲线。
  * [OUTPUT]: 提供 Apple 认证与撤销、开发认证、HTTP 限流与反代开关、任务分桶与超时阈值、账号注销轮询间隔、多供应商（DeepSeek/Qwen）Worker 模型、推送和对象存储配置。
- * [POS]: API 启动门禁校验认证与生产禁 mock、Apple 撤销私钥、任务限额、超时扫盘和存储配置。Worker 加载模型路由、推送、存储和账号注销轮询配置。
+ * [POS]: API 启动门禁校验认证与生产禁 mock、Apple 撤销私钥、任务限额、超时扫盘和存储配置。Worker 加载摆盘图片长边上限、模型路由、推送、存储和账号注销轮询配置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createPrivateKey } from 'node:crypto'
@@ -400,6 +400,11 @@ export function getConfig(
     apnsAllowedBundleIds: parseAllowedBundleIds(devices.data.APNS_ALLOWED_BUNDLE_IDS),
     storage: getStorageConfig(settings),
   }
+}
+
+export function getPlatingImageMaxEdge(settings = env()) {
+  return z.object({ PLATING_IMAGE_MAX_EDGE: z.coerce.number().int().min(256).max(2048).default(512) }).parse(settings)
+    .PLATING_IMAGE_MAX_EDGE
 }
 
 const workerConfig = z.object({
