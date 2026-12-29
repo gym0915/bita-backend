@@ -1,16 +1,20 @@
 /**
  * [INPUT]: 使用任务、食记、营养、编辑、媒体表及同步账号锁与发号器。
- * [OUTPUT]: 保存初始营养、摆盘、可选洞洞墙摆放参数和编辑结果。初始点评写入 null。
+ * [OUTPUT]: 保存初始营养、摆盘、可选洞洞墙摆放参数和编辑结果。按账号幂等保存手动编辑。
  * [POS]: 任务仓储与食记服务共用互斥规则。编辑落库复核当前快照，重置归档后续版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { isDeepStrictEqual } from 'node:util'
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import { aiJobs, mealEdits, mealNutritionAnalyses, meals, mediaReferences } from '../db/schema.js'
 import { AppError } from '../lib/errors.js'
 import { DEFAULT_MEAL_TIMEZONE, formatLocalDateInTimezone, type PlatingRecognition } from '../schemas/meal.js'
 import {
+  applyManualEdits,
   computeMealNutritionTotals,
+  type ManualEditMealNutrition,
+  MEAL_NUTRITION_FORMAT_VERSION,
   type MealEditResponsePayload,
   type MealNutritionSnapshot,
   mealNutritionSnapshotSchema,
@@ -31,12 +35,7 @@ type MealIdentity = { userId: string; mealId: string }
 type InitialNutritionInput = MealIdentity & {
   replaceSnapshotId?: string
   snapshot: MealNutritionSnapshot
-} & Partial<
-    Pick<
-      typeof mealNutritionAnalyses.$inferInsert,
-      'sourceJobId' | 'formatVersion' | 'provider' | 'modelName' | 'promptVersion'
-    >
-  >
+} & Partial<Pick<typeof mealNutritionAnalyses.$inferInsert, 'sourceJobId' | 'provider' | 'modelName' | 'promptVersion'>>
 type InitialRecognitionFields = Pick<Meal, 'currentSnapshotId' | 'title' | 'edible' | 'initialSummary'>
 
 function ownedMeal(userId: string, mealId: string) {
@@ -160,7 +159,7 @@ export function createMealRepository(db: Database) {
 
     // 调用方持有账号锁。保存点将快照、营养指针和发号一起回滚。
     saveInitialNutritionSnapshotInTransaction(tx: Transaction, input: InitialNutritionInput) {
-      const { userId, mealId, snapshot, sourceJobId, formatVersion, provider, modelName, promptVersion } = input
+      const { userId, mealId, snapshot, sourceJobId, provider, modelName, promptVersion } = input
       const identity = { userId, mealId }
       return tx.transaction(async (savepoint) => {
         if (input.replaceSnapshotId) {
@@ -195,7 +194,7 @@ export function createMealRepository(db: Database) {
             ...identity,
             version: 1,
             sourceJobId,
-            formatVersion,
+            formatVersion: MEAL_NUTRITION_FORMAT_VERSION,
             provider,
             modelName,
             promptVersion,
@@ -342,7 +341,7 @@ export function createMealRepository(db: Database) {
       if (!meal || meal.currentSnapshotId !== baseSnapshotId) throw new AppError('MEAL_SNAPSHOT_CONFLICT')
 
       const [base] = await tx
-        .select({ version: mealNutritionAnalyses.version, formatVersion: mealNutritionAnalyses.formatVersion })
+        .select({ version: mealNutritionAnalyses.version })
         .from(mealNutritionAnalyses)
         .where(and(activeMealSnapshots(input), eq(mealNutritionAnalyses.id, baseSnapshotId)))
       const editFilter = and(
@@ -367,7 +366,7 @@ export function createMealRepository(db: Database) {
             previousSnapshotId: baseSnapshotId,
             sourceJobId: jobId,
             version: base.version + 1,
-            formatVersion: base.formatVersion,
+            formatVersion: MEAL_NUTRITION_FORMAT_VERSION,
             snapshotJson: snapshot,
             provider,
             modelName,
@@ -426,6 +425,66 @@ export function createMealRepository(db: Database) {
         .update(mealEdits)
         .set({ status: 'failed', errorCode, updatedAt: sql`now()` })
         .where(runningEdit(userId, jobId))
+    },
+
+    applyManualMealEdit(input: MealIdentity & ManualEditMealNutrition) {
+      return db.transaction(async (tx) => {
+        const { userId, mealId, clientRequestId, baseSnapshotId, edits } = input
+        await lockUserForSync(tx, userId)
+        const [prior] = await tx
+          .select()
+          .from(mealNutritionAnalyses)
+          .where(
+            and(eq(mealNutritionAnalyses.userId, userId), eq(mealNutritionAnalyses.clientRequestId, clientRequestId)),
+          )
+        if (prior && (prior.mealId !== mealId || prior.previousSnapshotId !== baseSnapshotId)) {
+          throw new AppError('IDEMPOTENCY_CONFLICT')
+        }
+        const fields = { revision: meals.revision, syncSeq: meals.syncSeq }
+        const [meal] = await tx
+          .select({ ...fields, currentSnapshotId: meals.currentSnapshotId })
+          .from(meals)
+          .where(activeOwnedMeal(input))
+        if (!meal) throw new AppError('MEAL_NOT_FOUND')
+        const current = { mealId, revision: meal.revision, syncSeq: meal.syncSeq }
+        if (prior) return { ...current, unchanged: false, analysis: prior }
+        await assertNoActiveMealEditInTransaction(tx, input)
+        if (!meal.currentSnapshotId) throw new AppError('MEAL_NO_NUTRITION_SNAPSHOT')
+        if (meal.currentSnapshotId !== baseSnapshotId) throw new AppError('MEAL_SNAPSHOT_CONFLICT')
+        const [base] = await tx
+          .select()
+          .from(mealNutritionAnalyses)
+          .where(and(activeMealSnapshots(input), eq(mealNutritionAnalyses.id, baseSnapshotId)))
+        if (!base) throw new AppError('MEAL_SNAPSHOT_CONFLICT')
+        const snapshotJson = applyManualEdits(base.snapshotJson, edits)
+        if (isDeepStrictEqual(snapshotJson, base.snapshotJson)) return { ...current, unchanged: true, analysis: base }
+        const [analysis] = await tx
+          .insert(mealNutritionAnalyses)
+          .values({
+            userId,
+            mealId,
+            clientRequestId,
+            previousSnapshotId: baseSnapshotId,
+            version: base.version + 1,
+            formatVersion: MEAL_NUTRITION_FORMAT_VERSION,
+            provider: 'manual',
+            snapshotJson,
+            ...computeMealNutritionTotals(snapshotJson),
+          })
+          .returning()
+        const syncSeq = await allocateNextSyncSeq(tx, userId)
+        const [updated] = await tx
+          .update(meals)
+          .set({
+            currentSnapshotId: analysis.id,
+            revision: meal.revision + 1,
+            syncSeq,
+            updatedAt: sql`now()`,
+          })
+          .where(activeOwnedMeal(input))
+          .returning(fields)
+        return { mealId, ...updated, unchanged: false, analysis }
+      })
     },
 
     resetMealNutrition(identity: MealIdentity) {

@@ -252,6 +252,8 @@ test('初始营养写入统计列并推进食记版本，普通更新保留权�
         estimatedEatenGrams: 35,
         eaten: true,
         isDeleted: false,
+        nutritionPer100g: { proteinG: 14.29, fatG: 5.71, carbsG: 48.57, fiberG: 8.57 },
+        residualNutrition: { proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 },
         nutrition: totals,
         assumption: null,
         ingredients: [],

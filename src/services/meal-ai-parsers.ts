@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用模型 JSON、冻结食谱输入、ai-prompts 的食材短序号和媒体尺寸。
- * [OUTPUT]: 校验三类模型产出，汇总食谱营养，生成快照或摆盘坐标。
+ * [OUTPUT]: 校验三类模型产出，按每 100g 基准换算食材营养并分离图片基底，生成快照或摆盘坐标。
  * [POS]: 在 Worker 写库前验证模型输出和食谱明细顺序。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,9 +10,18 @@ import { formatRecipeIngredientRef } from '../prompts/ai-prompts.js'
 import { type MealInitialInput, mealPlatingStateSchema } from '../schemas/meal.js'
 import {
   computeMealNutritionTotals,
+  derivePer100g,
+  deriveResidualNutrition,
+  fromRawPer100g,
   intakeNutrition,
   MEAL_INGREDIENT_ROLES,
+  type MealNutritionFood,
   mealNutritionSnapshotSchema,
+  recalculateFoodNutrition,
+  round2,
+  scalePer100g,
+  sumKnown,
+  zeroResidualNutrition,
 } from '../schemas/meal-nutrition.js'
 
 const nonempty = z.string().trim().min(1)
@@ -31,6 +40,29 @@ function nutritionSchema<T extends number | null>(field: z.ZodType<T>) {
 }
 
 const unknownNutrition = { energyKcal: null, proteinG: null, fatG: null, carbsG: null, fiberG: null }
+function ingredientNutrition(raw: Parameters<typeof fromRawPer100g>[0], grams: number | null) {
+  const nutritionPer100g = fromRawPer100g(raw)
+  return {
+    estimatedRetainedGrams: grams,
+    estimatedEatenGrams: grams,
+    nutritionPer100g,
+    nutrition: scalePer100g(nutritionPer100g, grams),
+  }
+}
+
+function initialFood(input: Omit<MealNutritionFood, 'nutritionPer100g' | 'residualNutrition'>) {
+  const { nutrition, estimatedGrams, ingredients } = input
+  const food = {
+    ...input,
+    nutritionPer100g: derivePer100g(nutrition, estimatedGrams, nutrition.labelKcalPer100G),
+    residualNutrition: ingredients.length ? deriveResidualNutrition(nutrition, ingredients) : zeroResidualNutrition(),
+  }
+  if (!ingredients.length) return food
+  const calculated = recalculateFoodNutrition(food)
+  calculated.nutritionPer100g = derivePer100g(calculated.nutrition, estimatedGrams, nutrition.labelKcalPer100G)
+  return calculated
+}
+
 const visible = { eaten: true, isDeleted: false }
 const ingredientCategories = z.enum([
   'grains_tubers',
@@ -128,6 +160,7 @@ const imageFood = z.object({
         emoji,
         role: z.enum(MEAL_INGREDIENT_ROLES),
         estimated_grams: nonnegative.nullable(),
+        per_100g: nutritionSchema(nonnegative),
       }),
     )
     .max(8),
@@ -158,9 +191,9 @@ export function parseMealImageAnalysis(input: unknown) {
     foods: foods.map((food) => {
       const { value, unit, size } = food.quantity
       const label = food.nutrition.label_per_100g
-      const kcal = label && label.value / (label.unit === 'kJ' ? 4.184 : 1)
+      const kcal = label && round2(label.value / (label.unit === 'kJ' ? 4.184 : 1))
       const modifier = size === 'large' ? '大' : size === 'small' ? '小' : ''
-      return {
+      return initialFood({
         ...visible,
         id: randomUUID(),
         name: food.name,
@@ -177,12 +210,10 @@ export function parseMealImageAnalysis(input: unknown) {
           category: ingredient.category,
           emoji: ingredient.emoji,
           role: ingredient.role,
-          estimatedRetainedGrams: ingredient.estimated_grams,
-          estimatedEatenGrams: ingredient.estimated_grams,
+          ...ingredientNutrition(ingredient.per_100g, ingredient.estimated_grams),
           assumption: null,
-          nutrition: unknownNutrition,
         })),
-      }
+      })
     }),
   })
   computeMealNutritionTotals(snapshot)
@@ -263,7 +294,7 @@ const recipeResult = z.object({
           ingredient_id: z.string().min(1),
           role: z.enum(MEAL_INGREDIENT_ROLES),
           estimated_retained_g: grams,
-          nutrition: recipeNutrition,
+          per_100g: recipeNutrition,
         }),
       ),
       assumption: z.string().default(''),
@@ -294,26 +325,18 @@ export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialIn
       category: ingredient.category ?? null,
       emoji: null,
       role: item.role,
-      estimatedRetainedGrams: retained,
-      estimatedEatenGrams: retained,
-      nutrition: intakeNutrition(item.nutrition),
+      ...ingredientNutrition(item.per_100g, retained),
       assumption: null,
     }
   })
-  function sumKnown(valueFor: (ingredient: (typeof ingredients)[number]) => number | null) {
-    return ingredients.reduce<number | null>((sum, ingredient) => {
-      const value = valueFor(ingredient)
-      return value === null ? sum : (sum ?? 0) + value
-    }, null)
-  }
-  const retainedGrams = sumKnown(({ estimatedRetainedGrams }) => estimatedRetainedGrams)
+  const retainedGrams = sumKnown(ingredients.map(({ estimatedRetainedGrams }) => estimatedRetainedGrams))
   const resolvedName = source.name?.trim() || '未命名食谱'
   let foodId = randomUUID()
   while (ingredients.some(({ id }) => id.toLowerCase() === foodId)) foodId = randomUUID()
   return mealNutritionSnapshotSchema.parse({
     name: resolvedName,
     foods: [
-      {
+      initialFood({
         ...visible,
         id: foodId,
         name: resolvedName,
@@ -322,18 +345,9 @@ export function parseRecipeNutrition(input: unknown, mealSnapshot: MealInitialIn
         estimatedGrams: retainedGrams,
         estimatedEatenGrams: retainedGrams,
         assumption: food.assumption.trim() || null,
-        nutrition: {
-          energyKcal: sumKnown(({ nutrition }) => nutrition.energyKcal),
-          ...(ingredients.some((i) => i.nutrition.alcoholG)
-            ? { alcoholG: ingredients.reduce((n, i) => n + (i.nutrition.alcoholG ?? 0), 0) }
-            : {}),
-          proteinG: sumKnown(({ nutrition }) => nutrition.proteinG),
-          fatG: sumKnown(({ nutrition }) => nutrition.fatG),
-          carbsG: sumKnown(({ nutrition }) => nutrition.carbsG),
-          fiberG: sumKnown(({ nutrition }) => nutrition.fiberG),
-        },
+        nutrition: unknownNutrition,
         ingredients,
-      },
+      }),
     ],
   })
 }

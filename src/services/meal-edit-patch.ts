@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用模型指令、基准快照和 ai-prompts 的短编号索引。
- * [OUTPUT]: 校验指令，生成营养快照与逐项终态变更。
+ * [OUTPUT]: 按每 100g 基准执行指令，缩放基底并生成逐项变更。
  * [POS]: Worker 在写入食记版本前执行指令，复用食记校验错误。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,12 +9,19 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { MealEditRefMap } from '../prompts/ai-prompts.js'
 import {
+  derivePer100g,
+  fromRawPer100g,
   intakeNutrition,
   MEAL_INGREDIENT_ROLES,
   type MealEditResponsePayload,
   type MealNutritionSnapshot,
   mealEditResponsePayloadSchema,
   mealNutritionSnapshotSchema,
+  recalculateFoodNutrition,
+  round2,
+  scaleFood,
+  scalePer100g,
+  zeroResidualNutrition,
 } from '../schemas/meal-nutrition.js'
 import { MealEditValidationError } from './meal-edit-validator.js'
 
@@ -35,7 +42,8 @@ const added = {
   assumption: text,
   estimated_eaten_grams: amount,
   eaten: z.boolean().default(true),
-  nutrition,
+  nutrition: nutrition.optional(),
+  per_100g: nutrition.optional(),
 }
 const ingredient = z.strictObject({
   ...added,
@@ -57,7 +65,7 @@ const target = {
     .regex(/^I[1-9]\d*$/)
     .optional(),
 }
-const food_nutrition = nutrition.optional()
+
 const operation = z.discriminatedUnion('op', [
   z
     .strictObject({
@@ -69,8 +77,8 @@ const operation = z.discriminatedUnion('op', [
       reason: text,
     })
     .refine((o) => o.target_eaten_grams !== undefined || o.ratio !== undefined),
-  z.strictObject({ op: z.literal('mark_uneaten'), ...target, food_nutrition }),
-  z.strictObject({ op: z.literal('delete_item'), ...target, food_nutrition }),
+  z.strictObject({ op: z.literal('mark_uneaten'), ...target }),
+  z.strictObject({ op: z.literal('delete_item'), ...target }),
   z.strictObject({ op: z.literal('rename_item'), ...target, name, quantity_text: text }),
   z.strictObject({
     op: z.literal('update_item'),
@@ -82,7 +90,7 @@ const operation = z.discriminatedUnion('op', [
     assumption: text,
   }),
   z.strictObject({ op: z.literal('add_food'), food }),
-  z.strictObject({ op: z.literal('add_ingredient'), food_ref, ingredient, food_nutrition }),
+  z.strictObject({ op: z.literal('add_ingredient'), food_ref, ingredient }),
 ])
 export const mealEditPatchSchema = z.strictObject({
   meal_name: name.nullable().optional(),
@@ -100,18 +108,14 @@ function quantity(value: string | null | undefined, foodName: string) {
   return (trimmed?.endsWith(foodName) ? trimmed.slice(0, -foodName.length).trim() : trimmed) || null
 }
 
-function uneaten(item: Item) {
-  item.eaten = false
-  item.estimatedEatenGrams = 0
-  item.nutrition = intakeNutrition(
-    { protein_g: 0, fat_g: 0, carbs_g: 0, fiber_g: 0 },
-    0,
-    item.nutrition.labelKcalPer100G,
-  )
-  if ('ingredients' in item) for (const child of item.ingredients) if (!child.isDeleted) uneaten(child)
-}
-
 function newItem(raw: z.infer<typeof ingredient> | z.infer<typeof food>) {
+  const grams = raw.estimated_eaten_grams
+  const basis = raw.per_100g
+    ? fromRawPer100g(raw.per_100g)
+    : raw.nutrition
+      ? derivePer100g(intakeNutrition(raw.nutrition, grams), grams)
+      : null
+  if (!basis) throw new MealEditValidationError('MISSING_NUTRITION')
   return {
     id: randomUUID(),
     name: raw.name,
@@ -120,7 +124,8 @@ function newItem(raw: z.infer<typeof ingredient> | z.infer<typeof food>) {
     eaten: raw.eaten,
     isDeleted: false,
     estimatedEatenGrams: raw.estimated_eaten_grams,
-    nutrition: intakeNutrition(raw.nutrition, raw.estimated_eaten_grams),
+    nutritionPer100g: basis,
+    nutrition: scalePer100g(basis, grams),
   }
 }
 function newIngredient(raw: z.infer<typeof ingredient>): Ingredient {
@@ -128,47 +133,19 @@ function newIngredient(raw: z.infer<typeof ingredient>): Ingredient {
     ...newItem(raw),
     category: raw.category ?? null,
     role: raw.role,
-    estimatedRetainedGrams: raw.estimated_retained_grams,
+    estimatedRetainedGrams: raw.estimated_retained_grams ?? raw.estimated_eaten_grams,
   }
-  if (!item.eaten) uneaten(item)
   return item
 }
 function newFood(raw: z.infer<typeof food>): Food {
   const item = {
     ...newItem(raw),
     quantityText: quantity(raw.quantity_text, raw.name),
-    estimatedGrams: raw.estimated_grams,
+    estimatedGrams: raw.estimated_grams ?? raw.estimated_eaten_grams,
+    residualNutrition: zeroResidualNutrition(),
     ingredients: raw.ingredients.map(newIngredient),
   }
-  if (!item.eaten) uneaten(item)
-  return item
-}
-
-const nutrients = ['proteinG', 'fatG', 'carbsG', 'fiberG', 'energyKcal', 'alcoholG'] as const
-function scale(item: Item, ratio: number, target?: number) {
-  if (!item.eaten || item.isDeleted) return
-  const grams = item.estimatedEatenGrams
-  item.estimatedEatenGrams = target ?? (grams === null ? null : grams * ratio)
-  const values = item.nutrition
-  for (const key of nutrients) {
-    const value = values[key]
-    if (value != null) values[key] = value * ratio
-  }
-  if (values.labelKcalPer100G != null && item.estimatedEatenGrams != null)
-    values.energyKcal = Math.round(values.labelKcalPer100G * item.estimatedEatenGrams) / 100
-}
-
-function adjustParent(parent: Food, child: Ingredient, direction: 1 | -1, explicit?: z.infer<typeof nutrition>) {
-  if (explicit) {
-    parent.nutrition = intakeNutrition(explicit, parent.estimatedEatenGrams)
-    return
-  }
-  if (!child.eaten) return
-  for (const key of nutrients) {
-    const delta = child.nutrition[key]
-    const previous = parent.nutrition[key] ?? (key === 'alcoholG' ? 0 : null)
-    if (delta != null && previous != null) parent.nutrition[key] = Math.max(0, previous + direction * delta)
-  }
+  return recalculateFoodNutrition(item)
 }
 
 function execute(
@@ -187,19 +164,22 @@ function execute(
   const ref = refs.get(op.food_ref)
   const parent = ref && snapshot.foods[ref.foodIndex]
   if (!parent || parent.isDeleted) throw new MealEditValidationError('UNKNOWN_FOOD_REF')
+  const previous = { ...parent, ingredients: parent.ingredients.map((i) => ({ ...i })) }
   if (op.op === 'add_ingredient') {
     const child = newIngredient(op.ingredient)
     parent.ingredients.push(child)
     touched.add(child.id)
-    adjustParent(parent, child, 1, op.food_nutrition)
+    snapshot.foods[ref.foodIndex] = recalculateFoodNutrition(
+      { ...parent, eaten: parent.eaten || child.eaten },
+      previous,
+    )
     return
   }
   if (op.op === 'scale_food') {
     const base = parent.estimatedEatenGrams
     if (!base || !parent.eaten) throw new MealEditValidationError('INVALID_SCALE_BASE')
     const ratio = op.target_eaten_grams === undefined ? (op.ratio as number) : op.target_eaten_grams / base
-    scale(parent, ratio, op.target_eaten_grams)
-    for (const child of parent.ingredients) scale(child, ratio)
+    Object.assign(parent, scaleFood(parent, ratio))
     if (op.quantity_text !== undefined) parent.quantityText = quantity(op.quantity_text, parent.name)
     if (op.reason != null) parent.assumption = op.reason
     return
@@ -210,8 +190,7 @@ function execute(
   const item = child ?? parent
   if (child) touched.add(child.id)
   if (op.op === 'delete_item' || op.op === 'mark_uneaten') {
-    if (child) adjustParent(parent, child, -1, op.food_nutrition)
-    if (op.op === 'mark_uneaten') uneaten(item)
+    if (op.op === 'mark_uneaten') item.eaten = false
     else {
       // 删除优先于同批早先的修改，恢复基准值后再标记。
       const original = baseSnapshot.foods[ref.foodIndex]
@@ -225,6 +204,7 @@ function execute(
         }
       }
     }
+    if (child) snapshot.foods[ref.foodIndex] = recalculateFoodNutrition(parent, previous)
     return
   }
   if (op.op === 'rename_item') item.name = op.name
@@ -235,16 +215,19 @@ function execute(
   if (op.op === 'rename_item') return
   if (op.assumption !== undefined) item.assumption = op.assumption
   if (op.eaten !== undefined) item.eaten = op.eaten
-  if (!item.eaten) return uneaten(item)
-  if (op.estimated_eaten_grams !== undefined) item.estimatedEatenGrams = op.estimated_eaten_grams
-  if (!op.nutrition && op.estimated_eaten_grams !== undefined && item.nutrition.labelKcalPer100G != null) {
-    item.nutrition.energyKcal =
-      item.estimatedEatenGrams == null
-        ? null
-        : Math.round(item.nutrition.labelKcalPer100G * item.estimatedEatenGrams) / 100
+  if (op.estimated_eaten_grams !== undefined) {
+    const grams = op.estimated_eaten_grams
+    if (!child && grams != null && parent.estimatedEatenGrams)
+      Object.assign(parent, scaleFood(parent, grams / parent.estimatedEatenGrams))
+    item.estimatedEatenGrams = grams == null ? null : round2(grams)
   }
   if (op.nutrition)
-    item.nutrition = intakeNutrition(op.nutrition, item.estimatedEatenGrams, item.nutrition.labelKcalPer100G)
+    item.nutritionPer100g = derivePer100g(
+      intakeNutrition(op.nutrition, item.estimatedEatenGrams),
+      item.estimatedEatenGrams,
+    )
+  if (child?.eaten) parent.eaten = true
+  snapshot.foods[ref.foodIndex] = recalculateFoodNutrition(parent, child ? previous : undefined)
 }
 
 function describe(item: Item) {

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用任务输入、ai-prompts 的食材短序号、编辑基准快照、提示词版本和受控故障设置。
- * [OUTPUT]: 生成视觉、营养、对话修改 Patch 指令和追问 JSON，模拟调用用量与输出故障。
+ * [OUTPUT]: 生成视觉、每 100g 营养基准、对话修改 Patch 指令和追问 JSON，模拟调用用量与输出故障。
  * [POS]: 与真实生成器共用 Worker 解析和写库流程。支持取消延迟。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -65,7 +65,9 @@ function mockContent(job: Request, fault: MockFault | undefined) {
               quantity: { value: 1, unit: 'plate', size: null },
               serving_g: 130,
               nutrition,
-              ingredients: [{ name: '鸡蛋', category: 'eggs', emoji: '🥚', role: 'main', estimated_grams: 70 }],
+              ingredients: [
+                { name: '鸡蛋', category: 'eggs', emoji: '🥚', role: 'main', estimated_grams: 70, per_100g: nutrition },
+              ],
             },
           ],
     }
@@ -79,7 +81,7 @@ function mockContent(job: Request, fault: MockFault | undefined) {
           ingredient_id: formatRecipeIngredientRef(index),
           role: 'main',
           estimated_retained_g: 30,
-          nutrition,
+          per_100g: nutrition,
         })),
         assumption: '',
       },

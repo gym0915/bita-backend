@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用仓库提示词、临时模板、冻结食谱和营养快照。
- * [OUTPUT]: 验证加载失败、必需占位符、输入转义与快照字段映射。
+ * [OUTPUT]: 验证加载失败、必需占位符、输入转义与精简编辑快照。
  * [POS]: 覆盖 Worker 启动和模型请求的提示词契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -24,6 +24,9 @@ import {
 test('加载提示词并渲染精简食谱快照', async () => {
   for (const name of [
     'food-image-nutrition-prompt-v1.2.0',
+    'food-image-nutrition-prompt-v1.3.4',
+    'recipe-data-nutrition-prompt-v1.2.2',
+    'food-edit-prompt-v1.2.0',
     'recipe-data-nutrition-prompt-v1.0.0',
     'food-edit-prompt-v1.0.1',
   ]) {
@@ -33,17 +36,26 @@ test('加载提示词并渲染精简食谱快照', async () => {
   assert.deepEqual(
     [MEAL_IMAGE_PROMPT_VERSION, PLATING_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION, MEAL_EDIT_PROMPT_VERSION],
     [
-      'food-image-nutrition-prompt-v1.3.4',
+      'food-image-nutrition-prompt-v2.0.0',
       'object-recognition-and-plating-prompt-v1.2.1',
-      'recipe-data-nutrition-prompt-v1.2.2',
-      'food-edit-prompt-v1.2.0',
+      'recipe-data-nutrition-prompt-v2.0.0',
+      'food-edit-prompt-v2.1.0',
     ],
   )
   for (const prompt of [recipeNutrition, mealEdit]) assert.ok(!prompt.includes('summary'))
-  assert.ok(mealImage.startsWith('# 图片与食物分析提示词 v1.3.4'))
-  assert.ok(!mealImage.includes('判例与示例'))
-  const examples = mealImage.split('示范（仅展示格式，须按当前图片重新判断）：')[1].split('## 三、')[0]
-  assert.equal(examples.trim().split('\n').length, 3)
+  assert.ok(mealImage.startsWith('# 图片与食物分析提示词 v2.0.0'))
+  for (const prompt of [mealImage, recipeNutrition, mealEdit]) assert.ok(prompt.includes('per_100g'))
+  const examples = mealImage
+    .split('示范（仅展示格式，须按当前图片重新判断）：')[1]
+    .split('## 三、')[0]
+    .trim()
+    .split('\n')
+  assert.equal(examples.length, 3)
+  for (const example of examples) {
+    for (const food of JSON.parse(example).foods) {
+      for (const ingredient of food.ingredients) assert.ok(ingredient.per_100g)
+    }
+  }
   assert.ok(!mealImage.includes('food_category'))
   assert.ok(mealImage.includes('食物层不输出 `category`'))
   assert.ok(mealImage.includes('image_summary'))
@@ -181,6 +193,9 @@ test('提示词缺失、为空或缺少占位符时拒绝启动加载', async (t
   }
 })
 
+const nutritionPer100g = { proteinG: 18, fatG: 2, carbsG: 24, fiberG: null }
+const residualNutrition = { proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 }
+
 test('食记编辑模板使用精简短编号快照并保留 JSON 转义和输入中的占位符', async () => {
   const { mealEdit } = await loadAiPrompts()
   const message = '少吃一半 "$& $1"\n{{follow_up}}'
@@ -194,6 +209,7 @@ test('食记编辑模板使用精简短编号快照并保留 JSON 转义和输�
     eaten: true,
     isDeleted: false,
     nutrition,
+    nutritionPer100g,
     assumption: null,
   }
   const snapshot = {
@@ -202,6 +218,7 @@ test('食记编辑模板使用精简短编号快照并保留 JSON 转义和输�
       {
         ...item,
         quantityText: '半碗',
+        residualNutrition,
         estimatedGrams: 100,
         ingredients: [
           {
@@ -226,7 +243,6 @@ test('食记编辑模板使用精简短编号快照并保留 JSON 转义和输�
         quantity_text: '半碗',
         estimated_grams: 100,
         estimated_eaten_grams: 50,
-        nutrition: { protein_g: 9, fat_g: 1, carbs_g: 12 },
         ingredients: [
           {
             ref: 'I1',
@@ -234,7 +250,6 @@ test('食记编辑模板使用精简短编号快照并保留 JSON 转义和输�
             role: 'main',
             estimated_retained_grams: 100,
             estimated_eaten_grams: 50,
-            nutrition: { protein_g: 9, fat_g: 1, carbs_g: 12 },
           },
         ],
       },
@@ -253,9 +268,11 @@ test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，�
     foods: [
       {
         id: 'ab000000-0000-4000-8000-000000000010',
+        nutritionPer100g,
         name: '已删菜',
         emoji: '🥗',
         quantityText: '1盘',
+        residualNutrition,
         estimatedGrams: 100,
         estimatedEatenGrams: 100,
         eaten: true,
@@ -266,9 +283,11 @@ test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，�
       },
       {
         id: 'ab000000-0000-4000-8000-000000000011',
+        nutritionPer100g,
         name: '炒蛋',
         emoji: '🍳',
         quantityText: null,
+        residualNutrition,
         estimatedGrams: 120,
         estimatedEatenGrams: 0,
         eaten: false,
@@ -278,6 +297,7 @@ test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，�
         ingredients: [
           {
             id: 'ab000000-0000-4000-8000-000000000012',
+            nutritionPer100g,
             name: '已删葱花',
             category: 'vegetables',
             role: 'seasoning' as const,
@@ -291,6 +311,7 @@ test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，�
           },
           {
             id: 'ab000000-0000-4000-8000-000000000013',
+            nutritionPer100g,
             name: '鸡蛋',
             category: 'eggs',
             role: 'main' as const,
@@ -304,6 +325,7 @@ test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，�
           },
           {
             id: 'ab000000-0000-4000-8000-000000000014',
+            nutritionPer100g,
             name: '料酒',
             category: null,
             role: 'seasoning' as const,
@@ -319,9 +341,11 @@ test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，�
       },
       {
         id: 'ab000000-0000-4000-8000-000000000015',
+        nutritionPer100g,
         name: '清汤',
         emoji: null,
         quantityText: '1碗',
+        residualNutrition,
         estimatedGrams: null,
         estimatedEatenGrams: null,
         eaten: true,
@@ -331,6 +355,7 @@ test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，�
         ingredients: [
           {
             id: 'ab000000-0000-4000-8000-000000000016',
+            nutritionPer100g,
             name: '白萝卜',
             category: 'vegetables',
             role: 'supporting' as const,
@@ -357,12 +382,10 @@ test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，�
         estimated_grams: 120,
         estimated_eaten_grams: 0,
         eaten: false,
-        nutrition: { protein_g: 0, fat_g: 0, carbs_g: 0, fiber_g: 0 },
         ingredients: [
           {
             ref: 'I1',
             name: '鸡蛋',
-            category: 'eggs',
             role: 'main',
             estimated_retained_grams: 110,
             estimated_eaten_grams: 0,
@@ -374,7 +397,6 @@ test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，�
             role: 'seasoning',
             estimated_retained_grams: null,
             estimated_eaten_grams: null,
-            nutrition: { alcohol_g: 2.5 },
           },
         ],
       },
@@ -388,11 +410,9 @@ test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，�
           {
             ref: 'I1',
             name: '白萝卜',
-            category: 'vegetables',
             role: 'supporting',
             estimated_retained_grams: 60,
             estimated_eaten_grams: 60,
-            nutrition: { carbs_g: 3, fiber_g: 1 },
           },
         ],
       },

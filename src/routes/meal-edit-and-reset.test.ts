@@ -145,6 +145,8 @@ function makeSnapshot(): MealNutritionSnapshot {
     isDeleted: false,
     assumption: null,
     ingredients: [],
+    residualNutrition: { proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 },
+    nutritionPer100g: { proteinG: 4, fatG: 2, carbsG: 24, fiberG: 2 },
     nutrition: { energyKcal: 130, proteinG: 4, fatG: 2, carbsG: 24, fiberG: 2 },
   }
   return {
@@ -311,6 +313,7 @@ test('食记编辑的重试与终态日志分别保留解析和审计拒绝原�
       emoji: '🥚',
       eaten: true,
       isDeleted: false,
+      nutritionPer100g: snapshot.foods[0].nutritionPer100g,
       nutrition: snapshot.foods[0].nutrition,
       assumption: null,
       estimatedEatenGrams: 100,
@@ -383,7 +386,8 @@ test('食记编辑的重试与终态日志分别保留解析和审计拒绝原�
   const [, updated] = await getSnapshots(fixture.meal.id)
   assert.equal(updated.snapshotJson.foods[0].ingredients[0].assumption, null)
   assert.equal(updated.snapshotJson.foods[0].ingredients[0].estimatedRetainedGrams, 100)
-  assert.equal(updated.snapshotJson.foods[0].ingredients[0].estimatedEatenGrams, 0)
+  assert.equal(updated.snapshotJson.foods[0].eaten, false)
+  assert.deepEqual(updated.snapshotJson.foods[0].ingredients, snapshot.foods[0].ingredients)
 })
 
 test('明确范围、已有追问或只有一项食物时交给模型', async () => {
@@ -879,7 +883,7 @@ test('未计入照片可首次补录，重置后恢复原始识别说明', async
             quantity_text: rice.quantity_text,
             estimated_grams: 100,
             estimated_eaten_grams: 100,
-            nutrition: rice.nutrition,
+            per_100g: rice.nutrition,
             ingredients: [],
           },
         },

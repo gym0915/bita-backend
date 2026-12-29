@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 测试 AI 模型路由器的推理强度继承与最后一次重试降级逻辑。
- * [OUTPUT]: 验证全局推理强度透传、单任务覆写以及最后一次重试强制关闭推理。
+ * [OUTPUT]: 验证食记默认关闭推理、单任务覆写以及最后一次重试强制关闭推理。
  * [POS]: 守护 ai-model-router 的路由契约与兜底策略。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -32,20 +32,20 @@ test('isFinalRetry 仅在多次尝试的最后一次重试返回 true', () => {
   assert.equal(isFinalRetry(3, 3), true)
 })
 
-test('meal_image_analysis 与 recipe_nutrition 默认继承全局 reasoningEffort，plating 与 meal_edit 默认 none', () => {
-  const routeModel = createAiModelRouter(baseRoute)
+test('入谱与食谱营养继承全局推理强度，识图、摆盘与食记编辑默认关闭推理', () => {
+  const routeModel = createAiModelRouter({ ...baseRoute, reasoningEffort: 'high' })
 
   assert.equal(
     routeModel({ ...baseCtx, jobType: 'recipe_generate', attemptNumber: 1, maxAttempts: 2 }).reasoningEffort,
-    'low',
+    'high',
   )
   assert.equal(
     routeModel({ ...baseCtx, jobType: 'recipe_nutrition', attemptNumber: 1, maxAttempts: 2 }).reasoningEffort,
-    'low',
+    'high',
   )
   assert.equal(
     routeModel({ ...baseCtx, jobType: 'meal_image_analysis', attemptNumber: 1, maxAttempts: 2 }).reasoningEffort,
-    'low',
+    'none',
   )
   assert.equal(
     routeModel({ ...baseCtx, jobType: 'plating_recognition', attemptNumber: 1, maxAttempts: 2 }).reasoningEffort,

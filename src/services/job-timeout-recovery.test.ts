@@ -157,6 +157,8 @@ function makeSnapshot(): MealNutritionSnapshot {
         isDeleted: false,
         assumption: null,
         ingredients: [],
+        residualNutrition: { proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 },
+        nutritionPer100g: { proteinG: 4, fatG: 1, carbsG: 39, fiberG: 1 },
         nutrition: { energyKcal: 180, proteinG: 4, fatG: 1, carbsG: 39, fiberG: 1 },
       },
     ],

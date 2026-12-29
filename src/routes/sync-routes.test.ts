@@ -429,6 +429,8 @@ test('食记换图和改摆盘保留营养历史，冲突与墓碑保护跨账�
         estimatedEatenGrams: 150,
         eaten: true,
         isDeleted: false,
+        residualNutrition: { proteinG: 0, fatG: 0, carbsG: 0, fiberG: 0 },
+        nutritionPer100g: { proteinG: 1.33, fatG: 0.67, carbsG: 3.33, fiberG: 1.33 },
         nutrition,
         assumption: null,
         ingredients: [],
