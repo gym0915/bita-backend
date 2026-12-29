@@ -58,6 +58,8 @@ let app: ReturnType<typeof createApp>
 const accountIds: string[] = []
 
 before(async () => {
+  process.env.FREE_MAX_ACTIVE_RECIPE_JOBS = String(settings.userMaxActiveJobs)
+  process.env.FREE_MAX_RECIPE_SELECTION = String(settings.userMaxActiveJobs)
   const url = URL.parse(process.env.TEST_DATABASE_URL ?? '')
   if (!url || !['postgres:', 'postgresql:'].includes(url.protocol) || url.pathname !== '/bita_test') {
     throw new Error('请设置 TEST_DATABASE_URL 并指向 bita_test')

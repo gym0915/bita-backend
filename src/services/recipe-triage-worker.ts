@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用分诊指令、模型配置、任务仓储和事务入队回调。
- * [OUTPUT]: 校验分诊结果、记录调用并派发携带菜名的单菜子任务。
- * [POS]: 分诊队列消费者。账号锁保护自动派发事务。
+ * [INPUT]: 使用分诊指令、模型配置、任务仓储、额度预占/结算/释放服务和事务入队回调。
+ * [OUTPUT]: 校验分诊结果、记录调用并在同事务内为单菜子任务预占额度与派发队列，同步结算或释放分诊账本。
+ * [POS]: 分诊队列消费者。账号锁保护自动派发与额度预占事务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { randomUUID } from 'node:crypto'
@@ -9,6 +9,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { createDatabase } from '../db/client.js'
 import { aiJobs } from '../db/schema.js'
+import { AppError } from '../lib/errors.js'
 import { runWithLogContext } from '../lib/logger.js'
 import { RECIPE_TRIAGE_PROMPT_VERSION } from '../prompts/recipe-prompt.js'
 import type { EnqueueRecipeJob } from '../repositories/job-repository.js'
@@ -19,6 +20,13 @@ import { invokeAiModel } from './ai-model-client.js'
 import { isFinalRetry } from './ai-model-router.js'
 import { RecipeGenerationError, type RecipeInvocationMetrics, type RecipeModelRoute } from './recipe-generator.js'
 import { logWorkerEvent } from './recipe-job-worker.js'
+import {
+  evaluateJobPolicyContext,
+  prepareUsageReservation,
+  recordUsageReservation,
+  releaseJobUsage,
+  settleJobUsage,
+} from './usage-service.js'
 
 const rawCandidate = z.object({
   candidate_id: z.string().min(1),
@@ -163,27 +171,55 @@ export function createRecipeTriageWorker(
             if (!current) return
             let autoDispatchedJobId: string | null = null
             if (raw.is_recipe && candidates.length === 1) {
-              const [child] = await tx
-                .insert(aiJobs)
-                .values({
+              try {
+                const policyContext = await evaluateJobPolicyContext(tx, {
                   userId: job.userId,
                   jobType: 'recipe_generate',
-                  clientRequestId: randomUUID(),
-                  traceId: job.traceId ?? null,
-                  maxAttempts: job.maxAttempts,
-                  parentJobId: jobId,
-                  parentCandidateId: candidates[0].candidateId,
-                  inputPayload: {
-                    sourceText: candidates[0].cleanedText,
-                    ...(candidates[0].complexity === 'simple' ? { simpleRecipe: true } : {}),
-                    title: candidates[0].title,
-                    plateSeedId: input.data.plateSeedId ?? null,
-                  },
-                  progressStage: 'queued',
                 })
-                .returning()
-              await enqueue(tx, { jobId: child.id, retryLimit: job.maxAttempts - 1 })
-              autoDispatchedJobId = child.id
+                const reservation = await prepareUsageReservation(tx, {
+                  context: policyContext,
+                  userId: job.userId,
+                  jobType: 'recipe_generate',
+                })
+                const [child] = await tx
+                  .insert(aiJobs)
+                  .values({
+                    userId: job.userId,
+                    jobType: 'recipe_generate',
+                    clientRequestId: randomUUID(),
+                    traceId: job.traceId ?? null,
+                    maxAttempts: job.maxAttempts,
+                    parentJobId: jobId,
+                    parentCandidateId: candidates[0].candidateId,
+                    inputPayload: {
+                      sourceText: candidates[0].cleanedText,
+                      ...(candidates[0].complexity === 'simple' ? { simpleRecipe: true } : {}),
+                      title: candidates[0].title,
+                      plateSeedId: input.data.plateSeedId ?? null,
+                    },
+                    progressStage: 'queued',
+                  })
+                  .returning()
+                await recordUsageReservation(tx, reservation, child.id)
+                await enqueue(tx, { jobId: child.id, retryLimit: job.maxAttempts - 1 })
+                autoDispatchedJobId = child.id
+              } catch (error) {
+                if (error instanceof AppError) {
+                  await tx
+                    .update(aiJobs)
+                    .set({
+                      status: 'failed',
+                      errorCode: error.code,
+                      errorMessage: error.message,
+                      completedAt: sql`now()`,
+                      updatedAt: sql`now()`,
+                    })
+                    .where(eq(aiJobs.id, jobId))
+                  await releaseJobUsage(tx, [jobId], 'job_failed')
+                  return
+                }
+                throw error
+              }
             }
             await tx
               .update(aiJobs)
@@ -207,6 +243,7 @@ export function createRecipeTriageWorker(
                 },
               })
               .where(eq(aiJobs.id, jobId))
+            await settleJobUsage(tx, jobId)
           })
           logWorkerEvent({
             event: 'job_succeeded',
@@ -262,17 +299,22 @@ export function createRecipeTriageWorker(
               errorCode: code,
             })
           const retry = (failure?.retryable ?? true) && attempt < job.maxAttempts
-          if (!retry)
-            await db
-              .update(aiJobs)
-              .set({
-                status: 'failed',
-                errorCode: code,
-                errorMessage: failure?.userMessage ?? '食谱分诊失败，请稍后重试',
-                completedAt: sql`now()`,
-                updatedAt: sql`now()`,
-              })
-              .where(and(eq(aiJobs.id, jobId), eq(aiJobs.status, 'processing'), eq(aiJobs.attemptCount, attempt)))
+          if (!retry) {
+            await db.transaction(async (tx) => {
+              const [updated] = await tx
+                .update(aiJobs)
+                .set({
+                  status: 'failed',
+                  errorCode: code,
+                  errorMessage: failure?.userMessage ?? '食谱分诊失败，请稍后重试',
+                  completedAt: sql`now()`,
+                  updatedAt: sql`now()`,
+                })
+                .where(and(eq(aiJobs.id, jobId), eq(aiJobs.status, 'processing'), eq(aiJobs.attemptCount, attempt)))
+                .returning({ id: aiJobs.id })
+              if (updated) await releaseJobUsage(tx, [updated.id], 'job_failed')
+            })
+          }
           if (retry) throw new Error(code)
         }
       })

@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用任务仓储、超时懒判定、配额策略、任务契约和食谱版本。
- * [OUTPUT]: 校验重试和继承输入后的幂等载荷。读、提交和分诊确认前触发超时懒判定。
- * [POS]: 向提交事务传入并发槽位、配额策略和尝试次数。
+ * [INPUT]: 使用任务仓储、超时懒判定、差异化并发/配额策略、任务契约和食谱版本。
+ * [OUTPUT]: 校验重试和继承输入后的幂等载荷。读、提交和分诊确认前触发超时懒判定，按用户实时权益计算入谱剩余槽位。
+ * [POS]: 编排任务提交、分诊确认与查询，默认复用仓储内置的实时权益并发与额度预占链路。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { isDeepStrictEqual } from 'node:util'
@@ -82,16 +82,16 @@ function serializeJob(row: SummaryRow) {
 export function createJobService(
   repository: JobRepository,
   {
-    userMaxActiveJobs,
-    recipeJobMaxAttempts,
+    userMaxActiveJobs: _userMaxActiveJobs,
+    recipeJobMaxAttempts = 2,
     userMaxActiveMealJobs = 10,
     mealJobMaxAttempts = 2,
-    checkQuota = async () => {},
-    resolveMaxActiveJobs = async () => userMaxActiveJobs,
+    checkQuota,
+    resolveMaxActiveJobs,
     expireUserJobs = async () => {},
   }: {
-    userMaxActiveJobs: number
-    recipeJobMaxAttempts: number
+    userMaxActiveJobs?: number
+    recipeJobMaxAttempts?: number
     userMaxActiveMealJobs?: number
     mealJobMaxAttempts?: number
     checkQuota?: (userId: string, jobType: AiJobType) => Promise<void>
@@ -99,13 +99,17 @@ export function createJobService(
     expireUserJobs?: (userId: string) => Promise<unknown>
   },
 ) {
+  const resolveRecipeSlots: MaxActiveJobsResolver =
+    resolveMaxActiveJobs ?? ((userId) => repository.resolveMaxActiveRecipeJobs(userId))
+
   async function submitJob(input: Parameters<JobRepository['submit']>[0]) {
     const { userId, jobType, payload, retryOfJobId } = input
     await expireUserJobs(userId)
     const isRecipe = jobType === 'recipe_generate' || jobType === 'recipe_triage'
     const { created, job, editId } = await repository.submit(input, {
-      resolveMaxActiveJobs: isRecipe ? resolveMaxActiveJobs : async () => userMaxActiveMealJobs,
-      checkQuota: () => checkQuota(userId, jobType),
+      resolveMaxActiveJobs: isRecipe ? resolveMaxActiveJobs : undefined,
+      maxActiveMealJobs: userMaxActiveMealJobs,
+      checkQuota: checkQuota ? () => checkQuota(userId, jobType) : undefined,
       checkExisting(existing, resolvedPayload) {
         const matches = isRecipe
           ? 'sourceText' in resolvedPayload &&
@@ -163,14 +167,8 @@ export function createJobService(
       traceId?: string | null,
     ) {
       await expireUserJobs(userId)
-      return repository.confirmTriage(
-        userId,
-        jobId,
-        input,
-        await resolveMaxActiveJobs(userId),
-        recipeJobMaxAttempts,
-        traceId,
-      )
+      const maxActiveJobsOverride = resolveMaxActiveJobs ? await resolveMaxActiveJobs(userId) : undefined
+      return repository.confirmTriage(userId, jobId, input, maxActiveJobsOverride, recipeJobMaxAttempts, traceId)
     },
     submitMealJob(
       userId: string,
@@ -199,7 +197,7 @@ export function createJobService(
       }
       const remainingSlots =
         row.jobType === 'recipe_triage'
-          ? Math.max(0, (await resolveMaxActiveJobs(userId)) - (await repository.activeRecipeCount(userId)))
+          ? Math.max(0, (await resolveRecipeSlots(userId)) - (await repository.activeRecipeCount(userId)))
           : 0
       const result = summarizeResult(row, remainingSlots)
       return result ? { job, result } : { job }
@@ -208,7 +206,7 @@ export function createJobService(
       await expireUserJobs(userId)
       const rows = await repository.listJobs(userId, options)
       const remainingSlots = rows.some((row) => row.jobType === 'recipe_triage')
-        ? Math.max(0, (await resolveMaxActiveJobs(userId)) - (await repository.activeRecipeCount(userId)))
+        ? Math.max(0, (await resolveRecipeSlots(userId)) - (await repository.activeRecipeCount(userId)))
         : 0
       return {
         jobs: rows.map((row) => {
