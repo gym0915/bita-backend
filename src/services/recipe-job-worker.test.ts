@@ -62,6 +62,8 @@ let userId: string | undefined
 let token: string
 
 before(async () => {
+  process.env.FREE_MAX_ACTIVE_RECIPE_JOBS = String(settings.userMaxActiveJobs)
+  process.env.FREE_MAX_RECIPE_SELECTION = String(settings.userMaxActiveJobs)
   let url: URL
   try {
     url = new URL(process.env.TEST_DATABASE_URL ?? '')

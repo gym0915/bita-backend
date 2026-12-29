@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用任务、食谱、媒体和调用表，以及食记仓储与同步发号器。
- * [OUTPUT]: 领取任务、菜名及 traceId、更新整理进度、读取编辑基准并按状态和尝试次数提交终态，入箱后输出脱敏追踪日志。
- * [POS]: 按尝试次数隔离消费者并拦截已超时终态覆盖。在账号锁内提交实体和编辑记录。
+ * [INPUT]: 使用任务、食谱、媒体和调用表，以及食记仓储、额度结算/释放服务与同步发号器。
+ * [OUTPUT]: 领取任务、菜名及 traceId、更新整理进度、读取编辑基准并按状态和尝试次数提交终态，同事务结算或释放额度并入箱推送。
+ * [POS]: 按尝试次数隔离消费者并拦截已超时终态覆盖。在账号锁内提交实体、编辑记录与额度账本终态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm'
@@ -19,6 +19,7 @@ import {
 import type { PlatingRecognition } from '../schemas/meal.js'
 import type { MealNutritionSnapshot } from '../schemas/meal-nutrition.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
+import { releaseJobUsage, settleJobUsage } from '../services/usage-service.js'
 import { createMealRepository } from './meal-repository.js'
 import { enqueuePushOutbox } from './push-outbox-repository.js'
 import { allocateNextSyncSeq, lockUserForSync } from './sync-repository.js'
@@ -245,6 +246,7 @@ export function createWorkerJobRepository(db: Database) {
               })
               .where(active)
             await mealRepository.markMealEditFailedInTransaction(tx, { userId, jobId, errorCode })
+            await releaseJobUsage(tx, [jobId], 'job_failed')
             return errorCode
           }
         } else if (output.jobType === 'plating_recognition') {
@@ -291,6 +293,7 @@ export function createWorkerJobRepository(db: Database) {
             if (conflict === 'MEAL_SOURCE_MISMATCH') {
               await mealRepository.markInitialRecognitionFailedInTransaction(tx, { userId, mealId })
             }
+            await releaseJobUsage(tx, [jobId], 'job_failed')
             return conflict
           }
 
@@ -332,6 +335,7 @@ export function createWorkerJobRepository(db: Database) {
             updatedAt: sql`now()`,
           })
           .where(active)
+        await settleJobUsage(tx, jobId)
         if (mealForPush) {
           const mealTitle = mealForPush.title?.trim()
           await enqueuePushOutbox(tx, {
@@ -391,6 +395,7 @@ export function createWorkerJobRepository(db: Database) {
             id: aiJobs.targetEntityId,
           })
         if (!job) return
+        await releaseJobUsage(tx, [attempt.jobId], 'job_failed')
         if (attempt.jobType === 'meal_edit') {
           await mealRepository.markMealEditFailedInTransaction(tx, { ...attempt, errorCode })
           return
@@ -503,6 +508,7 @@ export function createWorkerJobRepository(db: Database) {
                 attemptCount === undefined ? undefined : eq(aiJobs.attemptCount, attemptCount),
               ),
             )
+          await settleJobUsage(tx, jobId)
 
           const recipeTitle = content.name.trim()
           await enqueuePushOutbox(tx, {
@@ -555,22 +561,28 @@ export function createWorkerJobRepository(db: Database) {
       errorCode: string
       errorMessage: string
     }) {
-      await db
-        .update(aiJobs)
-        .set({
-          status: 'failed',
-          errorCode,
-          errorMessage,
-          completedAt: sql`now()`,
-          updatedAt: sql`now()`,
-        })
-        .where(
-          and(
-            recipeJob(jobId),
-            eq(aiJobs.status, 'processing'),
-            attemptCount === undefined ? undefined : eq(aiJobs.attemptCount, attemptCount),
-          ),
-        )
+      await db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(aiJobs)
+          .set({
+            status: 'failed',
+            errorCode,
+            errorMessage,
+            completedAt: sql`now()`,
+            updatedAt: sql`now()`,
+          })
+          .where(
+            and(
+              recipeJob(jobId),
+              eq(aiJobs.status, 'processing'),
+              attemptCount === undefined ? undefined : eq(aiJobs.attemptCount, attemptCount),
+            ),
+          )
+          .returning({ id: aiJobs.id })
+        if (updated) {
+          await releaseJobUsage(tx, [updated.id], 'job_failed')
+        }
+      })
     },
   }
 }

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义 Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
+ * [OUTPUT]: 定义订阅、通知、用量账本、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。手动编辑按账号与请求编号防重。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -83,6 +83,7 @@ export const users = pgTable(
   'users',
   {
     id: uuid('id').defaultRandom().primaryKey(),
+    appAccountToken: uuid('app_account_token').notNull().defaultRandom().unique(),
     displayName: text('display_name').notNull(),
     status: text('status').notNull().default('active'),
     sessionVersion: integer('session_version').notNull().default(1),
@@ -651,5 +652,119 @@ export const pushOutbox = pgTable(
     check('push_outbox_max_attempts_check', sql`${table.maxAttempts} >= 1`),
     uniqueIndex('push_outbox_job_event_idx').on(table.jobId, table.eventType),
     index('push_outbox_pending_next_attempt_idx').on(table.nextAttemptAt).where(sql`${table.status} = 'pending'`),
+  ],
+)
+
+export const subscriptions = pgTable(
+  'subscriptions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull(),
+    environment: text('environment').notNull(),
+    originalTransactionId: text('original_transaction_id').notNull().unique(),
+    latestTransactionId: text('latest_transaction_id').notNull(),
+    productId: text('product_id').notNull(),
+    status: text('status').notNull(),
+    isTrial: boolean('is_trial').notNull().default(false),
+    autoRenewStatus: boolean('auto_renew_status').notNull().default(true),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    gracePeriodExpiresAt: timestamp('grace_period_expires_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    lastSignedDate: timestamp('last_signed_date', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('subscriptions_provider_check', sql`${table.provider} IN ('apple')`),
+    check('subscriptions_environment_check', sql`${table.environment} IN ('sandbox', 'production')`),
+    check(
+      'subscriptions_status_check',
+      sql`${table.status} IN ('active', 'grace_period', 'billing_retry', 'expired', 'revoked')`,
+    ),
+    index('subscriptions_user_id_idx').on(table.userId),
+    index('subscriptions_status_expires_idx').on(table.status, table.expiresAt),
+  ],
+)
+
+export const appStoreTransactions = pgTable(
+  'app_store_transactions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    originalTransactionId: text('original_transaction_id').notNull(),
+    transactionId: text('transaction_id').notNull().unique(),
+    productId: text('product_id').notNull(),
+    environment: text('environment').notNull(),
+    offerType: integer('offer_type'),
+    purchaseDate: timestamp('purchase_date', { withTimezone: true }).notNull(),
+    expiresDate: timestamp('expires_date', { withTimezone: true }),
+    revocationDate: timestamp('revocation_date', { withTimezone: true }),
+    revocationReason: integer('revocation_reason'),
+    signedDate: timestamp('signed_date', { withTimezone: true }).notNull(),
+    source: text('source').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('app_store_transactions_environment_check', sql`${table.environment} IN ('sandbox', 'production')`),
+    check('app_store_transactions_source_check', sql`${table.source} IN ('client_sync', 'notification', 'reconcile')`),
+  ],
+)
+
+export const appStoreNotifications = pgTable(
+  'app_store_notifications',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    notificationUuid: text('notification_uuid').notNull().unique(),
+    notificationType: text('notification_type').notNull(),
+    subtype: text('subtype'),
+    environment: text('environment').notNull(),
+    originalTransactionId: text('original_transaction_id'),
+    signedDate: timestamp('signed_date', { withTimezone: true }).notNull(),
+    status: text('status').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('app_store_notifications_environment_check', sql`${table.environment} IN ('sandbox', 'production')`),
+    check(
+      'app_store_notifications_status_check',
+      sql`${table.status} IN ('processed', 'ignored_stale', 'ignored_unknown_user', 'failed')`,
+    ),
+  ],
+)
+
+export const aiUsageLedger = pgTable(
+  'ai_usage_ledger',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    jobId: uuid('job_id')
+      .notNull()
+      .unique()
+      .references(() => aiJobs.id, { onDelete: 'cascade' }),
+    jobType: text('job_type').notNull(),
+    targetMealId: uuid('target_meal_id'),
+    periodKey: text('period_key').notNull(),
+    dayKey: text('day_key').notNull(),
+    units: integer('units').notNull(),
+    status: text('status').notNull(),
+    releaseReason: text('release_reason'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    settledAt: timestamp('settled_at', { withTimezone: true }),
+    tier: text('tier').notNull(),
+  },
+  (table) => [
+    check('ai_usage_ledger_units_check', sql`${table.units} >= 0`),
+    check('ai_usage_ledger_status_check', sql`${table.status} IN ('reserved', 'settled', 'released')`),
+    check('ai_usage_ledger_tier_check', sql`${table.tier} IN ('free', 'pro')`),
+    index('ai_usage_ledger_user_period_status_idx').on(table.userId, table.periodKey, table.status),
+    index('ai_usage_ledger_user_day_type_idx').on(table.userId, table.dayKey, table.jobType, table.status),
+    index('ai_usage_ledger_user_meal_type_idx').on(table.userId, table.targetMealId, table.jobType, table.status),
   ],
 )

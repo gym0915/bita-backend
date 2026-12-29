@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用账号锁、任务、目标实体、编辑记录、食记与媒体表和入队回调。
- * [OUTPUT]: 提交任务并落库 traceId、查询账号内任务、确认分诊并同事务派发子任务，按阈值原子收口超时任务。
- * [POS]: 复用失败入谱任务的原文、菜名和占位盘图。核对幂等、基准快照、并发槽位与超时收口联动。
+ * [INPUT]: 使用账号锁、任务、目标实体、编辑记录、食记与媒体表、额度预占/释放服务和入队回调。
+ * [OUTPUT]: 提交任务并同事务预占额度、查询账号内任务、确认分诊并批量预占派发子任务，按阈值原子收口超时任务并释放额度。
+ * [POS]: 复用失败入谱任务的原文、菜名和占位盘图。持账号锁串行化幂等、免费开关、差异化并发、额度预占与超时收口联动。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { randomUUID } from 'node:crypto'
@@ -18,6 +18,14 @@ import {
   type MealJobInput,
   triageResultSchema,
 } from '../schemas/jobs.js'
+import {
+  evaluateJobPolicyContext,
+  prepareUsageReservation,
+  recordUsageReservation,
+  releaseJobUsage,
+  resolveRecipeConcurrencyPolicy,
+  throwRecipeConcurrencyLimit,
+} from '../services/usage-service.js'
 import { assertNoActiveMealEditInTransaction, createMealRepository } from './meal-repository.js'
 import { lockUserForSync } from './sync-account-lock.js'
 
@@ -65,8 +73,9 @@ type Submission = {
 type SubmissionChecks = {
   checkExisting(job: JobRow, payload: Submission['payload']): void
   checkRetry(job: JobRow | undefined): void
-  resolveMaxActiveJobs(userId: string): Promise<number>
-  checkQuota(): Promise<void>
+  resolveMaxActiveJobs?: (userId: string) => Promise<number>
+  maxActiveMealJobs?: number
+  checkQuota?: () => Promise<void>
 }
 
 async function findOwnedJob(db: Pick<Database, 'select'>, userId: string, id: string) {
@@ -189,6 +198,23 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
         ]
         if (expiredRows.length === 0) return []
 
+        if (expiredQueued.length > 0) {
+          await releaseJobUsage(
+            tx,
+            expiredQueued.map((row) => row.id),
+            'queue_timeout',
+            now,
+          )
+        }
+        if (expiredProcessing.length > 0) {
+          await releaseJobUsage(
+            tx,
+            expiredProcessing.map((row) => row.id),
+            'zombie_recovered',
+            now,
+          )
+        }
+
         const affectedInitialAnalysisMealIds = new Set<string>()
         for (const row of expiredRows) {
           if (row.jobType === 'meal_edit') {
@@ -296,7 +322,19 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
             input.jobType === 'recipe_generate' || input.jobType === 'recipe_triage'
               ? {}
               : await validateTarget(tx, input)
-          const maxActiveJobs = await checks.resolveMaxActiveJobs(userId)
+          const targetMealId =
+            input.jobType === 'meal_image_analysis' ||
+            input.jobType === 'recipe_nutrition' ||
+            input.jobType === 'meal_edit'
+              ? input.payload.mealId
+              : input.jobType === 'plating_recognition' && input.payload.targetType === 'meal'
+                ? input.payload.targetId
+                : null
+
+          // 1. 免费版 AI 总开关与全局每日预算护栏校验
+          const policyContext = await evaluateJobPolicyContext(tx, { userId, jobType })
+
+          // 2. 差异化入谱并发 / 食记并发校验
           const [{ activeCount }] = await tx
             .select({ activeCount: count() })
             .from(aiJobs)
@@ -309,12 +347,28 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
                 inArray(aiJobs.status, activeStatuses),
               ),
             )
-          if (activeCount >= maxActiveJobs)
-            throw new AppError(
-              'TOO_MANY_ACTIVE_JOBS',
-              isRecipeGenerate ? undefined : '当前处理中的任务数量已达上限，请等待完成后再试',
-            )
-          await checks.checkQuota()
+          if (isRecipeGenerate) {
+            const maxActiveJobs = checks.resolveMaxActiveJobs
+              ? await checks.resolveMaxActiveJobs(userId)
+              : policyContext.entitlements.limits.maxActiveRecipeJobs
+            if (activeCount >= maxActiveJobs) {
+              throwRecipeConcurrencyLimit(policyContext.entitlements.tier)
+            }
+          } else {
+            const maxActiveMealJobs = checks.maxActiveMealJobs ?? 10
+            if (activeCount >= maxActiveMealJobs) {
+              throw new AppError('TOO_MANY_ACTIVE_JOBS', '当前处理中的任务数量已达上限，请等待完成后再试')
+            }
+          }
+
+          // 3. 软上限与月度额度校验
+          if (checks.checkQuota) await checks.checkQuota()
+          const reservation = await prepareUsageReservation(tx, {
+            context: policyContext,
+            userId,
+            jobType,
+            targetMealId,
+          })
 
           if (jobType === 'meal_image_analysis' || jobType === 'recipe_nutrition') {
             await tx
@@ -361,6 +415,8 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
               .returning({ id: mealEdits.id })
             editId = edit.id
           }
+          // 4. 同事务写入额度预占账本（reserved）并投递队列
+          await recordUsageReservation(tx, reservation, job.id)
           const queuePayload = { jobId: job.id, retryLimit: maxAttempts - 1 }
           if (jobType === 'recipe_generate') await enqueueRecipe(tx, queuePayload)
           else {
@@ -371,6 +427,10 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
         },
         { isolationLevel: 'read committed' },
       )
+    },
+    async resolveMaxActiveRecipeJobs(userId: string) {
+      const policy = await resolveRecipeConcurrencyPolicy(db, userId)
+      return policy.maxActiveRecipeJobs
     },
     async activeRecipeCount(userId: string) {
       const [row] = await db
@@ -389,7 +449,7 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
       userId: string,
       jobId: string,
       input: z.infer<typeof confirmTriageSchema>,
-      maxActiveJobs: number,
+      maxActiveJobsOverride: number | undefined,
       maxAttempts: number,
       traceId?: string | null,
     ) {
@@ -428,6 +488,11 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
           candidate: result.candidates.find((candidate) => candidate.candidateId === selection.candidateId),
         }))
         if (candidates.some(({ candidate }) => !candidate)) throw new AppError('VALIDATION_ERROR', '候选不存在')
+
+        // 1. 免费 AI 总开关与全局每日预算护栏
+        const policyContext = await evaluateJobPolicyContext(tx, { userId, jobType: 'recipe_generate' })
+
+        // 2. 差异化并发与多选上限校验
         const [{ value }] = await tx
           .select({ value: count() })
           .from(aiJobs)
@@ -438,9 +503,21 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
               inArray(aiJobs.status, activeStatuses),
             ),
           )
+        const maxActiveJobs = maxActiveJobsOverride ?? policyContext.entitlements.limits.maxActiveRecipeJobs
         const remainingSlots = Math.max(0, maxActiveJobs - value)
-        if (input.selections.length > remainingSlots)
-          throw new AppError('TOO_MANY_ACTIVE_JOBS', undefined, { remainingSlots })
+        const maxSelections = policyContext.entitlements.limits.maxRecipeSelectionCount
+        if (input.selections.length > remainingSlots || input.selections.length > maxSelections) {
+          throwRecipeConcurrencyLimit(policyContext.entitlements.tier, { remainingSlots })
+        }
+
+        // 3. 批量月度额度校验
+        const reservation = await prepareUsageReservation(tx, {
+          context: policyContext,
+          userId,
+          jobType: 'recipe_generate',
+          batchCount: input.selections.length,
+        })
+
         for (const { selection, candidate } of candidates) {
           if (!candidate) throw new Error('候选不存在')
           const [child] = await tx
@@ -462,6 +539,7 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
               progressStage: 'queued',
             })
             .returning()
+          await recordUsageReservation(tx, reservation, child.id)
           await enqueueRecipe(tx, { jobId: child.id, retryLimit: maxAttempts - 1 })
         }
         await tx

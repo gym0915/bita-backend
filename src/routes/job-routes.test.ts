@@ -77,6 +77,8 @@ function getTestDatabaseUrl() {
 }
 
 before(async () => {
+  process.env.FREE_MAX_ACTIVE_RECIPE_JOBS = String(settings.userMaxActiveJobs)
+  process.env.FREE_MAX_RECIPE_SELECTION = String(settings.userMaxActiveJobs)
   const url = getTestDatabaseUrl()
   database = createDatabase(url)
   db = database.db
@@ -170,7 +172,11 @@ function jobInput() {
 
 async function expectError(response: Response, code: keyof typeof errors, message: string = errors[code].message) {
   assert.equal(response.status, errors[code].status)
-  assert.deepEqual(await response.json(), { code, message })
+  assert.deepEqual(await response.json(), {
+    code,
+    message,
+    ...(code === 'FREE_CONCURRENCY_LIMIT' ? { upgradeRequired: true } : {}),
+  })
 }
 
 async function readJobResponse(response: Response, status: number) {
@@ -248,14 +254,18 @@ test('达到活跃上限时拒绝新任务，已有任务仍可幂等重发', as
   await readJobResponse(await submit(accountA, jobInput()), 202)
 
   const blocked = jobInput()
-  await expectError(await submit(accountA, blocked), 'TOO_MANY_ACTIVE_JOBS')
+  await expectError(await submit(accountA, blocked), 'FREE_CONCURRENCY_LIMIT')
   assert.deepEqual(await findJobs(accountA.id, blocked.clientRequestId), [])
   assert.deepEqual(await readJobResponse(await submit(accountA, input), 200), first)
   await expectError(await submit(accountA, { ...input, sourceText: '新原文' }), 'IDEMPOTENCY_CONFLICT')
   await readJobResponse(await submit(accountB, blocked), 202)
 })
 
-test('账号行锁限制并发提交，队列使用任务配置的重试次数', async () => {
+test('账号行锁限制并发提交，队列使用任务配置的重试次数', async (t) => {
+  process.env.FREE_MAX_ACTIVE_RECIPE_JOBS = '2'
+  t.after(() => {
+    process.env.FREE_MAX_ACTIVE_RECIPE_JOBS = String(settings.userMaxActiveJobs)
+  })
   const limitedApp = createApp({
     db,
     settings: { ...settings, userMaxActiveJobs: 2, recipeJobMaxAttempts: 1 },
@@ -270,7 +280,7 @@ test('账号行锁限制并发提交，队列使用任务配置的重试次数',
       assert.equal(job.maxAttempts, 1)
       assert.equal(await queueRetryLimit(job.id), 0)
     } else {
-      await expectError(response, 'TOO_MANY_ACTIVE_JOBS')
+      await expectError(response, 'FREE_CONCURRENCY_LIMIT')
     }
   }
   const jobs = await db.select().from(aiJobs).where(eq(aiJobs.userId, accountA.id))
@@ -1038,7 +1048,7 @@ test('食谱营养冻结输入，食材 ID 错误有限重试，成功结果不�
 
 test('食谱生成与食记共用各自的独立并发桶', async () => {
   for (let i = 0; i < settings.userMaxActiveJobs; i += 1) await seedJob(accountA)
-  await expectError(await submit(accountA, jobInput()), 'TOO_MANY_ACTIVE_JOBS')
+  await expectError(await submit(accountA, jobInput()), 'FREE_CONCURRENCY_LIMIT')
   await seedJob(accountA, { jobType: 'meal_edit' })
   const meal = await makeMeal()
   const asset = await makeAsset()

@@ -1,9 +1,10 @@
 /**
  * [INPUT]: 使用数据库、AI 任务入队、超时阈值、认证配置、指标收集器和可选对象存储。
- * [OUTPUT]: 组装 requestId 追踪、结构化日志、限流与请求体体积上限、鉴权、账号注销、任务、食记重置、同步、媒体、指标与健康检查路由。
+ * [OUTPUT]: 组装 requestId 追踪、结构化日志、限流与请求体体积上限、鉴权、订阅、额度、账号注销、任务、食记重置、同步、媒体、指标与健康检查路由。
  * [POS]: HTTP 入口为各业务服务注入仓储、指标回调与超时懒判定。日志只记录注册路径、状态码、账号与耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import { Hono } from 'hono'
@@ -14,6 +15,7 @@ import { AppError } from './lib/errors.js'
 import { apiLogger } from './lib/logger.js'
 import { createMetricsCollector, type MetricsCollector } from './lib/metrics.js'
 import { createS3ObjectStorage, type ObjectStorage } from './lib/object-storage.js'
+import { createAuthMiddleware } from './middleware/auth-middleware.js'
 import { createApiBodyLimitMiddleware, type HttpBodyLimits } from './middleware/body-limit.js'
 import { errorResponse, handleError } from './middleware/error-handler.js'
 import { createApiRateLimitMiddleware, type HttpRateLimits } from './middleware/rate-limit.js'
@@ -31,10 +33,14 @@ import { createDeviceRoutes } from './routes/device-routes.js'
 import { createJobRoutes } from './routes/job-routes.js'
 import { createMealRoutes } from './routes/meal-routes.js'
 import { createMediaRoutes } from './routes/media-routes.js'
+import { createNotificationRoutes } from './routes/notifications.js'
 import { createSyncRoutes } from './routes/sync-routes.js'
+import { createTransactionRoutes } from './routes/transactions.js'
+import { createUsageRoutes } from './routes/usage.js'
 import { createAccountDeletionService } from './services/account-deletion-service.js'
 import { createAuthService } from './services/auth-service.js'
 import { createDeviceService } from './services/device-service.js'
+import { getEntitlements } from './services/entitlement-service.js'
 import { createJobService } from './services/job-service.js'
 import { createJobTimeoutSweeper } from './services/job-timeout-sweeper.js'
 import { createMealService } from './services/meal-service.js'
@@ -178,6 +184,12 @@ export function createApp({
   )
   app.use('/api/v1/*', createApiBodyLimitMiddleware(settings.bodyLimits))
 
+  app.get('/api/v1/entitlements', createAuthMiddleware(auth), async (c) =>
+    c.json(await getEntitlements(db, c.var.auth.userId)),
+  )
+  app.route('/api/v1', createTransactionRoutes(auth, db))
+  app.route('/api/v1', createNotificationRoutes(db))
+  app.route('/api/v1', createUsageRoutes(auth, db, { expireUserJobs }))
   app.route('/api/v1', createAuthRoutes(auth, settings.devAuthEnabled))
   app.route('/api/v1', createAccountDeletionRoutes(auth, accountDeletion))
   app.route('/api/v1', createDeviceRoutes(auth, devices))

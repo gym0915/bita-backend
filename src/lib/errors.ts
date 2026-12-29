@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 接收业务错误码、可选提示和安全业务详情。
- * [OUTPUT]: 提供 Apple 登录、账号注销与进度查询、任务、食记快照冲突、重置和媒体的错误码与 HTTP 状态码。
+ * [OUTPUT]: 提供订阅、额度、Apple 登录、账号注销与进度查询、任务、食记快照冲突、重置和媒体的错误码与 HTTP 状态码。
  * [POS]: 业务层与 HTTP 错误处理共用的错误契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -44,6 +44,17 @@ export const errors = {
   MEDIA_VERIFICATION_FAILED: { status: 422, message: '媒体文件核验失败' },
   MEDIA_IN_USE: { status: 409, message: '媒体资产仍被引用，无法删除' },
   DEVICE_NOT_FOUND: { status: 404, message: '设备登记不存在' },
+  FREE_AI_DISABLED: { status: 402, message: '当前 AI 功能仅限 Pro 会员使用，升级即可开启 7 天免费试用' },
+  QUOTA_EXCEEDED: { status: 402, message: '本月 AI 额度已用完' },
+  PRO_MEAL_EDIT_DAILY_LIMIT: { status: 429, message: '今日语音调整已达合理使用上限，明日 0 点恢复' },
+  FREE_CONCURRENCY_LIMIT: { status: 429, message: '免费账号同时整理的食谱已达上限' },
+  SUBSCRIBER_CONCURRENCY_LIMIT: { status: 429, message: '会员同时整理的食谱已达上限' },
+  AI_DAILY_BUDGET_EXCEEDED: { status: 503, message: '今日 AI 服务已达上限，请明日再试' },
+  BILLING_UNAVAILABLE: { status: 503, message: '订阅服务暂时不可用，请稍后重试' },
+  INVALID_NOTIFICATION_PAYLOAD: { status: 400, message: 'Apple 通知载荷无效' },
+  INVALID_TRANSACTION_PAYLOAD: { status: 400, message: '交易凭证无效或校验未通过' },
+  TRANSACTION_ACCOUNT_MISMATCH: { status: 403, message: '交易归属与当前账号不匹配' },
+  TRANSACTION_OWNED_BY_ANOTHER_ACCOUNT: { status: 409, message: '该订阅已绑定到其他账号' },
   PAYLOAD_TOO_LARGE: { status: 413, message: '请求体过大' },
   RATE_LIMITED: { status: 429, message: '请求过于频繁，请稍后再试' },
   NOT_FOUND: { status: 404, message: '接口不存在' },
@@ -55,6 +66,7 @@ export class AppError extends Error {
     readonly code: keyof typeof errors,
     message?: string,
     readonly details?: Record<string, unknown>,
+    readonly payload?: Record<string, unknown>,
   ) {
     super(message ?? errors[code].message)
   }

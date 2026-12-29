@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Drizzle 数据库连接、全量业务表与注销任务表、可选对象存储删除接口及 workerLogger。
  * [OUTPUT]: 提供 runAccountDeletionBatch、退避计算与可停止的周期调度器。
- * [POS]: Worker 账号注销异步清理核心。按外键安全顺序清理业务表，分批物理删图并收敛账号至 deleted。
+ * [POS]: Worker 账号注销异步清理核心。按外键安全顺序清理订阅、交易、额度账本及其他业务表，分批物理删图并收敛账号至 deleted。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, asc, count, eq, isNull, sql } from 'drizzle-orm'
@@ -9,6 +9,8 @@ import type { createDatabase } from '../db/client.js'
 import {
   accountDeletionJobs,
   aiJobs,
+  aiUsageLedger,
+  appStoreTransactions,
   mealEdits,
   mealNutritionAnalyses,
   meals,
@@ -19,6 +21,7 @@ import {
   recipes,
   refreshSessions,
   sessionTakeovers,
+  subscriptions,
   syncMutations,
   userDevices,
   userIdentities,
@@ -153,6 +156,9 @@ async function cleanupBusinessTables(db: Database, job: ClaimedDeletionJob) {
     await tx.delete(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.userId, userId))
     await tx.delete(meals).where(eq(meals.userId, userId))
     await tx.delete(recipes).where(eq(recipes.userId, userId))
+    await tx.delete(aiUsageLedger).where(eq(aiUsageLedger.userId, userId))
+    await tx.delete(appStoreTransactions).where(eq(appStoreTransactions.userId, userId))
+    await tx.delete(subscriptions).where(eq(subscriptions.userId, userId))
     await tx.delete(aiJobs).where(eq(aiJobs.userId, userId))
     await tx.delete(syncMutations).where(eq(syncMutations.userId, userId))
     await tx.delete(mediaReferences).where(eq(mediaReferences.userId, userId))
