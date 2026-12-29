@@ -85,6 +85,7 @@ export const mealNutritionIngredientSchema = mealNutritionItemSchema.extend({
   category: nullableText,
   estimatedRetainedGrams: nonNegativeFiniteNullable,
   role: z.enum(MEAL_INGREDIENT_ROLES).default('main'),
+  isManualGrams: z.boolean().optional(),
 })
 
 export const mealNutritionFoodSchema = mealNutritionItemSchema.extend({
@@ -430,6 +431,9 @@ export function applyManualEdits(
             ...item,
             eaten: edit.eaten,
             estimatedEatenGrams: edit.estimatedEatenGrams ?? item.estimatedEatenGrams,
+            ...(edit.estimatedEatenGrams !== undefined && edit.estimatedEatenGrams !== item.estimatedEatenGrams
+              ? { isManualGrams: true }
+              : {}),
           },
     )
     const previous = beforeIngredients.get(index) ?? food

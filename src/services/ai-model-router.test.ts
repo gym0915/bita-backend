@@ -32,16 +32,16 @@ test('isFinalRetry 仅在多次尝试的最后一次重试返回 true', () => {
   assert.equal(isFinalRetry(3, 3), true)
 })
 
-test('入谱继承全局推理强度，识图、食谱营养、摆盘与食记编辑默认关闭推理', () => {
-  const routeModel = createAiModelRouter(baseRoute)
+test('入谱与食谱营养继承全局推理强度，识图、摆盘与食记编辑默认关闭推理', () => {
+  const routeModel = createAiModelRouter({ ...baseRoute, reasoningEffort: 'high' })
 
   assert.equal(
     routeModel({ ...baseCtx, jobType: 'recipe_generate', attemptNumber: 1, maxAttempts: 2 }).reasoningEffort,
-    'low',
+    'high',
   )
   assert.equal(
     routeModel({ ...baseCtx, jobType: 'recipe_nutrition', attemptNumber: 1, maxAttempts: 2 }).reasoningEffort,
-    'none',
+    'high',
   )
   assert.equal(
     routeModel({ ...baseCtx, jobType: 'meal_image_analysis', attemptNumber: 1, maxAttempts: 2 }).reasoningEffort,

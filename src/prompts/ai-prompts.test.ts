@@ -39,7 +39,7 @@ test('加载提示词并渲染精简食谱快照', async () => {
       'food-image-nutrition-prompt-v2.0.0',
       'object-recognition-and-plating-prompt-v1.2.1',
       'recipe-data-nutrition-prompt-v2.0.0',
-      'food-edit-prompt-v2.0.0',
+      'food-edit-prompt-v2.1.0',
     ],
   )
   for (const prompt of [recipeNutrition, mealEdit]) assert.ok(!prompt.includes('summary'))

@@ -12,7 +12,7 @@ export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v2.0.0'
 export const PLATING_PROMPT_VERSION = 'object-recognition-and-plating-prompt-v1.2.1'
 export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v2.0.0'
 
-export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v2.0.0'
+export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v2.1.0'
 const mealEditPlaceholders = ['{{snapshot}}', '{{message}}', '{{follow_up}}'] as const
 
 export async function loadAiPrompts(directory = new URL('../../prompts/', import.meta.url)) {

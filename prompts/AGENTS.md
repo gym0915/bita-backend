@@ -11,6 +11,8 @@ recipe-triage-prompt-v1.1.0.md: 逐道判断整理复杂度。 食谱入谱一�
 food-image-nutrition-prompt-v2.0.0.md: 输出整份估值和食材每 100g 宏量，保留包装标签。
 recipe-data-nutrition-prompt-v2.0.0.md: 按食材短序号输出保留净重和每 100g 宏量。
 food-edit-prompt-v2.0.0.md: 按短编号输出编辑意图，新增项提供每 100g 宏量。
+food-edit-prompt-v2.0.1.md: 在 v2.0.0 基础上约束杯型/规格/份数变化必须使用 scale_food 同步缩放克重。
+food-edit-prompt-v2.1.0.md: 结构化重构食记修改提示词，补齐歧义追问示例与规格缩放强约束。
 food-image-nutrition-prompt-v1.3.4.md: 识图使用紧凑字典和三组示范，跳过时输出画面摘要和原因。
 food-image-nutrition-prompt-v1.3.3.md: 历史版本。 移除食物大类字段，保留食物 emoji 与 18 项食材分类字典。
 food-image-nutrition-prompt-v1.3.2.md: 历史版本（未计入时返回可见细节和原因）。
