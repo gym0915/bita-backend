@@ -10,8 +10,7 @@ import { after, before, beforeEach, test } from 'node:test'
 import { NotificationTypeV2, OfferType, Status, Subtype } from '@apple/app-store-server-library'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
-import { Hono } from 'hono'
-import { getDatabaseUrl } from '../config.js'
+import { createApp } from '../app.js'
 import { createDatabase } from '../db/client.js'
 import {
   appStoreNotifications,
@@ -23,15 +22,10 @@ import {
 } from '../db/schema.js'
 import { AppError } from '../lib/errors.js'
 import { createAccessTokens } from '../lib/jwt.js'
-import { createAuthMiddleware } from '../middleware/auth-middleware.js'
-import { handleError } from '../middleware/error-handler.js'
-import { createAuthRepository } from '../repositories/auth-repository.js'
 import { applyBillingEvent } from '../repositories/billing-repository.js'
 import { verifyNotification, verifyRenewal, verifyTransaction } from '../services/apple-billing-verifier.js'
 import { APPLE_ROOT_CERTIFICATES } from '../services/apple-root-certs.js'
-import { createAuthService } from '../services/auth-service.js'
-import { type EntitlementSnapshot, getEntitlements } from '../services/entitlement-service.js'
-import { createTransactionRoutes } from './transactions.js'
+import type { EntitlementSnapshot } from '../services/entitlement-service.js'
 
 const authSettings = {
   devAuthEnabled: true,
@@ -55,7 +49,7 @@ const savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> =
 
 let database: ReturnType<typeof createDatabase>
 let db: ReturnType<typeof createDatabase>['db']
-let app: Hono
+let app: ReturnType<typeof createApp>
 
 function restoreEnv() {
   for (const key of ENV_KEYS) {
@@ -109,19 +103,19 @@ before(async () => {
   for (const key of ENV_KEYS) savedEnv[key] = process.env[key]
   setMockBillingEnv()
 
-  const baseUrl = new URL(process.env.TEST_DATABASE_URL ?? getDatabaseUrl())
-  baseUrl.pathname = '/bita_test'
+  const baseUrl = new URL(process.env.TEST_DATABASE_URL ?? '')
+  assert.equal(baseUrl.pathname, '/bita_test')
   database = createDatabase(baseUrl.toString())
   db = database.db
   await migrate(db, { migrationsFolder: 'drizzle' })
 
-  const auth = createAuthService(createAuthRepository(db), authSettings)
-  app = new Hono()
-  app.onError(handleError)
-  app.get('/api/v1/entitlements', createAuthMiddleware(auth), async (c) =>
-    c.json(await getEntitlements(db, c.var.auth.userId)),
-  )
-  app.route('/api/v1', createTransactionRoutes(auth, db))
+  app = createApp({
+    db,
+    settings: { ...authSettings, recipeJobMaxAttempts: 2, rateLimitEnabled: false },
+    enqueueRecipeJob: async () => {
+      throw new Error('意外入队')
+    },
+  })
 })
 
 beforeEach(async () => {
@@ -285,6 +279,15 @@ test('跨账号提交校验返回 403/409，非法商品返回 400，disabled �
   })
   assert.equal(okRes.status, 200)
 
+  const mixed = await app.request('/api/v1/billing/apple/transactions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${userA.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      signedTransactionInfo: txA,
+      signedRenewalInfo: 'mock-renewal:{"originalTransactionId":"different"}',
+    }),
+  })
+  assert.equal(mixed.status, 400)
   // userB 携带 userA 的 appAccountToken -> 403 TRANSACTION_ACCOUNT_MISMATCH
   const mismatchRes = await app.request('/api/v1/billing/apple/transactions', {
     method: 'POST',

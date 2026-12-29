@@ -31,7 +31,7 @@ export type ReconcileCliOutput = ReconcileItemResult | ReconcileUserResult | Rec
 
 export function parseReconcileCliArgs(argv: string[]): ReconcileCliTarget {
   const { values } = parseArgs({
-    args: argv,
+    args: argv[0] === '--' ? argv.slice(1) : argv,
     options: {
       'original-transaction-id': { type: 'string' },
       originalTransactionId: { type: 'string' },
@@ -117,11 +117,11 @@ const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === fileUR
 if (isEntrypoint) {
   runReconcileCli(process.argv.slice(2))
     .then((result) => {
-      console.log(JSON.stringify(result))
+      createLogger('reconcile-cli').info({ event: 'subscription_reconcile_result', result })
+      if ('failed' in result && result.failed > 0) process.exitCode = 1
     })
-    .catch((error) => {
-      const message = error instanceof Error ? error.message : '订阅对账失败'
-      console.error(message)
+    .catch(() => {
+      createLogger('reconcile-cli').error({ event: 'subscription_reconcile_failed', errorCode: 'RECONCILE_FAILED' })
       process.exitCode = 1
     })
 }

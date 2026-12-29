@@ -10,7 +10,7 @@ import { after, before, beforeEach, test } from 'node:test'
 import { Status } from '@apple/app-store-server-library'
 import { eq, inArray } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
-import { getBillingConfig, getDatabaseUrl } from '../config.js'
+import { getBillingConfig } from '../config.js'
 import { createDatabase } from '../db/client.js'
 import { appStoreTransactions, subscriptions, users } from '../db/schema.js'
 import { parseReconcileCliArgs, runReconcileCli } from '../scripts/reconcile.js'
@@ -97,8 +97,8 @@ before(async () => {
   process.env.APPLE_ALLOWED_AUDIENCES = BUNDLE_ID
   process.env.APPLE_SUBSCRIPTION_PRODUCT_IDS = `com.guqinghua.bita.pro.monthly,${YEARLY_PRODUCT_ID}`
 
-  const baseUrl = new URL(getDatabaseUrl())
-  baseUrl.pathname = '/bita_test'
+  const baseUrl = new URL(process.env.TEST_DATABASE_URL ?? '')
+  assert.equal(baseUrl.pathname, '/bita_test')
   database = createDatabase(baseUrl.toString())
   db = database.db
   await migrate(db, { migrationsFolder: 'drizzle' })

@@ -398,13 +398,17 @@ function computeNextSubscriptionState(params: {
 
 export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent): Promise<ApplyBillingEventResult> {
   const now = event.now ?? new Date()
-  const {renewal,transaction: purchase,notification}=event
-  const invalid=notification?'INVALID_NOTIFICATION_PAYLOAD':'INVALID_TRANSACTION_PAYLOAD'
-  if (purchase && (
-   (renewal?.originalTransactionId && renewal.originalTransactionId!==purchase.originalTransactionId) ||
-   (renewal?.appAccountToken && purchase.appAccountToken && renewal.appAccountToken.toLowerCase()!==purchase.appAccountToken.toLowerCase()) ||
-   (notification?.data?.bundleId && purchase.bundleId && purchase.bundleId!==notification.data.bundleId)
-  )) throw new AppError(invalid)
+  const { renewal, transaction: purchase, notification } = event
+  const invalid = notification ? 'INVALID_NOTIFICATION_PAYLOAD' : 'INVALID_TRANSACTION_PAYLOAD'
+  if (
+    purchase &&
+    ((renewal?.originalTransactionId && renewal.originalTransactionId !== purchase.originalTransactionId) ||
+      (renewal?.appAccountToken &&
+        purchase.appAccountToken &&
+        renewal.appAccountToken.toLowerCase() !== purchase.appAccountToken.toLowerCase()) ||
+      (notification?.data?.bundleId && purchase.bundleId && purchase.bundleId !== notification.data.bundleId))
+  )
+    throw new AppError(invalid)
 
   return db.transaction(async (tx) => {
     let notificationRowId: string | undefined
@@ -590,7 +594,7 @@ export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent
       existingSub?.environment ??
       getBillingConfig().APPLE_BILLING_ENVIRONMENT
     const environment = normalizeAppleEnvironment(rawEnvironment)
-    if (!environment || (existingSub && existingSub.environment!==environment)) {
+    if (!environment || (existingSub && existingSub.environment !== environment)) {
       throw new AppError(event.notification ? 'INVALID_NOTIFICATION_PAYLOAD' : 'INVALID_TRANSACTION_PAYLOAD')
     }
 
@@ -606,7 +610,7 @@ export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent
       const purchaseDate = new Date(transaction.purchaseDate ?? now.getTime())
       const txSignedDate = new Date(transaction.signedDate ?? event.notification?.signedDate ?? now.getTime())
 
-      const insertedTransaction=await tx
+      const insertedTransaction = await tx
         .insert(appStoreTransactions)
         .values({
           userId: resolvedUserId,
@@ -623,10 +627,20 @@ export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent
           source: event.source,
         })
         .onConflictDoNothing({ target: appStoreTransactions.transactionId })
-        .returning({id:appStoreTransactions.id})
-      if(!insertedTransaction.length){
-        const [previous]=await tx.select().from(appStoreTransactions).where(eq(appStoreTransactions.transactionId,transaction.transactionId))
-        if(!previous||previous.userId!==resolvedUserId||previous.originalTransactionId!==originalTransactionId||previous.environment!==environment||previous.productId!==transaction.productId)throw new AppError(invalid)
+        .returning({ id: appStoreTransactions.id })
+      if (!insertedTransaction.length) {
+        const [previous] = await tx
+          .select()
+          .from(appStoreTransactions)
+          .where(eq(appStoreTransactions.transactionId, transaction.transactionId))
+        if (
+          !previous ||
+          previous.userId !== resolvedUserId ||
+          previous.originalTransactionId !== originalTransactionId ||
+          previous.environment !== environment ||
+          previous.productId !== transaction.productId
+        )
+          throw new AppError(invalid)
       }
     }
 
@@ -636,7 +650,9 @@ export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent
     const eventSignedDate =
       event.notification?.signedDate !== undefined
         ? new Date(event.notification.signedDate)
-        : event.source !== 'client_sync' && event.renewal?.signedDate !== undefined && transaction?.signedDate !== undefined
+        : event.source !== 'client_sync' &&
+            event.renewal?.signedDate !== undefined &&
+            transaction?.signedDate !== undefined
           ? new Date(Math.max(transaction.signedDate, event.renewal.signedDate))
           : new Date(transaction?.signedDate ?? event.renewal?.signedDate ?? now.getTime())
 
@@ -647,10 +663,16 @@ export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent
         event.notification?.notificationType === NotificationTypeV2.REVOKE)
 
     // 客户端重放同周期交易不能清除退款或覆盖通知状态。
-    const clientReplay=event.source==='client_sync' && existingSub && (
-      (existingSub.latestTransactionId===transaction?.transactionId && (existingSub.status==='revoked'||existingSub.status==='grace_period'||existingSub.status==='billing_retry')) ||
-      (expiresDate && expiresDate<existingSub.expiresAt) ||
-      eventSignedDate<=existingSub.lastSignedDate && existingSub.latestTransactionId===transaction?.transactionId)
+    const clientReplay =
+      event.source === 'client_sync' &&
+      existingSub &&
+      ((existingSub.latestTransactionId === transaction?.transactionId &&
+        (existingSub.status === 'revoked' ||
+          existingSub.status === 'grace_period' ||
+          existingSub.status === 'billing_retry')) ||
+        (expiresDate && expiresDate < existingSub.expiresAt) ||
+        (eventSignedDate <= existingSub.lastSignedDate &&
+          existingSub.latestTransactionId === transaction?.transactionId))
     if (existingSub && (clientReplay || eventSignedDate < existingSub.lastSignedDate) && !isForcedRevocation) {
       if (notificationRowId) {
         await tx

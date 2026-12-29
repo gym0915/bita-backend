@@ -7,7 +7,11 @@
 import { and, desc, eq } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import { subscriptions, users } from '../db/schema.js'
-export function readSubscriptions(db: ReturnType<typeof createDatabase>['db'], userId: string, environment: string) {
+export function readSubscriptions(
+  db: Pick<ReturnType<typeof createDatabase>['db'], 'select'>,
+  userId: string,
+  environment: string,
+) {
   return db
     .select({ appAccountToken: users.appAccountToken, subscription: subscriptions })
     .from(users)

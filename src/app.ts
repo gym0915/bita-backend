@@ -33,7 +33,10 @@ import { createDeviceRoutes } from './routes/device-routes.js'
 import { createJobRoutes } from './routes/job-routes.js'
 import { createMealRoutes } from './routes/meal-routes.js'
 import { createMediaRoutes } from './routes/media-routes.js'
+import { createNotificationRoutes } from './routes/notifications.js'
 import { createSyncRoutes } from './routes/sync-routes.js'
+import { createTransactionRoutes } from './routes/transactions.js'
+import { createUsageRoutes } from './routes/usage.js'
 import { createAccountDeletionService } from './services/account-deletion-service.js'
 import { createAuthService } from './services/auth-service.js'
 import { createDeviceService } from './services/device-service.js'
@@ -184,6 +187,9 @@ export function createApp({
   app.get('/api/v1/entitlements', createAuthMiddleware(auth), async (c) =>
     c.json(await getEntitlements(db, c.var.auth.userId)),
   )
+  app.route('/api/v1', createTransactionRoutes(auth, db))
+  app.route('/api/v1', createNotificationRoutes(db))
+  app.route('/api/v1', createUsageRoutes(auth, db, { expireUserJobs }))
   app.route('/api/v1', createAuthRoutes(auth, settings.devAuthEnabled))
   app.route('/api/v1', createAccountDeletionRoutes(auth, accountDeletion))
   app.route('/api/v1', createDeviceRoutes(auth, devices))
