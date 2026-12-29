@@ -1,10 +1,10 @@
 /**
  * [INPUT]: 使用 Worker 配置、版本化提示词、对象存储和 pg-boss。
- * [OUTPUT]: 注册分诊、入谱、视觉、营养和食记对话修改队列消费者。启动媒体回收、推送消费与账号注销清理。
+ * [OUTPUT]: 注册分诊、入谱、视觉、营养和食记对话修改队列消费者。启动媒体回收、推送消费、账号注销清理与订阅定时对账。
  * [POS]: 独立 Worker 入口。先校验提示词，再注册队列。停机取消模型请求并停止后台轮询，再关闭队列和数据库。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { getPushConfig, getWorkerConfig } from './config.js'
+import { getBillingConfig, getPushConfig, getWorkerConfig } from './config.js'
 import { createDatabase } from './db/client.js'
 import { createQueue, enqueueRecipeGenerateJob, QUEUE_NAMES, startQueue } from './db/queue.js'
 import { workerLogger } from './lib/logger.js'
@@ -31,6 +31,12 @@ import {
   createRecipeTriageWorker,
   createTriageGenerator,
 } from './services/recipe-triage-worker.js'
+import {
+  createAppleSubscriptionStatusClient,
+  createSubscriptionReconcileService,
+  hasAppleServerApiCredentials,
+  startSubscriptionReconcile,
+} from './services/subscription-reconcile-service.js'
 
 const settings = (() => {
   try {
@@ -46,6 +52,15 @@ const pushConfig = (() => {
     return getPushConfig()
   } catch {
     workerLogger.error({ event: 'worker_start_failed', errorCode: 'WORKER_PUSH_CONFIG_INVALID' })
+    process.exit(1)
+  }
+})()
+
+const billingConfig = (() => {
+  try {
+    return getBillingConfig()
+  } catch {
+    workerLogger.error({ event: 'worker_start_failed', errorCode: 'WORKER_BILLING_CONFIG_INVALID' })
     process.exit(1)
   }
 })()
@@ -104,6 +119,7 @@ const mealWorker = createAiJobWorker(repository, generateMeal, prompts, storage)
 let stopMediaGc: ReturnType<typeof startMediaGc> | undefined
 let stopPushDispatcher: ReturnType<typeof startPushDispatcher> | undefined
 let stopAccountDeletionWorker: ReturnType<typeof startAccountDeletionWorker> | undefined
+let stopSubscriptionReconcile: ReturnType<typeof startSubscriptionReconcile> | undefined
 
 const consumedQueues = [
   QUEUE_NAMES.RECIPE_GENERATE,
@@ -157,6 +173,31 @@ async function start() {
       workerLogger.warn({ event: 'push_dispatch_error', errorCode: 'PUSH_DISPATCH_ERROR' })
     })
   }
+  if (billingConfig.APPLE_BILLING_MODE !== 'disabled') {
+    if (billingConfig.APPLE_BILLING_MODE === 'apple' && !hasAppleServerApiCredentials(billingConfig)) {
+      workerLogger.warn({
+        event: 'subscription_reconcile_skipped',
+        reason: 'APP_STORE_SERVER_API_UNCONFIGURED',
+      })
+    } else {
+      const reconcileClient = createAppleSubscriptionStatusClient(billingConfig)
+      if (reconcileClient) {
+        const reconcileService = createSubscriptionReconcileService(db, reconcileClient, {
+          logger: workerLogger,
+        })
+        stopSubscriptionReconcile = startSubscriptionReconcile(
+          (signal) => reconcileService.reconcileDueSubscriptions({ signal }),
+          billingConfig.SUBSCRIPTION_RECONCILE_INTERVAL_MS,
+          () => {
+            workerLogger.warn({
+              event: 'subscription_reconcile_error',
+              errorCode: 'SUBSCRIPTION_RECONCILE_ERROR',
+            })
+          },
+        )
+      }
+    }
+  }
   workerLogger.info({ event: 'worker_started' })
 }
 
@@ -177,10 +218,11 @@ async function shutdown() {
     const mediaGcStopped = stopMediaGc?.()
     const pushDispatcherStopped = stopPushDispatcher?.()
     const accountDeletionStopped = stopAccountDeletionWorker?.()
+    const subscriptionReconcileStopped = stopSubscriptionReconcile?.()
     try {
       await boss.stop({ graceful: true, timeout: 30_000 })
     } finally {
-      await Promise.all([mediaGcStopped, pushDispatcherStopped, accountDeletionStopped])
+      await Promise.all([mediaGcStopped, pushDispatcherStopped, accountDeletionStopped, subscriptionReconcileStopped])
       await pool.end()
     }
     workerLogger.info({ event: 'worker_stopped' })
