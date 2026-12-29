@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置，使用 node:fs 读取私钥，使用 node:crypto 校验曲线。
- * [OUTPUT]: 提供 Apple 认证与撤销、开发认证、HTTP 限流与反代开关、任务分桶与超时阈值、账号注销轮询间隔、多供应商（DeepSeek/Qwen）Worker 模型、推送和对象存储配置。
+ * [OUTPUT]: 提供订阅、额度、Apple 认证与撤销、开发认证、HTTP 限流与反代开关、任务分桶与超时阈值、账号注销轮询间隔、多供应商（DeepSeek/Qwen）Worker 模型、推送和对象存储配置。
  * [POS]: API 启动门禁校验认证与生产禁 mock、Apple 撤销私钥、任务限额、超时扫盘和存储配置。Worker 加载摆盘图片长边上限、模型路由、推送、存储和账号注销轮询配置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -11,7 +11,7 @@ import { z } from 'zod'
 
 const localEnv: Record<string, string> = {}
 loadEnv({ path: ['.env.local', '.env'], processEnv: localEnv, quiet: true })
-const env = () => ({ ...localEnv, ...process.env })
+export const env = () => ({ ...localEnv, ...process.env })
 
 export function getDatabaseUrl(settings = env()): string {
   const value = settings.DATABASE_URL
@@ -351,6 +351,7 @@ export function getConfig(
   readFileSyncFn: (path: string, encoding: BufferEncoding) => string = (path, encoding) =>
     fs.readFileSync(path, encoding),
 ) {
+  getBillingConfig(settings)
   const host = settings.HOST ?? '127.0.0.1'
   const rawPort = settings.PORT ?? '8000'
   if (!host.trim() || /\s/.test(host)) throw new Error('HOST 格式无效')
@@ -487,6 +488,7 @@ function parseWorkerEnv<T>(schema: z.ZodType<T>, settings: ReturnType<typeof env
 }
 
 export function getWorkerConfig(settings = env(), { enableMealJobs = false } = {}) {
+  getBillingConfig(settings)
   const databaseUrl = getDatabaseUrl(settings)
   const worker = parseWorkerEnv(
     workerConfig,
@@ -640,4 +642,56 @@ function getMealModelOverrides(settings: ReturnType<typeof env>, provider: 'deep
       maxOutputTokens: data.AI_MEAL_EDIT_MAX_OUTPUT_TOKENS,
     }),
   }
+}
+
+const billingLimit = (fallback: number) => integer(0, 2147483647).default(fallback)
+const billingSchema = z.object({
+  NODE_ENV: nodeEnvironment,
+  APPLE_BILLING_MODE: z.enum(['disabled', 'apple', 'mock']).default('disabled'),
+  APPLE_BILLING_ENVIRONMENT: z.enum(['sandbox', 'production']).optional(),
+  APPLE_ALLOWED_AUDIENCES: z
+    .string()
+    .default(defaultBundleId)
+    .transform(splitBundleIds)
+    .pipe(z.array(z.string()).nonempty()),
+  APPLE_SUBSCRIPTION_PRODUCT_IDS: z
+    .string()
+    .default(`${defaultBundleId}.pro.monthly,${defaultBundleId}.pro.yearly`)
+    .transform(splitBundleIds)
+    .pipe(z.array(z.string()).nonempty()),
+  APPLE_APP_ID: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().positive()).optional(),
+  ),
+  APPLE_APP_STORE_ISSUER_ID: z.string().optional(),
+  APPLE_APP_STORE_KEY_ID: z.string().optional(),
+  APPLE_APP_STORE_PRIVATE_KEY: z.string().optional(),
+  SUBSCRIPTION_RECONCILE_INTERVAL_MS: positiveSeconds.default(21600000),
+  FREE_AI_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  FREE_MONTHLY_AI_QUOTA: billingLimit(20),
+  FREE_FIRST_MONTH_BONUS_QUOTA: billingLimit(15),
+  FREE_MEAL_EDIT_BONUS_PER_MEAL: billingLimit(1),
+  PRO_MONTHLY_AI_QUOTA: billingLimit(300),
+  PRO_TRIAL_AI_QUOTA: billingLimit(40),
+  PRO_DAILY_MEAL_EDIT_SOFT_LIMIT: billingLimit(30),
+  FREE_MAX_ACTIVE_RECIPE_JOBS: billingLimit(1),
+  PRO_MAX_ACTIVE_RECIPE_JOBS: billingLimit(5),
+  FREE_MAX_RECIPE_SELECTION: billingLimit(1),
+  PRO_MAX_RECIPE_SELECTION: billingLimit(5),
+  FREE_MAX_MEAL_PHOTO_BURST: billingLimit(2),
+  PRO_MAX_MEAL_PHOTO_BURST: billingLimit(6),
+})
+
+export function getBillingConfig(settings = env()) {
+  const result = billingSchema.safeParse(settings)
+  if (!result.success) throw new Error(`订阅配置无效：${String(result.error.issues[0]?.path[0])}`)
+  const c = result.data
+  if (c.NODE_ENV === 'production' && c.APPLE_BILLING_MODE === 'mock') throw new Error('生产环境禁止模拟订阅')
+  const environment = c.APPLE_BILLING_ENVIRONMENT ?? (c.NODE_ENV === 'production' ? 'production' : 'sandbox')
+  if (c.APPLE_BILLING_MODE === 'apple' && environment === 'production' && !c.APPLE_APP_ID)
+    throw new Error('生产验签缺少 APPLE_APP_ID')
+  return { ...c, APPLE_BILLING_ENVIRONMENT: environment }
 }
