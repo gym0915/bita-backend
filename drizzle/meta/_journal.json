@@ -162,6 +162,13 @@
       "when": 1798647712584,
       "tag": "0022_admin_plating_mvp",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798649252412,
+      "tag": "0023_plating_bundle_model",
+      "breakpoints": true
     }
   ]
 }

@@ -17,7 +17,14 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { z } from 'zod'
 import type { getStorageConfig } from '../config.js'
 import { MEDIA_MIME_TO_EXTENSION, type MediaMimeType, mediaMimeTypeSchema } from '../schemas/media.js'
-import { type PlatingAssetKind, type PlatingAssetMimeType, platingAssetKindSchema } from '../schemas/plating-assets.js'
+import {
+  PLATING_ASSET_KIND_TO_SLOT,
+  type PlatingAssetKind,
+  type PlatingAssetMimeType,
+  type PlatingAssetSlot,
+  platingAssetKindSchema,
+  platingAssetSlotSchema,
+} from '../schemas/plating-assets.js'
 
 export type PresignedUpload = {
   method: 'PUT'
@@ -63,17 +70,24 @@ export function buildMediaObjectKey(userId: string, assetId: string, mimeType: M
 }
 
 export function buildPlatingAssetObjectKey(
-  kind: PlatingAssetKind,
+  slotOrKind: PlatingAssetSlot | PlatingAssetKind,
   sha256: string,
   mimeType: PlatingAssetMimeType,
   variant: 'main' | 'thumb' = 'main',
 ): string {
-  if (!platingAssetKindSchema.safeParse(kind).success) throw new Error('摆盘素材类型无效')
+  let slot: PlatingAssetSlot
+  if (platingAssetSlotSchema.safeParse(slotOrKind).success) {
+    slot = slotOrKind as PlatingAssetSlot
+  } else if (platingAssetKindSchema.safeParse(slotOrKind).success) {
+    slot = PLATING_ASSET_KIND_TO_SLOT[slotOrKind as PlatingAssetKind]
+  } else {
+    throw new Error('摆盘素材槽位无效')
+  }
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('摆盘素材 SHA-256 无效')
   const ext = MEDIA_MIME_TO_EXTENSION[mimeType]
   if (!ext) throw new Error('摆盘素材 MIME 类型无效')
   const prefix = sha256.slice(0, 16)
-  return variant === 'thumb' ? `plating/${kind}/thumbs/${prefix}.${ext}` : `plating/${kind}/${prefix}.${ext}`
+  return variant === 'thumb' ? `plating/${slot}/thumbs/${prefix}.${ext}` : `plating/${slot}/${prefix}.${ext}`
 }
 
 export function buildPublicAssetUrl(publicBaseUrl: string, objectKey: string): string {

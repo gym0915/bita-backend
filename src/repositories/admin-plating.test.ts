@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test 数据库、Drizzle 迁移与运营后台三组仓储（管理员认证、摆盘素材、用户每日活跃）。
- * [OUTPUT]: 在真实 PostgreSQL 上验证 0022 迁移、管理员会话、摆盘素材唯一约束与排序、日活 ON CONFLICT 幂等及上海时区统计与分页列表 SQL。
+ * [OUTPUT]: 在真实 PostgreSQL 上验证 0022/0023 迁移、管理员会话、摆盘三图素材唯一约束与模糊搜索、日活 ON CONFLICT 幂等及上海时区统计与分页列表 SQL。
  * [POS]: 运营后台数据访问层的真实数据库集成测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -81,33 +81,53 @@ test('admin_users / admin_sessions 与 plating_assets 仓储在真实 PostgreSQL
   assert.ok(afterRevoke?.session.revokedAt)
 
   const code = `vessel_test_${suffix}`
+  const uploadedAt = new Date('2026-12-30T09:50:00Z')
+  const publishedAt = new Date('2026-12-30T10:00:00Z')
   const createdAsset = await platingRepo.create({
     code,
-    kind: 'complete_plate',
     name: '青花瓷盘',
-    nameEn: 'Porcelain',
+    nameEn: 'Porcelain_Plate',
     status: 'published',
     sortOrder: 3,
-    objectKey: `plating/complete_plate/${'1'.repeat(16)}.png`,
-    imageUrl: `https://assets.example.test/plating/complete_plate/${'1'.repeat(16)}.png`,
+    objectKey: `plating/complete/${'1'.repeat(16)}.png`,
+    imageUrl: `/api/v1/catalog/assets/plating/complete/${'1'.repeat(16)}.png`,
     sha256: '1'.repeat(64),
     mimeType: 'image/png',
     byteSize: 12345,
     width: 512,
     height: 512,
-    metaJson: { shape: 'round' },
+    plainObjectKey: `plating/plain/${'3'.repeat(16)}.png`,
+    plainImageUrl: `/api/v1/catalog/assets/plating/plain/${'3'.repeat(16)}.png`,
+    plainSha256: '3'.repeat(64),
+    textureObjectKey: `plating/texture/${'4'.repeat(16)}.png`,
+    textureImageUrl: `/api/v1/catalog/assets/plating/texture/${'4'.repeat(16)}.png`,
+    textureSha256: '4'.repeat(64),
+    metaJson: { shape: 'round', material: 'ceramic' },
     createdBy: createdAdmin.id,
+    uploadedAt,
+    publishedAt,
   })
   createdAssetIds.push(createdAsset.id)
+  assert.equal(createdAsset.kind, 'complete_plate')
+  assert.equal(createdAsset.plainSha256, '3'.repeat(64))
+  assert.equal(createdAsset.textureSha256, '4'.repeat(64))
+  assert.equal(createdAsset.uploadedAt.toISOString(), uploadedAt.toISOString())
+  assert.equal(createdAsset.publishedAt?.toISOString(), publishedAt.toISOString())
+
+  // 验证关键词模糊搜索（匹配 name / nameEn / code，且转义下划线）
+  const foundByEn = await platingRepo.list({ status: 'published', q: 'porcelain_' })
+  assert.ok(foundByEn.some((row) => row.id === createdAsset.id))
+  const foundByCode = await platingRepo.list({ q: suffix })
+  assert.equal(foundByCode.length, 1)
+  assert.equal(foundByCode[0]?.id, createdAsset.id)
 
   await assert.rejects(
     () =>
       platingRepo.create({
         code,
-        kind: 'complete_plate',
         name: '重复盘',
-        objectKey: 'plating/complete_plate/dup.png',
-        imageUrl: 'https://assets.example.test/plating/complete_plate/dup.png',
+        objectKey: 'plating/complete/dup.png',
+        imageUrl: '/api/v1/catalog/assets/plating/complete/dup.png',
         sha256: '2'.repeat(64),
         mimeType: 'image/png',
         byteSize: 100,

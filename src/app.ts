@@ -10,10 +10,10 @@ import { sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { routePath } from 'hono/route'
 import {
-  derivePublicAssetsBaseUrl,
   type getPublicAssetsStorageConfig,
   type getStorageConfig,
   JOB_TIMEOUT_DEFAULTS,
+  LOCAL_PUBLIC_ASSETS_BASE_URL,
   MEDIA_STORAGE_DEFAULTS,
 } from './config.js'
 import type { createDatabase } from './db/client.js'
@@ -147,7 +147,7 @@ export function createApp({
     (settings.publicAssetsStorage ? createS3ObjectStorage(settings.publicAssetsStorage) : storage)
   const resolvedPublicAssetsBaseUrl =
     settings.publicAssetsStorage?.publicBaseUrl ??
-    (settings.storage ? derivePublicAssetsBaseUrl(settings.storage) : undefined)
+    (resolvedPublicAssetsStorage ? LOCAL_PUBLIC_ASSETS_BASE_URL : undefined)
   const platingAssets = createPlatingAssetService(createPlatingAssetRepository(db), {
     publicAssets:
       resolvedPublicAssetsStorage && resolvedPublicAssetsBaseUrl

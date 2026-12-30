@@ -119,7 +119,7 @@ test('getAdminConfig 与 getPublicAssetsStorageConfig 支持默认值、安全�
   }
   const fallbackPublic = getPublicAssetsStorageConfig(baseS3)
   assert.equal(fallbackPublic.bucket, 'bita-dev')
-  assert.equal(fallbackPublic.publicBaseUrl, 'http://127.0.0.1:8333/bita-dev')
+  assert.equal(fallbackPublic.publicBaseUrl, '/api/v1/catalog/assets')
 
   const ossPublic = getPublicAssetsStorageConfig({
     ...baseS3,
@@ -138,6 +138,13 @@ test('getAdminConfig 与 getPublicAssetsStorageConfig 支持默认值、安全�
     PUBLIC_ASSETS_PUBLIC_BASE_URL: 'https://assets.bita.net.cn/',
   })
   assert.equal(customCdn.publicBaseUrl, 'https://assets.bita.net.cn')
+
+  const customUrlOnly = getPublicAssetsStorageConfig({
+    ...baseS3,
+    PUBLIC_ASSETS_PUBLIC_BASE_URL: 'https://cdn.bita.net.cn/public/',
+  })
+  assert.equal(customUrlOnly.bucket, 'bita-dev')
+  assert.equal(customUrlOnly.publicBaseUrl, 'https://cdn.bita.net.cn/public')
   assert.equal(
     derivePublicAssetsBaseUrl({
       publicEndpoint: 'https://oss-cn-shanghai.aliyuncs.com/',

@@ -248,6 +248,8 @@ const publicAssetsOverrideConfig = z.object({
   PUBLIC_ASSETS_S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).optional(),
 })
 
+export const LOCAL_PUBLIC_ASSETS_BASE_URL = '/api/v1/catalog/assets'
+
 export function derivePublicAssetsBaseUrl({
   publicEndpoint,
   bucket,
@@ -289,9 +291,11 @@ export function getPublicAssetsStorageConfig(settings = env()) {
     override.PUBLIC_ASSETS_S3_FORCE_PATH_STYLE !== undefined
       ? override.PUBLIC_ASSETS_S3_FORCE_PATH_STYLE === 'true'
       : base.forcePathStyle
-  const publicBaseUrl = (
-    override.PUBLIC_ASSETS_PUBLIC_BASE_URL ?? derivePublicAssetsBaseUrl({ publicEndpoint, bucket, forcePathStyle })
-  ).replace(/\/+$/, '')
+  const publicBaseUrl = override.PUBLIC_ASSETS_PUBLIC_BASE_URL
+    ? override.PUBLIC_ASSETS_PUBLIC_BASE_URL.replace(/\/+$/, '')
+    : override.PUBLIC_ASSETS_S3_BUCKET
+      ? derivePublicAssetsBaseUrl({ publicEndpoint, bucket, forcePathStyle }).replace(/\/+$/, '')
+      : LOCAL_PUBLIC_ASSETS_BASE_URL
 
   return {
     ...base,
