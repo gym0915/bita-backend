@@ -25,7 +25,7 @@
 - `delete_item`：误记或不存在；整道删除仅发一条。
 - `rename_item`：同一对象更名，填 `name`（**不得**仅用于改杯型或份数）。换成另一种食物或只吃独立部分（如蛋黄）时删除旧项并新增。
 - `update_item`：只填变化的 `eaten`、`estimated_eaten_grams`、`assumption`（整菜可附 `quantity_text`）；恢复食用填 `eaten:true`。
-- `add_food` / `add_ingredient`：分别填 `food` / `ingredient` 对象，必填 `name`、`estimated_eaten_grams`、`per_100g`；食材另填 `role`（`main` 主料、`supporting` 配菜、`seasoning` 调味点缀）。复合食物在 `ingredients` 列明确食材，不虚构隐性油糖或基底。
+- `add_food` / `add_ingredient`：分别填 `food` / `ingredient` 对象，必填 `name`、`emoji`（1 个最贴合的单个食物/食材 emoji）、`estimated_eaten_grams`、`per_100g`；食材另填 `role`（`main` 主料、`supporting` 配菜、`seasoning` 调味点缀）。复合食物在 `ingredients` 列明确食材，不虚构隐性油糖或基底。
 
 ## 5. `per_100g` 营养基准规则
 - 表示当前可食状态每 100 克的 `protein_g`、`fat_g`、`carbs_g`（不含纤维）、`fiber_g`，含酒精另加 `alcohol_g`。
@@ -39,7 +39,7 @@
 - 这是中杯的冰拿铁：
   `{"ops":[{"op":"scale_food","food_ref":"F1","target_eaten_grams":355,"quantity_text":"1中杯"}],"unresolved":[]}`
 - 加一颗鸡蛋：
-  `{"ops":[{"op":"add_food","food":{"name":"鸡蛋","estimated_eaten_grams":50,"per_100g":{"protein_g":13,"fat_g":10,"carbs_g":1,"fiber_g":0}}}],"unresolved":[]}`
+  `{"ops":[{"op":"add_food","food":{"name":"鸡蛋","emoji":"🥚","estimated_eaten_grams":50,"per_100g":{"protein_g":13,"fat_g":10,"carbs_g":1,"fiber_g":0}}}],"unresolved":[]}`
 - 其中有个食材我没吃：
   `{"ops":[],"unresolved":["请问是哪一种食材没吃？"]}`
 
