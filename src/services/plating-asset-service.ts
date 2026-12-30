@@ -45,25 +45,8 @@ export type PlatingAssetUploadTarget = {
   upload: PresignedUpload
 }
 
-const SAFE_KEY_SEGMENT = /^[a-zA-Z0-9._-]+$/
-
-function isSafePlatingObjectKey(key: string): boolean {
-  if (!key.startsWith('plating/') || key.length > 512) return false
-  if (key.includes('..') || key.includes('\\') || key.includes('\0') || key.includes('//')) return false
-  const segments = key.split('/')
-  if (segments.length < 2) return false
-  return segments.every(
-    (segment) => segment.length > 0 && segment !== '.' && segment !== '..' && SAFE_KEY_SEGMENT.test(segment),
-  )
-}
-
-function inferImageContentType(objectKey: string): string {
-  const lower = objectKey.toLowerCase()
-  if (lower.endsWith('.png')) return 'image/png'
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
-  if (lower.endsWith('.webp')) return 'image/webp'
-  return 'application/octet-stream'
-}
+// 仅代理签名服务生成的主图和缩略图，响应类型由文件扩展名决定。
+const PUBLIC_IMAGE_KEY = /^plating\/(?:plain|texture|complete)\/(?:thumbs\/)?[a-f0-9]{16}\.(png|jpg|webp)$/
 
 function toDto(record: PlatingAssetRecord): PlatingAssetDto {
   return {
@@ -384,7 +367,8 @@ export function createPlatingAssetService(
     },
 
     async getPublicAssetObject(objectKey: string): Promise<{ body: Uint8Array; contentType: string }> {
-      if (!isSafePlatingObjectKey(objectKey)) {
+      const extension = PUBLIC_IMAGE_KEY.exec(objectKey)?.[1]
+      if (!extension) {
         throw new AppError('VALIDATION_ERROR', '非法的摆盘素材对象键')
       }
       if (!publicAssets?.storage.getObject) {
@@ -396,7 +380,7 @@ export function createPlatingAssetService(
       }
       return {
         body: stored.bytes,
-        contentType: stored.contentType ?? inferImageContentType(objectKey),
+        contentType: extension === 'jpg' ? 'image/jpeg' : `image/${extension}`,
       }
     },
   }

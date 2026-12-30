@@ -99,7 +99,9 @@ async function verify() {
   const catalog = await request(api, path, { headers })
   const etag = catalog.headers.get('etag')
   check(etag)
-  await catalog.json()
+  const payload = await catalog.json()
+  check(payload.schemaVersion === 2 && Array.isArray(payload.vessels))
+  check(payload.retiredUrls && typeof payload.retiredUrls === 'object' && !Array.isArray(payload.retiredUrls))
   await request(api, path, { headers: { ...headers, 'If-None-Match': etag } }, [304])
   console.log('通过：目录 ETag 与 304')
   if (api !== admin) {

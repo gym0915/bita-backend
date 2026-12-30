@@ -1,5 +1,5 @@
 # [INPUT]: 接收公网对预发 API 与预发运营后台域名的 HTTPS 请求并转发至本机预发 API 端口或静态产物目录。
-# [OUTPUT]: staging-api 仅暴露 /api/v1/* 与 /health/live 并拒绝 /api/admin/*、/metrics 与 /health/ready；staging-admin 托管 /opt/bita-staging/admin-dist 并反代 /api/admin/*。
+# [OUTPUT]: staging-api 仅暴露 /api/v1/* 与 /health/live 并拒绝 /api/admin/*、/metrics 与 /health/ready；staging-admin 托管 /opt/bita-staging/admin-dist 并反代 /api/admin/* 与公开摆盘图片。
 # [POS]: 预发环境 Caddy 反向代理片段，可合并至宿主机 /etc/caddy/Caddyfile。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 
@@ -43,6 +43,16 @@ staging-admin.bita.net.cn {
       header_up Host {host}
       header_up X-Real-IP {remote_host}
     }
+  }
+
+  handle /api/v1/catalog/assets/* {
+    reverse_proxy 127.0.0.1:8001 {
+      header_up X-Real-IP {remote_host}
+    }
+  }
+
+  handle /api/* {
+    respond 404
   }
 
   handle {

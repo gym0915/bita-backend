@@ -231,7 +231,7 @@ test('单盘三图合发、槽位上传签名、关键词筛选、图片替换�
   assert.equal(storageCalls.length, 4)
 
   // 写入内存存储并验证本地只读代理端点
-  storedObjects.set(uploadComplete.objectKey, { bytes: pngBytes, contentType: 'image/png' })
+  storedObjects.set(uploadComplete.objectKey, { bytes: pngBytes, contentType: 'text/html' })
   const proxyOk = await app.request(uploadComplete.publicUrl)
   assert.equal(proxyOk.status, 200)
   assert.equal(proxyOk.headers.get('Content-Type'), 'image/png')
@@ -244,6 +244,14 @@ test('单盘三图合发、槽位上传签名、关键词筛选、图片替换�
   assert.equal(proxyOutside.status, 400)
   const proxyTraversal = await app.request('/api/v1/catalog/assets/plating/..%2Fusers/secret.png')
   assert.equal(proxyTraversal.status, 400)
+  for (const key of [
+    'plating/other.txt',
+    'plating/complete/%252e%252e%252fsecret.png',
+    'plating/complete/0000000000000000.svg',
+  ]) {
+    const rejected = await app.request(`/api/v1/catalog/assets/${key}`)
+    assert.equal(rejected.status, 400)
+  }
   assert.equal(getObjectCalls.length, getCallsBeforeInvalid)
 
   // 不存在的 plating/ 对象返回 404
