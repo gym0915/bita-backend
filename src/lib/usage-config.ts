@@ -66,6 +66,23 @@ export function formatShanghaiPeriodKey(date: Date): string {
   return `${year}-${month}`
 }
 
+export function formatShanghaiDateKey(date: Date): string {
+  const shifted = new Date(date.getTime() + SHANGHAI_OFFSET_MS)
+  const year = shifted.getUTCFullYear()
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(shifted.getUTCDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+export function shiftShanghaiDateKey(dateKey: string, deltaDays: number): string {
+  const base = new Date(`${dateKey}T00:00:00Z`)
+  const shifted = new Date(base.getTime() + deltaDays * DAY_MS)
+  const year = shifted.getUTCFullYear()
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(shifted.getUTCDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
 export function getShanghaiWindow(now = new Date()) {
   const shifted = new Date(now.getTime() + SHANGHAI_OFFSET_MS)
   const year = shifted.getUTCFullYear()

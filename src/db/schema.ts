@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义订阅、通知、用量账本、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
+ * [OUTPUT]: 定义订阅、通知、用量账本、运营后台管理员与会话、摆盘公共素材、用户每日活跃、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。手动编辑按账号与请求编号防重。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -16,6 +16,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -27,6 +28,7 @@ import {
   APPLE_REVOKE_STATUSES,
   type AppleRevokeStatus,
 } from '../schemas/account-deletion.js'
+import { USER_ACTIVITY_SOURCES, type UserActivitySource } from '../schemas/admin.js'
 import {
   APNS_ENVIRONMENTS,
   type ApnsEnvironment,
@@ -69,6 +71,12 @@ import {
   type MediaPurpose,
 } from '../schemas/media.js'
 import type { NormalizedRect, PlatingState } from '../schemas/plating.js'
+import {
+  PLATING_ASSET_KINDS,
+  PLATING_ASSET_STATUSES,
+  type PlatingAssetKind,
+  type PlatingAssetStatus,
+} from '../schemas/plating-assets.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
 import { SYNC_ENTITY_TYPES, SYNC_OPERATIONS, type SyncEntityType, type SyncOperation } from '../schemas/sync.js'
 
@@ -766,5 +774,93 @@ export const aiUsageLedger = pgTable(
     index('ai_usage_ledger_user_period_status_idx').on(table.userId, table.periodKey, table.status),
     index('ai_usage_ledger_user_day_type_idx').on(table.userId, table.dayKey, table.jobType, table.status),
     index('ai_usage_ledger_user_meal_type_idx').on(table.userId, table.targetMealId, table.jobType, table.status),
+  ],
+)
+
+export const adminUsers = pgTable(
+  'admin_users',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    username: text('username').notNull().unique(),
+    passwordHash: text('password_hash').notNull(),
+    displayName: text('display_name').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('admin_users_username_check', sql`length(trim(${table.username})) > 0`),
+    check('admin_users_display_name_check', sql`length(trim(${table.displayName})) > 0`),
+  ],
+)
+
+export const adminSessions = pgTable(
+  'admin_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    adminUserId: uuid('admin_user_id')
+      .notNull()
+      .references(() => adminUsers.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('admin_sessions_admin_user_id_idx').on(table.adminUserId)],
+)
+
+export const platingAssets = pgTable(
+  'plating_assets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    code: text('code').notNull().unique(),
+    kind: text('kind').$type<PlatingAssetKind>().notNull(),
+    name: text('name').notNull(),
+    nameEn: text('name_en'),
+    status: text('status').$type<PlatingAssetStatus>().notNull().default('published'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    objectKey: text('object_key').notNull(),
+    imageUrl: text('image_url').notNull(),
+    thumbObjectKey: text('thumb_object_key'),
+    thumbUrl: text('thumb_url'),
+    sha256: text('sha256').notNull(),
+    mimeType: text('mime_type').notNull(),
+    byteSize: integer('byte_size').notNull(),
+    width: integer('width').notNull(),
+    height: integer('height').notNull(),
+    metaJson: jsonb('meta_json').$type<Record<string, unknown>>().notNull().default({}),
+    createdBy: uuid('created_by').references(() => adminUsers.id, { onDelete: 'set null' }),
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('plating_assets_kind_check', sql`${table.kind} IN (${enumValues(PLATING_ASSET_KINDS)})`),
+    check('plating_assets_status_check', sql`${table.status} IN (${enumValues(PLATING_ASSET_STATUSES)})`),
+    check('plating_assets_sha256_check', sql`${table.sha256} ~ '^[0-9a-f]{64}$'`),
+    check('plating_assets_byte_size_check', sql`${table.byteSize} > 0`),
+    check('plating_assets_width_check', sql`${table.width} > 0`),
+    check('plating_assets_height_check', sql`${table.height} > 0`),
+    index('plating_assets_kind_status_sort_idx').on(table.kind, table.status, table.sortOrder, table.createdAt.desc()),
+  ],
+)
+
+export const userDailyActivity = pgTable(
+  'user_daily_activity',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    activeDate: text('active_date').notNull(),
+    firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).defaultNow().notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
+    lastSource: text('last_source').$type<UserActivitySource>().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.activeDate] }),
+    index('user_daily_activity_date_user_idx').on(table.activeDate, table.userId),
+    check('user_daily_activity_date_check', sql`${table.activeDate} ~ '^\\d{4}-\\d{2}-\\d{2}$'`),
+    check('user_daily_activity_source_check', sql`${table.lastSource} IN (${enumValues(USER_ACTIVITY_SOURCES)})`),
   ],
 )

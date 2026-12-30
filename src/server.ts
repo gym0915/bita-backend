@@ -63,6 +63,7 @@ const app = createApp({
   db,
   settings,
   objectStorage: createS3ObjectStorage(settings.storage),
+  publicAssetsStorage: createS3ObjectStorage(settings.publicAssetsStorage),
   enqueueAiJob: enqueueAi,
   enqueueRecipeJob: enqueueRecipe,
 })

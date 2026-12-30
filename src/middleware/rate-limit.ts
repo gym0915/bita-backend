@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 @hono/node-server/conninfo 提取对端地址、统一日志器与错误响应构造器。
  * [OUTPUT]: 提供内存有界固定窗口限流器、防伪造客户端 IP 提取及 /api/v1 敏感接口限流中间件。
- * [POS]: 挂载于 /api/v1/* 入口层，保护未认证登录/注销查询及高成本媒体/AI 路由免受暴力刷接口。
+ * [POS]: 挂载于 /api/v1/* 与 /api/admin/v1/* 入口层，保护未认证登录/注销查询及高成本媒体/AI 路由免受暴力刷接口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { getConnInfo } from '@hono/node-server/conninfo'
@@ -144,7 +144,10 @@ export function extractClientIp(c: Context, options: { trustProxy?: boolean; pee
 }
 
 export function resolveRateLimitBucket(method: string, path: string): HttpRateLimitBucket | null {
-  if (method === 'POST' && path.startsWith('/api/v1/auth/') && path !== '/api/v1/auth/logout') {
+  if (
+    method === 'POST' &&
+    ((path.startsWith('/api/v1/auth/') && path !== '/api/v1/auth/logout') || path === '/api/admin/v1/auth/login')
+  ) {
     return 'auth'
   }
   if (method === 'DELETE' && path === '/api/v1/me') {

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置，使用 node:fs 读取私钥，使用 node:crypto 校验曲线。
- * [OUTPUT]: 提供订阅、额度、Apple 认证与撤销、开发认证、HTTP 限流与反代开关、任务分桶与超时阈值、账号注销轮询间隔、多供应商（DeepSeek/Qwen）Worker 模型、推送和对象存储配置。
+ * [OUTPUT]: 提供订阅、额度、Apple 认证与撤销、开发认证、运营后台会话、HTTP 限流与反代开关、任务分桶与超时阈值、账号注销轮询间隔、多供应商（DeepSeek/Qwen）Worker 模型、推送、私有媒体及公共资产对象存储配置。
  * [POS]: API 启动门禁校验认证与生产禁 mock、Apple 撤销私钥、任务限额、超时扫盘和存储配置。Worker 加载摆盘图片长边上限、模型路由、推送、存储和账号注销轮询配置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -208,6 +208,104 @@ export function getStorageConfig(settings = env()) {
   }
 }
 
+export const ADMIN_SESSION_DEFAULTS = {
+  sessionTtlSeconds: 604800,
+} as const
+
+const adminEnvConfig = z.object({
+  NODE_ENV: nodeEnvironment,
+  ADMIN_SESSION_TTL_SECONDS: positiveSeconds.prefault(String(ADMIN_SESSION_DEFAULTS.sessionTtlSeconds)),
+  ADMIN_COOKIE_SECURE: z.enum(['true', 'false']).optional(),
+})
+
+export function getAdminConfig(settings = env()) {
+  const normalized = {
+    NODE_ENV: settings.NODE_ENV,
+    ADMIN_SESSION_TTL_SECONDS: normalizeOptionalEnvValue(settings.ADMIN_SESSION_TTL_SECONDS),
+    ADMIN_COOKIE_SECURE: normalizeOptionalEnvValue(settings.ADMIN_COOKIE_SECURE),
+  }
+  const result = adminEnvConfig.safeParse(normalized)
+  if (!result.success) {
+    const fields = result.error.issues.map((issue) => issue.path.join('.'))
+    throw new Error(`运营后台配置无效：${fields.join(', ')}`)
+  }
+  const data = result.data
+  return {
+    adminSessionTtlSeconds: data.ADMIN_SESSION_TTL_SECONDS,
+    adminCookieSecure:
+      data.ADMIN_COOKIE_SECURE !== undefined ? data.ADMIN_COOKIE_SECURE === 'true' : data.NODE_ENV === 'production',
+  }
+}
+
+const publicAssetsOverrideConfig = z.object({
+  PUBLIC_ASSETS_S3_BUCKET: z.string().trim().min(1).optional(),
+  PUBLIC_ASSETS_PUBLIC_BASE_URL: storageEndpoint.optional(),
+  PUBLIC_ASSETS_S3_INTERNAL_ENDPOINT: storageEndpoint.optional(),
+  PUBLIC_ASSETS_S3_PUBLIC_ENDPOINT: storageEndpoint.optional(),
+  PUBLIC_ASSETS_S3_REGION: z.string().trim().min(1).optional(),
+  PUBLIC_ASSETS_S3_ACCESS_KEY: z.string().trim().min(1).optional(),
+  PUBLIC_ASSETS_S3_SECRET_KEY: z.string().trim().min(1).optional(),
+  PUBLIC_ASSETS_S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).optional(),
+})
+
+export function derivePublicAssetsBaseUrl({
+  publicEndpoint,
+  bucket,
+  forcePathStyle,
+}: {
+  publicEndpoint: string
+  bucket: string
+  forcePathStyle: boolean
+}): string {
+  const trimmed = publicEndpoint.replace(/\/+$/, '')
+  if (forcePathStyle) return `${trimmed}/${bucket}`
+  const url = new URL(trimmed)
+  return `${url.protocol}//${bucket}.${url.host}`
+}
+
+export function getPublicAssetsStorageConfig(settings = env()) {
+  const base = getStorageConfig(settings)
+  const normalized = {
+    PUBLIC_ASSETS_S3_BUCKET: normalizeOptionalEnvValue(settings.PUBLIC_ASSETS_S3_BUCKET),
+    PUBLIC_ASSETS_PUBLIC_BASE_URL: normalizeOptionalEnvValue(settings.PUBLIC_ASSETS_PUBLIC_BASE_URL),
+    PUBLIC_ASSETS_S3_INTERNAL_ENDPOINT: normalizeOptionalEnvValue(settings.PUBLIC_ASSETS_S3_INTERNAL_ENDPOINT),
+    PUBLIC_ASSETS_S3_PUBLIC_ENDPOINT: normalizeOptionalEnvValue(settings.PUBLIC_ASSETS_S3_PUBLIC_ENDPOINT),
+    PUBLIC_ASSETS_S3_REGION: normalizeOptionalEnvValue(settings.PUBLIC_ASSETS_S3_REGION),
+    PUBLIC_ASSETS_S3_ACCESS_KEY: normalizeOptionalEnvValue(settings.PUBLIC_ASSETS_S3_ACCESS_KEY),
+    PUBLIC_ASSETS_S3_SECRET_KEY: normalizeOptionalEnvValue(settings.PUBLIC_ASSETS_S3_SECRET_KEY),
+    PUBLIC_ASSETS_S3_FORCE_PATH_STYLE: normalizeOptionalEnvValue(settings.PUBLIC_ASSETS_S3_FORCE_PATH_STYLE),
+  }
+  const result = publicAssetsOverrideConfig.safeParse(normalized)
+  if (!result.success) {
+    const fields = result.error.issues.map((issue) => issue.path.join('.'))
+    throw new Error(`公共资产存储配置无效：${fields.join(', ')}`)
+  }
+  const override = result.data
+  const bucket = override.PUBLIC_ASSETS_S3_BUCKET ?? base.bucket
+  const internalEndpoint = override.PUBLIC_ASSETS_S3_INTERNAL_ENDPOINT ?? base.internalEndpoint
+  const publicEndpoint =
+    override.PUBLIC_ASSETS_S3_PUBLIC_ENDPOINT ?? override.PUBLIC_ASSETS_S3_INTERNAL_ENDPOINT ?? base.publicEndpoint
+  const forcePathStyle =
+    override.PUBLIC_ASSETS_S3_FORCE_PATH_STYLE !== undefined
+      ? override.PUBLIC_ASSETS_S3_FORCE_PATH_STYLE === 'true'
+      : base.forcePathStyle
+  const publicBaseUrl = (
+    override.PUBLIC_ASSETS_PUBLIC_BASE_URL ?? derivePublicAssetsBaseUrl({ publicEndpoint, bucket, forcePathStyle })
+  ).replace(/\/+$/, '')
+
+  return {
+    ...base,
+    internalEndpoint,
+    publicEndpoint,
+    region: override.PUBLIC_ASSETS_S3_REGION ?? base.region,
+    bucket,
+    accessKey: override.PUBLIC_ASSETS_S3_ACCESS_KEY ?? base.accessKey,
+    secretKey: override.PUBLIC_ASSETS_S3_SECRET_KEY ?? base.secretKey,
+    forcePathStyle,
+    publicBaseUrl,
+  }
+}
+
 export function getDevUserConfig(settings = env()) {
   const databaseUrl = getDatabaseUrl(settings)
   const auth = authConfig.safeParse(settings)
@@ -378,8 +476,12 @@ export function getConfig(
     const fields = httpSecurity.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`HTTP 安全配置无效：${fields.join(', ')}`)
   }
+  const admin = getAdminConfig(settings)
+  const storage = getStorageConfig(settings)
+  const publicAssetsStorage = getPublicAssetsStorageConfig(settings)
   return {
     ...devUser,
+    ...admin,
     appleTeamId: appleRevoke.mode === 'apple' ? appleRevoke.teamId : undefined,
     appleClientId: appleRevoke.mode === 'apple' ? appleRevoke.clientId : APPLE_CLIENT_ID_DEFAULT,
     appleKeyId: appleRevoke.mode === 'apple' ? appleRevoke.keyId : undefined,
@@ -399,7 +501,8 @@ export function getConfig(
     jobProcessingStaleMs:
       jobs.data.JOB_PROCESSING_STALE_MS ?? jobs.data.AI_TOTAL_TIMEOUT_MS + JOB_TIMEOUT_DEFAULTS.processingStaleBufferMs,
     apnsAllowedBundleIds: parseAllowedBundleIds(devices.data.APNS_ALLOWED_BUNDLE_IDS),
-    storage: getStorageConfig(settings),
+    storage,
+    publicAssetsStorage,
   }
 }
 
