@@ -169,7 +169,7 @@ test('免费用户查询权益与 FREE_AI_ENABLED=false 一键关闭生效', asy
   assert.equal(freeBody.freeAiEnabled, true)
   assert.equal(freeBody.appAccountToken, user.appAccountToken)
   assert.equal(freeBody.limits.monthlyAiQuota, 20)
-  assert.equal(freeBody.limits.firstMonthBonusQuota, 15)
+  assert.equal(freeBody.limits.firstMonthBonusQuota, 0)
   assert.equal(freeBody.limits.freeMealEditBonusPerMeal, 1)
   assert.equal(freeBody.limits.maxMealPhotoBurstCount, 2)
   assert.equal(freeBody.limits.maxRecipeSelectionCount, 1)
@@ -219,7 +219,7 @@ test('mock 模式年卡试用、正式付费、续订信息、重复幂等与日
     assert.equal(trialBody.isTrial, true)
     assert.equal(trialBody.autoRenewStatus, false)
     assert.equal(trialBody.productId, 'com.guqinghua.bita.pro.yearly')
-    assert.equal(trialBody.limits.monthlyAiQuota, 40)
+    assert.equal(trialBody.limits.monthlyAiQuota, 300)
     assert.equal(trialBody.limits.maxMealPhotoBurstCount, 6)
     assert.equal(trialBody.limits.maxRecipeSelectionCount, 5)
     assert.equal(trialBody.limits.maxActiveRecipeJobs, 5)
@@ -239,7 +239,7 @@ test('mock 模式年卡试用、正式付费、续订信息、重复幂等与日
       .where(eq(appStoreTransactions.transactionId, 'tx-trial-1'))
     assert.equal(txRowsAfterDup.length, 1)
 
-    // 3. 提交正式付费交易转正，解锁 300 次/月
+    // 3. 提交正式付费交易转正，沿用当月额度
     const paidFutureMs = Date.now() + 365 * 24 * 3600_000
     const paidJws = `mock-tx:orig-yearly-1:tx-paid-2:com.guqinghua.bita.pro.yearly:${paidFutureMs}:${user.appAccountToken}:paid`
     const paidRes = await app.request('/api/v1/billing/apple/transactions', {

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 config.ts 导出的 env() 与 Zod 校验器。
- * [OUTPUT]: 提供全局每日 AI 安全预算上限、按任务类型计费权重与 Asia/Shanghai 自然月/日周期计算工具。
+ * [OUTPUT]: 提供全局每日 AI 安全预算上限、 Asia/Shanghai 自然月/日周期计算工具。
  * [POS]: 额度服务与任务预占链路共用的配置与时间窗口模块，不修改主配置文件即可扩展额度护栏参数。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { env } from '../config.js'
 
 // =============================================================================
-// 额度护栏与任务权重配置
+// 额度护栏
 // =============================================================================
 
 const optionalNonNegativeInt = z.preprocess(
@@ -16,21 +16,7 @@ const optionalNonNegativeInt = z.preprocess(
   z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(2147483647)).optional(),
 )
 
-const weightInt = (fallback: number) =>
-  z.preprocess(
-    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
-    z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(100)).default(fallback),
-  )
-
-const usageEnvSchema = z.object({
-  GLOBAL_DAILY_AI_JOB_LIMIT: optionalNonNegativeInt,
-  AI_QUOTA_WEIGHT_RECIPE_GENERATE: weightInt(1),
-  AI_QUOTA_WEIGHT_MEAL_IMAGE_ANALYSIS: weightInt(1),
-  AI_QUOTA_WEIGHT_RECIPE_NUTRITION: weightInt(1),
-  AI_QUOTA_WEIGHT_MEAL_EDIT: weightInt(1),
-})
-
-export type UsageConfig = ReturnType<typeof getUsageConfig>
+const usageEnvSchema = z.object({ GLOBAL_DAILY_AI_JOB_LIMIT: optionalNonNegativeInt })
 
 export function getUsageConfig(settings = env()) {
   const parsed = usageEnvSchema.safeParse(settings)
@@ -38,18 +24,7 @@ export function getUsageConfig(settings = env()) {
     const fields = parsed.error.issues.map((issue) => issue.path.join('.'))
     throw new Error(`额度配置无效：${fields.join(', ')}`)
   }
-  const data = parsed.data
-  return {
-    globalDailyAiJobLimit: data.GLOBAL_DAILY_AI_JOB_LIMIT ?? null,
-    weights: {
-      recipe_generate: data.AI_QUOTA_WEIGHT_RECIPE_GENERATE,
-      meal_image_analysis: data.AI_QUOTA_WEIGHT_MEAL_IMAGE_ANALYSIS,
-      recipe_nutrition: data.AI_QUOTA_WEIGHT_RECIPE_NUTRITION,
-      meal_edit: data.AI_QUOTA_WEIGHT_MEAL_EDIT,
-      plating_recognition: 0,
-      recipe_triage: 0,
-    },
-  } as const
+  return { globalDailyAiJobLimit: parsed.data.GLOBAL_DAILY_AI_JOB_LIMIT ?? null }
 }
 
 // =============================================================================

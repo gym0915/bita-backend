@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用账号锁、任务、目标实体、编辑记录、食记与媒体表、额度预占/释放服务和入队回调。
- * [OUTPUT]: 提交任务并同事务预占额度、查询账号内任务、确认分诊并批量预占派发子任务，按阈值原子收口超时任务并释放额度。
+ * [OUTPUT]: 提交任务并同事务预占额度、查询账号内任务、确认分诊并逐个为子任务选券并预占，按阈值原子收口超时任务并释放额度。
  * [POS]: 复用失败入谱任务的原文、菜名和占位盘图。持账号锁串行化幂等、免费开关、差异化并发、额度预占与超时收口联动。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -510,15 +510,12 @@ export function createJobRepository(db: Database, enqueueRecipe: EnqueueRecipeJo
           throwRecipeConcurrencyLimit(policyContext.entitlements.tier, { remainingSlots })
         }
 
-        // 3. 批量月度额度校验
-        const reservation = await prepareUsageReservation(tx, {
-          context: policyContext,
-          userId,
-          jobType: 'recipe_generate',
-          batchCount: input.selections.length,
-        })
-
         for (const { selection, candidate } of candidates) {
+          const reservation = await prepareUsageReservation(tx, {
+            context: policyContext,
+            userId,
+            jobType: 'recipe_generate',
+          })
           if (!candidate) throw new Error('候选不存在')
           const [child] = await tx
             .insert(aiJobs)

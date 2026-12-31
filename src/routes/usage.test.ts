@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test、pg-boss 队列、额度配置与 Worker 仓储。
- * [OUTPUT]: 验证 GET /api/v1/usage、额度预占/结算/超时释放、免费版新手包与单餐微调及一键关闭、Pro 试用转正与语音软上限、差异化并发及竞态防超扣。
- * [POS]: Story 9.3 全链路单元与集成验收测试套件。
+ * [OUTPUT]: 验证 GET /api/v1/usage、额度预占/结算/超时释放、免费版月包与单餐微调及一键关闭、Pro 试用转正与语音软上限、差异化并发及竞态防超扣。
+ * [POS]: 全链路单元与集成验收测试套件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict'
@@ -24,6 +24,7 @@ import {
   refreshSessions,
   subscriptions,
   users,
+  userVouchers,
 } from '../db/schema.js'
 import { createAccessTokens } from '../lib/jwt.js'
 import { formatShanghaiPeriodKey, getShanghaiWindow, getUsageConfig } from '../lib/usage-config.js'
@@ -302,7 +303,7 @@ async function createReadyPhotoAsset(account: Account) {
 // 单元测试：Asia/Shanghai 自然月/日周期与额外额度配置
 // =============================================================================
 
-test('Asia/Shanghai 周期跨月跨年与额度权重配置解析准确', () => {
+test('Asia/Shanghai 周期跨月跨年与日预算配置解析准确', () => {
   const beforeMidnight = getShanghaiWindow(new Date('2026-12-31T15:59:59.999Z'))
   assert.equal(beforeMidnight.periodKey, '2026-12')
   assert.equal(beforeMidnight.dayKey, '2026-12-31')
@@ -316,29 +317,16 @@ test('Asia/Shanghai 周期跨月跨年与额度权重配置解析准确', () => 
 
   const defaults = getUsageConfig({})
   assert.equal(defaults.globalDailyAiJobLimit, null)
-  assert.deepEqual(defaults.weights, {
-    recipe_generate: 1,
-    meal_image_analysis: 1,
-    recipe_nutrition: 1,
-    meal_edit: 1,
-    plating_recognition: 0,
-    recipe_triage: 0,
-  })
-
-  const custom = getUsageConfig({
-    GLOBAL_DAILY_AI_JOB_LIMIT: '500',
-    AI_QUOTA_WEIGHT_RECIPE_GENERATE: '2',
-  })
+  const custom = getUsageConfig({ GLOBAL_DAILY_AI_JOB_LIMIT: '500' })
   assert.equal(custom.globalDailyAiJobLimit, 500)
-  assert.equal(custom.weights.recipe_generate, 2)
   assert.throws(() => getUsageConfig({ GLOBAL_DAILY_AI_JOB_LIMIT: '-1' }), /额度配置无效/)
 })
 
 // =============================================================================
-// 集成测试：GET /api/v1/usage 档位、新手包、试用期与开关快照
+// 集成测试：GET /api/v1/usage 档位、月包、试用期与开关快照
 // =============================================================================
 
-test('GET /api/v1/usage 区分新号首月新手包、次月基础额度、关闭免费 AI、Pro 试用与正式态', async () => {
+test('GET /api/v1/usage 区分新号首月月包、次月基础额度、关闭免费 AI、Pro 试用与正式态', async () => {
   const newFree = await createAccount()
   const oldDate = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000)
   const oldFree = await createAccount({ createdAt: oldDate })
@@ -350,9 +338,9 @@ test('GET /api/v1/usage 区分新号首月新手包、次月基础额度、关�
   assert.equal(newBody.isTrial, false)
   assert.equal(newBody.freeAiEnabled, true)
   assert.equal(newBody.baseLimit, 20)
-  assert.equal(newBody.bonusLimit, 15)
-  assert.equal(newBody.limit, 35)
-  assert.equal(newBody.remaining, 35)
+  assert.equal(newBody.bonusLimit, 0)
+  assert.equal(newBody.limit, 20)
+  assert.equal(newBody.remaining, 20)
   assert.equal(newBody.maxActiveRecipeJobs, 1)
   assert.equal(newBody.mealEditDailyUsed, 0)
   assert.equal(newBody.mealEditDailyLimit, null)
@@ -376,9 +364,9 @@ test('GET /api/v1/usage 区分新号首月新手包、次月基础额度、关�
   const trialBody = usageResponseSchema.parse(await (await getUsage(oldFree)).json())
   assert.equal(trialBody.tier, 'pro')
   assert.equal(trialBody.isTrial, true)
-  assert.equal(trialBody.baseLimit, 40)
+  assert.equal(trialBody.baseLimit, 300)
   assert.equal(trialBody.bonusLimit, 0)
-  assert.equal(trialBody.limit, 40)
+  assert.equal(trialBody.limit, 300)
   assert.equal(trialBody.maxActiveRecipeJobs, 5)
   assert.equal(trialBody.mealEditDailyLimit, 30)
 
@@ -415,7 +403,7 @@ test('任务提交预占、幂等重发不重扣、Worker 重试保持预占、�
   const afterReserve = usageResponseSchema.parse(await (await getUsage(user)).json())
   assert.equal(afterReserve.reserved, 1)
   assert.equal(afterReserve.used, 0)
-  assert.equal(afterReserve.remaining, 34)
+  assert.equal(afterReserve.remaining, 19)
   assert.equal(afterReserve.activeRecipeJobs, 1)
 
   // 2. Worker 首次可重试失败，账本仍保持 reserved
@@ -441,7 +429,7 @@ test('任务提交预占、幂等重发不重扣、Worker 重试保持预占、�
   const afterSettle = usageResponseSchema.parse(await (await getUsage(user)).json())
   assert.equal(afterSettle.used, 1)
   assert.equal(afterSettle.reserved, 0)
-  assert.equal(afterSettle.remaining, 34)
+  assert.equal(afterSettle.remaining, 19)
   assert.equal(afterSettle.activeRecipeJobs, 0)
 
   // 4. 最终失败自动释放，remaining 恢复
@@ -464,7 +452,7 @@ test('任务提交预占、幂等重发不重扣、Worker 重试保持预占、�
   const afterFail = usageResponseSchema.parse(await (await getUsage(user)).json())
   assert.equal(afterFail.used, 1)
   assert.equal(afterFail.reserved, 0)
-  assert.equal(afterFail.remaining, 34)
+  assert.equal(afterFail.remaining, 19)
 
   // 5. 排队超时（queue_timeout）与僵尸处理超时（zombie_recovered）均释放账本
   const timeoutRes = await postJson(user, '/api/v1/jobs/recipe-generate', {
@@ -506,7 +494,7 @@ test('任务提交预占、幂等重发不重扣、Worker 重试保持预占、�
   const finalUsage = usageResponseSchema.parse(await (await getUsage(user)).json())
   assert.equal(finalUsage.used, 1)
   assert.equal(finalUsage.reserved, 0)
-  assert.equal(finalUsage.remaining, 34)
+  assert.equal(finalUsage.remaining, 19)
 })
 
 // =============================================================================
@@ -533,6 +521,7 @@ test('免费单餐首次微调 0 单位、失败释放不占名额、二次扣 1
   const edit1Id = ((await edit1Res.json()) as { job: { id: string } }).job.id
   const [edit1Ledger] = await db.select().from(aiUsageLedger).where(eq(aiUsageLedger.jobId, edit1Id))
   assert.equal(edit1Ledger.units, 0)
+  assert.equal(edit1Ledger.voucherId, null)
   assert.equal(edit1Ledger.tier, 'free')
 
   // 若首次微调失败释放，不占用该食记免费微调名额
@@ -559,6 +548,7 @@ test('免费单餐首次微调 0 单位、失败释放不占名额、二次扣 1
   const edit1RetryId = ((await edit1RetryRes.json()) as { job: { id: string } }).job.id
   const [edit1RetryLedger] = await db.select().from(aiUsageLedger).where(eq(aiUsageLedger.jobId, edit1RetryId))
   assert.equal(edit1RetryLedger.units, 0)
+  assert.equal(edit1RetryLedger.voucherId, null)
 
   const mealWorker = createAiJobWorker(
     workerRepo,
@@ -627,6 +617,7 @@ test('免费单餐首次微调 0 单位、失败释放不占名额、二次扣 1
     const platingId = ((await platingRes.json()) as { job: { id: string } }).job.id
     const [platingLedger] = await db.select().from(aiUsageLedger).where(eq(aiUsageLedger.jobId, platingId))
     assert.equal(platingLedger.units, 0)
+    assert.equal(platingLedger.voucherId, null)
 
     // Pro 用户不受 FREE_AI_ENABLED=false 影响
     const proRes = await postJson(proUser, '/api/v1/jobs/recipe-generate', {
@@ -638,109 +629,94 @@ test('免费单餐首次微调 0 单位、失败释放不占名额、二次扣 1
 })
 
 // =============================================================================
-// 集成测试：Pro 试用期 40 限额 → 转正式 300 解锁 + Pro 语音日软上限
+// 集成测试：Pro 试用与正式共用月包 + Pro 语音日软上限
 // =============================================================================
 
-test('Pro 试用期独立限额转正式态立即解锁，Pro 语音修改不扣月池且独立校验自然日软上限', async () => {
+test('Pro 转正后保留试用期预占，Pro 语音修改不扣月池且独立校验自然日软上限', async () => {
   const user = await createAccount()
   const sub = await grantProSubscription(user, { isTrial: true })
 
-  await withEnv(
-    { PRO_TRIAL_AI_QUOTA: '2', PRO_MONTHLY_AI_QUOTA: '300', PRO_DAILY_MEAL_EDIT_SOFT_LIMIT: '2' },
-    async () => {
-      // 试用期仅允许 2 次
-      for (let i = 0; i < 2; i += 1) {
-        const res = await postJson(user, '/api/v1/jobs/recipe-generate', {
-          sourceText: `试用食谱 ${i}`,
-          clientRequestId: randomUUID(),
-        })
-        assert.equal(res.status, 202)
-      }
-
-      const trialBlocked = await postJson(user, '/api/v1/jobs/recipe-generate', {
-        sourceText: '超出试用额度',
+  await withEnv({ PRO_DAILY_MEAL_EDIT_SOFT_LIMIT: '2' }, async () => {
+    // 试用期预占两次
+    for (let i = 0; i < 2; i += 1) {
+      const res = await postJson(user, '/api/v1/jobs/recipe-generate', {
+        sourceText: `试用食谱 ${i}`,
         clientRequestId: randomUUID(),
       })
-      assert.equal(trialBlocked.status, 402)
-      const trialErr = (await trialBlocked.json()) as Record<string, unknown>
-      assert.equal(trialErr.code, 'QUOTA_EXCEEDED')
-      assert.equal(trialErr.tier, 'pro')
-      assert.equal(trialErr.isTrial, true)
-      assert.equal(trialErr.limit, 2)
-      assert.equal(trialErr.reserved, 2)
-      assert.equal(trialErr.upgradeRequired, false)
-      assert.match(String(trialErr.message), /300/)
+      assert.equal(res.status, 202)
+    }
 
-      // 转为正式付费后同月立即解锁 300 次
-      await db.update(subscriptions).set({ isTrial: false }).where(eq(subscriptions.id, sub.id))
-      const unlocked = await postJson(user, '/api/v1/jobs/recipe-generate', {
-        sourceText: '转正后第 3 道',
-        clientRequestId: randomUUID(),
-      })
-      assert.equal(unlocked.status, 202)
+    const trial = usageResponseSchema.parse(await (await getUsage(user)).json())
+    assert.equal(trial.limit, 300)
+    assert.equal(trial.reserved, 2)
+    await db.update(subscriptions).set({ isTrial: false }).where(eq(subscriptions.id, sub.id))
+    const unlocked = await postJson(user, '/api/v1/jobs/recipe-generate', {
+      sourceText: '转正后第 3 道',
+      clientRequestId: randomUUID(),
+    })
+    assert.equal(unlocked.status, 202)
 
-      // 先写入一条同日 free tier 的 meal_edit，验证不会计入 Pro 日软上限
-      const { mealId: meal1, snapshotId: snap1 } = await createAnalyzedMeal(user)
-      const { mealId: meal2, snapshotId: snap2 } = await createAnalyzedMeal(user)
-      const { mealId: meal3, snapshotId: snap3 } = await createAnalyzedMeal(user)
-      const { periodKey, dayKey } = getShanghaiWindow()
-      const [seedFreeJob] = await db
-        .insert(aiJobs)
-        .values({
-          userId: user.id,
-          jobType: 'meal_edit',
-          status: 'succeeded',
-          clientRequestId: randomUUID(),
-          inputPayload: { mealId: meal1, baseSnapshotId: snap1, message: '旧免费记录', followUp: null },
-        })
-        .returning()
-      await db.insert(aiUsageLedger).values({
+    // 先写入一条同日 free tier 的 meal_edit，验证不会计入 Pro 日软上限
+    const { mealId: meal1, snapshotId: snap1 } = await createAnalyzedMeal(user)
+    const { mealId: meal2, snapshotId: snap2 } = await createAnalyzedMeal(user)
+    const { mealId: meal3, snapshotId: snap3 } = await createAnalyzedMeal(user)
+    const { periodKey, dayKey } = getShanghaiWindow()
+    const [seedFreeJob] = await db
+      .insert(aiJobs)
+      .values({
         userId: user.id,
-        jobId: seedFreeJob.id,
         jobType: 'meal_edit',
-        targetMealId: meal1,
-        periodKey,
-        dayKey,
-        units: 0,
-        status: 'settled',
-        tier: 'free',
+        status: 'succeeded',
+        clientRequestId: randomUUID(),
+        inputPayload: { mealId: meal1, baseSnapshotId: snap1, message: '旧免费记录', followUp: null },
       })
+      .returning()
+    await db.insert(aiUsageLedger).values({
+      userId: user.id,
+      jobId: seedFreeJob.id,
+      jobType: 'meal_edit',
+      targetMealId: meal1,
+      periodKey,
+      dayKey,
+      units: 0,
+      status: 'settled',
+      tier: 'free',
+    })
 
-      // Pro 语音修改不消耗月池（reserved 仍为 3），允许 2 次后第 3 次返回 429 PRO_MEAL_EDIT_DAILY_LIMIT
-      for (const [mId, sId] of [
-        [meal1, snap1],
-        [meal2, snap2],
-      ] as const) {
-        const editRes = await postJson(user, '/api/v1/jobs/meal-edit', {
-          mealId: mId,
-          baseSnapshotId: sId,
-          message: '调整分量',
-          clientRequestId: randomUUID(),
-        })
-        assert.equal(editRes.status, 202)
-      }
-
-      const usageBeforeLimit = usageResponseSchema.parse(await (await getUsage(user)).json())
-      assert.equal(usageBeforeLimit.reserved, 3)
-      assert.equal(usageBeforeLimit.mealEditDailyUsed, 2)
-      assert.equal(usageBeforeLimit.mealEditDailyLimit, 2)
-
-      const softBlocked = await postJson(user, '/api/v1/jobs/meal-edit', {
-        mealId: meal3,
-        baseSnapshotId: snap3,
-        message: '第 3 次调整',
+    // Pro 语音修改不消耗月池（reserved 仍为 3），允许 2 次后第 3 次返回 429 PRO_MEAL_EDIT_DAILY_LIMIT
+    for (const [mId, sId] of [
+      [meal1, snap1],
+      [meal2, snap2],
+    ] as const) {
+      const editRes = await postJson(user, '/api/v1/jobs/meal-edit', {
+        mealId: mId,
+        baseSnapshotId: sId,
+        message: '调整分量',
         clientRequestId: randomUUID(),
       })
-      assert.equal(softBlocked.status, 429)
-      assert.deepEqual(await softBlocked.json(), {
-        code: 'PRO_MEAL_EDIT_DAILY_LIMIT',
-        message: '今日语音调整已达合理使用上限，明日 0 点恢复',
-        usedToday: 2,
-        dailyLimit: 2,
-        upgradeRequired: false,
-      })
-    },
-  )
+      assert.equal(editRes.status, 202)
+    }
+
+    const usageBeforeLimit = usageResponseSchema.parse(await (await getUsage(user)).json())
+    assert.equal(usageBeforeLimit.reserved, 3)
+    assert.equal(usageBeforeLimit.mealEditDailyUsed, 2)
+    assert.equal(usageBeforeLimit.mealEditDailyLimit, 2)
+
+    const softBlocked = await postJson(user, '/api/v1/jobs/meal-edit', {
+      mealId: meal3,
+      baseSnapshotId: snap3,
+      message: '第 3 次调整',
+      clientRequestId: randomUUID(),
+    })
+    assert.equal(softBlocked.status, 429)
+    assert.deepEqual(await softBlocked.json(), {
+      code: 'PRO_MEAL_EDIT_DAILY_LIMIT',
+      message: '今日语音调整已达合理使用上限，明日 0 点恢复',
+      usedToday: 2,
+      dailyLimit: 2,
+      upgradeRequired: false,
+    })
+  })
 })
 
 // =============================================================================
@@ -792,7 +768,9 @@ test('免费 1 并发 / Pro 5 并发、高并发防超扣、分诊批量预占�
   // 3. 额度竞态防超扣：剩余 2 额度并发发起 5 次请求，仅 2 次成功、3 次 402 QUOTA_EXCEEDED
   const raceUser = await createAccount()
   await grantProSubscription(raceUser, { isTrial: false })
-  await withEnv({ PRO_MONTHLY_AI_QUOTA: '2' }, async () => {
+  await getUsage(raceUser)
+  await db.update(userVouchers).set({ usedUnits: 298 }).where(eq(userVouchers.userId, raceUser.id))
+  {
     const raceBurst = await Promise.all(
       Array.from({ length: 5 }, (_, i) =>
         postJson(raceUser, '/api/v1/jobs/recipe-generate', {
@@ -811,7 +789,7 @@ test('免费 1 并发 / Pro 5 并发、高并发防超扣、分诊批量预占�
     const usage = usageResponseSchema.parse(await (await getUsage(raceUser)).json())
     assert.equal(usage.reserved, 2)
     assert.equal(usage.remaining, 0)
-  })
+  }
 
   // 4. 分诊单菜自动派发预占 1 单位；多菜确认按勾选数量原子校验额度
   const triageUser = await createAccount()
@@ -824,7 +802,9 @@ test('免费 1 并发 / Pro 5 并发、高并发防超扣、分诊批量预占�
     (tx, payload) => enqueueRecipeGenerateJob(queue, tx, payload),
     createMockTriageGenerator(),
   )
-  await withEnv({ PRO_MONTHLY_AI_QUOTA: '2' }, async () => {
+  await getUsage(triageUser)
+  await db.update(userVouchers).set({ usedUnits: 298 }).where(eq(userVouchers.userId, triageUser.id))
+  {
     // 单菜分诊自动派发子任务并预占 1 单位
     const singleRes = await postJson(triageUser, '/api/v1/jobs/recipe-triage', {
       sourceText: '番茄炒蛋做法',
@@ -867,7 +847,7 @@ test('免费 1 并发 / Pro 5 并发、高并发防超扣、分诊批量预占�
     const usage = usageResponseSchema.parse(await (await getUsage(triageUser)).json())
     assert.equal(usage.reserved, 2)
     assert.equal(usage.remaining, 0)
-  })
+  }
 
   // 5. 全局每日安全预算护栏（GLOBAL_DAILY_AI_JOB_LIMIT）返回 503 AI_DAILY_BUDGET_EXCEEDED
   const budgetUser = await createAccount()

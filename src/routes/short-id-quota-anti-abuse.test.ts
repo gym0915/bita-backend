@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { after, afterEach, before, test } from 'node:test'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createApp } from '../app.js'
 import { getBillingConfig } from '../config.js'
@@ -24,6 +24,7 @@ import {
   userIdentities,
   userQuotaAdjustments,
   users,
+  userVouchers,
 } from '../db/schema.js'
 import { computeQuotaIdentityHash } from '../lib/quota-fingerprint.js'
 import { isValidShortId } from '../lib/short-id.js'
@@ -72,6 +73,20 @@ function makeMockAppleToken(sub: string, rawNonce: string, email?: string) {
 async function seedSettledFreeUsage(userId: string, count: number, at = new Date()) {
   const periodKey = formatShanghaiPeriodKey(at)
   const dayKey = formatShanghaiDateKey(at)
+  await getUsageSnapshot(db, userId, at)
+  const [freePack] = await db
+    .select({ id: userVouchers.id })
+    .from(userVouchers)
+    .where(
+      and(
+        eq(userVouchers.userId, userId),
+        eq(userVouchers.sourceKind, 'monthly_reset'),
+        eq(userVouchers.tierScope, 'free'),
+        eq(userVouchers.periodKey, periodKey),
+      ),
+    )
+    .limit(1)
+  assert.ok(freePack, '应已物化当月免费月度包')
   for (let i = 0; i < count; i += 1) {
     const [job] = await db
       .insert(aiJobs)
@@ -86,6 +101,7 @@ async function seedSettledFreeUsage(userId: string, count: number, at = new Date
     await db.insert(aiUsageLedger).values({
       userId,
       jobId: job.id,
+      voucherId: freePack.id,
       jobType: 'recipe_generate',
       periodKey,
       dayKey,
@@ -94,12 +110,19 @@ async function seedSettledFreeUsage(userId: string, count: number, at = new Date
       tier: 'free',
     })
   }
+  await db
+    .update(userVouchers)
+    .set({
+      usedUnits: sql`${userVouchers.usedUnits} + ${count}`,
+      updatedAt: at,
+    })
+    .where(eq(userVouchers.id, freePack.id))
 }
 
 before(async () => {
   const baseUrl = URL.parse(process.env.TEST_DATABASE_URL ?? '')
   if (baseUrl?.pathname !== '/bita_test') throw new Error('请设置 TEST_DATABASE_URL 并指向 bita_test')
-  database = createDatabase(process.env.TEST_DATABASE_URL!)
+  database = createDatabase(baseUrl.href)
   db = database.db
   await migrate(db, { migrationsFolder: 'drizzle' })
 })
@@ -109,6 +132,7 @@ afterEach(async () => {
     const ids = [...trackedUserIds]
     await db.delete(userQuotaAdjustments).where(inArray(userQuotaAdjustments.userId, ids))
     await db.delete(aiUsageLedger).where(inArray(aiUsageLedger.userId, ids))
+    await db.delete(userVouchers).where(inArray(userVouchers.userId, ids))
     await db.delete(subscriptions).where(inArray(subscriptions.userId, ids))
     await db.delete(aiJobs).where(inArray(aiJobs.userId, ids))
     await db.delete(accountDeletionJobs).where(inArray(accountDeletionJobs.userId, ids))
@@ -255,7 +279,7 @@ test('Story 10.2: 注销结转免费额度、同月重登防刷、多次注销�
     assert.equal(res.status, 202)
   }
 
-  // 1. 首次注册：首月加成 +15，共 35 次，user_quota_adjustments 零记录
+  // 1. 首次注册：旧写死首月 +15 已退场，无已发布活动券时仅含免费月度包 20 次，user_quota_adjustments 零记录
   const first = await appleLogin()
   const initialAdjustments = await db
     .select()
@@ -265,9 +289,9 @@ test('Story 10.2: 注销结转免费额度、同月重登防刷、多次注销�
 
   const usage1 = await getUsageSnapshot(db, first.user.userId)
   assert.equal(usage1.baseLimit, 20)
-  assert.equal(usage1.bonusLimit, 15)
-  assert.equal(usage1.limit, 35)
-  assert.equal(usage1.remaining, 35)
+  assert.equal(usage1.bonusLimit, 0)
+  assert.equal(usage1.limit, 20)
+  assert.equal(usage1.remaining, 20)
 
   // 2. 消费 10 次后注销
   await seedSettledFreeUsage(first.user.userId, 10)
@@ -350,8 +374,10 @@ test('Story 10.2: 注销结转免费额度、同月重登防刷、多次注销�
   })
   const proUsage = await getUsageSnapshot(db, fourth.user.userId)
   assert.equal(proUsage.tier, 'pro')
+  assert.equal(proUsage.baseLimit, 300)
+  assert.equal(proUsage.limit, 300)
   assert.equal(proUsage.used, 0)
-  assert.ok(proUsage.remaining > 0)
+  assert.equal(proUsage.remaining, 300)
 
   // 7. 跨月重登：模拟指纹记录停留在上个月，新注册无首月 +15 但享满额 20
   const crossMonthSub = trackAppleSub(`apple-crossmonth-${randomUUID()}`)

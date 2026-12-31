@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用 Drizzle 数据库连接、全量业务表与注销任务表、可选对象存储删除接口及 workerLogger。
+ * [INPUT]: 使用 Drizzle 数据库连接、全量业务表、额度包与注销任务表、营销归档服务、可选对象存储删除接口及 workerLogger。
  * [OUTPUT]: 提供 runAccountDeletionBatch、退避计算与可停止的周期调度器。
- * [POS]: Worker 账号注销异步清理核心。按外键安全顺序清理订阅、交易、额度账本及其他业务表，分批物理删图并收敛账号至 deleted。
+ * [POS]: Worker 账号注销异步清理核心。单事务匿名归档活动券计数并显式物理清理额度包、账本与其余业务表（保留零 PII 限领指纹），分批物理删图并收敛账号至 deleted。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, asc, count, eq, isNull, sql } from 'drizzle-orm'
@@ -27,9 +27,11 @@ import {
   userIdentities,
   userQuotaAdjustments,
   users,
+  userVouchers,
 } from '../db/schema.js'
 import { workerLogger } from '../lib/logger.js'
 import type { ObjectStorage } from '../lib/object-storage.js'
+import { marketingService } from './marketing-service.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
 export type AccountDeletionStorage = Pick<ObjectStorage, 'deleteObject'>
@@ -135,7 +137,7 @@ async function renewLease(db: Database, job: ClaimedDeletionJob, now: Date) {
   job.leaseUntil = leaseUntil
 }
 
-async function cleanupBusinessTables(db: Database, job: ClaimedDeletionJob) {
+async function cleanupBusinessTables(db: Database, job: ClaimedDeletionJob, now: Date) {
   const { userId } = job
   await db.transaction(async (tx) => {
     const [owned] = await tx
@@ -151,13 +153,18 @@ async function cleanupBusinessTables(db: Database, job: ClaimedDeletionJob) {
       .where(eq(mealNutritionAnalyses.userId, userId))
     await tx.update(aiJobs).set({ parentJobId: null, retryOfJobId: null }).where(eq(aiJobs.userId, userId))
 
+    // 阶段 A-1：先按 campaign_id 匿名归档待删活动券及账本计数（与物理删除同事务，重试天然幂等）。
+    await marketingService.archiveDeletedUserCampaignVouchersInTx(tx, userId, now)
+
     await tx.delete(pushOutbox).where(eq(pushOutbox.userId, userId))
     await tx.delete(promptInvocations).where(eq(promptInvocations.userId, userId))
     await tx.delete(mealEdits).where(eq(mealEdits.userId, userId))
     await tx.delete(mealNutritionAnalyses).where(eq(mealNutritionAnalyses.userId, userId))
     await tx.delete(meals).where(eq(meals.userId, userId))
     await tx.delete(recipes).where(eq(recipes.userId, userId))
+    // 阶段 A-2/3：先删用量账本，再显式物理删除额度包（users 软删除不触发 CASCADE），保留 campaign_identity_claims。
     await tx.delete(aiUsageLedger).where(eq(aiUsageLedger.userId, userId))
+    await tx.delete(userVouchers).where(eq(userVouchers.userId, userId))
     await tx.delete(userQuotaAdjustments).where(eq(userQuotaAdjustments.userId, userId))
     await tx.delete(appStoreTransactions).where(eq(appStoreTransactions.userId, userId))
     await tx.delete(subscriptions).where(eq(subscriptions.userId, userId))
@@ -288,7 +295,7 @@ async function processSingleJob(
 ) {
   let errorCode: AccountDeletionErrorCode = 'DATA_CLEANUP_FAILED'
   try {
-    await cleanupBusinessTables(db, job)
+    await cleanupBusinessTables(db, job, clock())
     errorCode = 'MEDIA_STORAGE_DELETE_FAILED'
     await cleanupMediaAssets(db, job, storage, clock, signal)
     errorCode = 'FINALIZE_FAILED'

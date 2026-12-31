@@ -1,15 +1,22 @@
 /**
- * [INPUT]: 使用订阅配置和账号订阅快照。
- * [OUTPUT]: 提供 getEntitlements 和 EntitlementSnapshot。
+ * [INPUT]: 使用月度额度规则、订阅配置和账号订阅快照。
+ * [OUTPUT]: 解析订阅策略，公开权益快照附带当月规则。
  * [POS]: 交易同步、权益查询与任务预占共用同一档位判定。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+
 import { getBillingConfig } from '../config.js'
 import { AppError } from '../lib/errors.js'
+import { formatShanghaiPeriodKey } from '../lib/usage-config.js'
 import { readSubscriptions } from '../repositories/entitlement-repository.js'
+import { resolveMonthlyRule } from '../repositories/voucher-repository.js'
 
 export type EntitlementSnapshot = Awaited<ReturnType<typeof getEntitlements>>
-export async function getEntitlements(db: Parameters<typeof readSubscriptions>[0], userId: string, now = new Date()) {
+export async function getSubscriptionPolicy(
+  db: Parameters<typeof readSubscriptions>[0],
+  userId: string,
+  now = new Date(),
+) {
   const c = getBillingConfig()
   const rows = await readSubscriptions(db, userId, c.APPLE_BILLING_ENVIRONMENT)
   const account = rows[0]
@@ -41,17 +48,18 @@ export async function getEntitlements(db: Parameters<typeof readSubscriptions>[0
       maxActiveRecipeJobs: pro ? c.PRO_MAX_ACTIVE_RECIPE_JOBS : c.FREE_MAX_ACTIVE_RECIPE_JOBS,
       maxRecipeSelectionCount: pro ? c.PRO_MAX_RECIPE_SELECTION : c.FREE_MAX_RECIPE_SELECTION,
       maxMealPhotoBurstCount: pro ? c.PRO_MAX_MEAL_PHOTO_BURST : c.FREE_MAX_MEAL_PHOTO_BURST,
-      monthlyAiQuota: pro
-        ? isTrial
-          ? c.PRO_TRIAL_AI_QUOTA
-          : c.PRO_MONTHLY_AI_QUOTA
-        : enabled
-          ? c.FREE_MONTHLY_AI_QUOTA
-          : 0,
-      firstMonthBonusQuota: !pro && enabled ? c.FREE_FIRST_MONTH_BONUS_QUOTA : 0,
       freeMealEditBonusPerMeal: !pro && enabled ? c.FREE_MEAL_EDIT_BONUS_PER_MEAL : 0,
       proDailyMealEditSoftLimit: pro ? c.PRO_DAILY_MEAL_EDIT_SOFT_LIMIT : null,
     },
     features: { nutritionStatsScope: pro ? 'full_history' : 'today_only', plateSkins: pro ? 'all' : 'basic' },
   }
+}
+
+export async function getEntitlements(db: Parameters<typeof readSubscriptions>[0], userId: string, now = new Date()) {
+  const policy = await getSubscriptionPolicy(db, userId, now)
+  const monthlyAiQuota =
+    policy.tier === 'pro' || policy.freeAiEnabled
+      ? (await resolveMonthlyRule(db, policy.tier, formatShanghaiPeriodKey(now))).monthlyUnits
+      : 0
+  return { ...policy, limits: { ...policy.limits, monthlyAiQuota, firstMonthBonusQuota: 0 } }
 }

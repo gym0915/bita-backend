@@ -190,6 +190,13 @@
       "when": 1798712617319,
       "tag": "0026_require_plain_plate_id",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798737150246,
+      "tag": "0027_marketing_vouchers",
+      "breakpoints": true
     }
   ]
 }

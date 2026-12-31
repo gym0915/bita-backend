@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 使用 Drizzle 连接、账号注销任务与账号相关业务表，复用设备全量停用函数。
- * [OUTPUT]: 提供身份查询、单事务不可逆注销隔离入队与注销任务进度查询。
+ * [INPUT]: 使用 Drizzle 连接、账号注销任务、额度包与账号相关业务表，复用设备全量停用函数。
+ * [OUTPUT]: 提供身份查询、仅统计免费月度包消耗的注销防刷结转、单事务不可逆注销隔离入队与注销任务进度查询。
  * [POS]: 账号注销业务层访问 PostgreSQL 的唯一入口，与异步清理 Worker 通过 account_deletion_jobs 衔接。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,6 +17,7 @@ import {
   userIdentities,
   userQuotaAdjustments,
   users,
+  userVouchers,
 } from '../db/schema.js'
 import { computeQuotaIdentityHash, resolveQuotaFingerprintSecret } from '../lib/quota-fingerprint.js'
 import { formatShanghaiPeriodKey } from '../lib/usage-config.js'
@@ -85,12 +86,17 @@ export function createAccountDeletionRepository(db: Database, options: AccountDe
                 used: sql<number>`coalesce(sum(${aiUsageLedger.units}), 0)::int`,
               })
               .from(aiUsageLedger)
+              .innerJoin(userVouchers, eq(aiUsageLedger.voucherId, userVouchers.id))
               .where(
                 and(
                   eq(aiUsageLedger.userId, input.userId),
                   eq(aiUsageLedger.periodKey, periodKey),
                   eq(aiUsageLedger.tier, 'free'),
                   inArray(aiUsageLedger.status, ['reserved', 'settled']),
+                  eq(userVouchers.userId, input.userId),
+                  eq(userVouchers.sourceKind, 'monthly_reset'),
+                  eq(userVouchers.tierScope, 'free'),
+                  eq(userVouchers.periodKey, periodKey),
                 ),
               )
             const [carryoverRow] = await tx

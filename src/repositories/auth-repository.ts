@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用 Drizzle 连接及账号、会话与接管凭证表。
- * [OUTPUT]: 按 Apple 主体建号，查询身份和会话，按统一锁序执行会话变更与设备停用。
- * [POS]: 认证业务访问 PostgreSQL 的入口。
+ * [INPUT]: 使用 Drizzle 连接、账号/会话/接管凭证/反滥用表及营销注册发券服务。
+ * [OUTPUT]: 按 Apple 与开发主体原子建号并触发新客发券与注销重登结转，查询身份和会话，按统一锁序执行会话变更与设备停用。
+ * [POS]: 认证业务访问 PostgreSQL 的入口，Web/iOS Apple 注册与 CLI 建号共用建号发券事务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, eq, gt, isNull, sql } from 'drizzle-orm'
@@ -20,6 +20,7 @@ import { apiLogger } from '../lib/logger.js'
 import { computeQuotaIdentityHash, resolveQuotaFingerprintSecret } from '../lib/quota-fingerprint.js'
 import { generateShortId, SHORT_ID_MAX_INSERT_ATTEMPTS } from '../lib/short-id.js'
 import { formatShanghaiPeriodKey } from '../lib/usage-config.js'
+import { type MarketingService, marketingService } from '../services/marketing-service.js'
 
 const devProvider = 'dev_password'
 type Database = ReturnType<typeof createDatabase>['db']
@@ -145,6 +146,7 @@ export type AuthRepositoryOptions = {
   jwtSecret?: string
   generateShortId?: () => string
   now?: () => Date
+  marketingService?: Pick<MarketingService, 'onUserRegisteredInTx'>
 }
 
 function getPgErrorCause(error: unknown): { code?: string; constraint?: string } | undefined {
@@ -156,18 +158,14 @@ async function applyReentryQuotaAdjustments(
   tx: Transaction,
   input: {
     userId: string
-    provider: 'apple' | 'dev_password'
-    providerSubject: string
-    fingerprintSecret: string | undefined
+    identityHash: string
     now: Date
   },
 ) {
-  if (!input.fingerprintSecret) return
-  const identityHash = computeQuotaIdentityHash(input.provider, input.providerSubject, input.fingerprintSecret)
   const [fingerprint] = await tx
     .select()
     .from(quotaIdentityFingerprints)
-    .where(eq(quotaIdentityFingerprints.identityHash, identityHash))
+    .where(eq(quotaIdentityFingerprints.identityHash, input.identityHash))
     .limit(1)
   if (!fingerprint) return
 
@@ -196,9 +194,40 @@ async function applyReentryQuotaAdjustments(
   }
 }
 
+async function finalizeNewUserRegistrationInTx(
+  tx: Transaction,
+  input: {
+    userId: string
+    provider: 'apple' | 'dev_password'
+    providerSubject: string
+    fingerprintSecret: string | undefined
+    now: Date
+    marketing: Pick<MarketingService, 'onUserRegisteredInTx'>
+  },
+) {
+  const identityHash = input.fingerprintSecret
+    ? computeQuotaIdentityHash(input.provider, input.providerSubject, input.fingerprintSecret)
+    : null
+
+  if (identityHash) {
+    await applyReentryQuotaAdjustments(tx, {
+      userId: input.userId,
+      identityHash,
+      now: input.now,
+    })
+  }
+
+  await input.marketing.onUserRegisteredInTx(tx, {
+    userId: input.userId,
+    identityHash,
+    now: input.now,
+  })
+}
+
 export function createAuthRepository(db: Database, options: AuthRepositoryOptions = {}) {
   const nextShortId = options.generateShortId ?? generateShortId
   const nowFn = options.now ?? (() => new Date())
+  const registrationMarketing = options.marketingService ?? marketingService
   const fingerprintSecret =
     options.quotaFingerprintSecret || options.jwtSecret
       ? resolveQuotaFingerprintSecret({
@@ -253,12 +282,13 @@ export function createAuthRepository(db: Database, options: AuthRepositoryOption
           await tx
             .insert(userIdentities)
             .values({ userId: user.id, provider: 'apple', providerSubject: sub, ...details })
-          await applyReentryQuotaAdjustments(tx, {
+          await finalizeNewUserRegistrationInTx(tx, {
             userId: user.id,
             provider: 'apple',
             providerSubject: sub,
             fingerprintSecret,
             now: nowFn(),
+            marketing: registrationMarketing,
           })
         })
         return { userId: created.id }
@@ -283,12 +313,13 @@ export function createAuthRepository(db: Database, options: AuthRepositoryOption
         await tx
           .insert(userIdentities)
           .values({ userId: user.id, provider: devProvider, providerSubject: account, passwordHash })
-        await applyReentryQuotaAdjustments(tx, {
+        await finalizeNewUserRegistrationInTx(tx, {
           userId: user.id,
           provider: devProvider,
           providerSubject: account,
           fingerprintSecret,
           now: nowFn(),
+          marketing: registrationMarketing,
         })
       })
       return { userId: created.id, shortId: created.shortId, account }
