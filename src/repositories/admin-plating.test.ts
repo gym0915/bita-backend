@@ -1,18 +1,30 @@
 /**
- * [INPUT]: 使用 bita_test 数据库、Drizzle 迁移与运营后台三组仓储（管理员认证、摆盘素材、用户每日活跃）。
- * [OUTPUT]: 在真实 PostgreSQL 上验证 0022/0023 迁移、管理员会话、摆盘三图素材唯一约束与模糊搜索、日活 ON CONFLICT 幂等及上海时区统计与分页列表 SQL。
+ * [INPUT]: 使用 bita_test 数据库、Drizzle 迁移与运营后台仓储（管理员认证、摆盘素材、用户每日活跃、模型统计）。
+ * [OUTPUT]: 验证模型统计时间边界与筛选 SQL。在真实 PostgreSQL 上验证 0022/0023 迁移、管理员会话、摆盘三图素材唯一约束与模糊搜索、日活 ON CONFLICT 幂等及上海时区统计与分页列表 SQL。
  * [POS]: 运营后台数据访问层的真实数据库集成测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, test } from 'node:test'
 import { eq, inArray } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createDatabase } from '../db/client.js'
-import { adminUsers, platingAssets, userDailyActivity, userIdentities, users } from '../db/schema.js'
+import {
+  adminUsers,
+  aiJobs,
+  platingAssets,
+  promptInvocations,
+  userDailyActivity,
+  userIdentities,
+  users,
+} from '../db/schema.js'
 import { AppError } from '../lib/errors.js'
+import { modelQuery } from '../schemas/model-analytics.js'
+import { createModelAnalyticsService } from '../services/model-analytics-service.js'
 import { createAdminAuthRepository } from './admin-auth-repository.js'
+import { createModelAnalyticsRepository } from './model-analytics-repository.js'
 import { createPlatingAssetRepository } from './plating-asset-repository.js'
 import { createUserActivityRepository } from './user-activity-repository.js'
 
@@ -235,4 +247,48 @@ test('user_daily_activity 幂等写入、上海自然日留存聚合与用户分
   assert.equal(byId.get(u3)?.registeredDate, '2026-12-31')
   assert.equal(byId.get(u3)?.account, `dev_u3_${tag}`)
   assert.equal(byId.get(u3)?.activeDaysAfterRegister, 0)
+})
+
+test('模型调用按上海零点左闭右开，跨日合并小时并筛选状态和类型', async (t) => {
+  const userId = randomUUID()
+  const jobId = randomUUID()
+  await db.insert(users).values({ id: userId, displayName: '统计测试' })
+  t.after(async () => {
+    await db.delete(aiJobs).where(eq(aiJobs.id, jobId))
+    await db.delete(users).where(eq(users.id, userId))
+  })
+  await db
+    .insert(aiJobs)
+    .values({ id: jobId, userId, jobType: 'recipe_generate', clientRequestId: randomUUID(), inputPayload: {} })
+  const times = ['2098-12-30T15:59:59.999Z', '2098-12-30T16:00:00Z', '2098-12-31T15:59:59.999Z', '2098-12-31T16:00:00Z']
+  await db.insert(promptInvocations).values(
+    times.map((at, i) => ({
+      userId,
+      jobId,
+      jobType: i === 2 ? 'meal_edit' : 'recipe_generate',
+      attemptNumber: i + 1,
+      provider: 'mock',
+      model: 'mock',
+      promptVersion: 'test',
+      latencyMs: 1,
+      createdAt: new Date(at),
+      status: i === 2 ? ('failed' as const) : ('succeeded' as const),
+    })),
+  )
+  const analytics = createModelAnalyticsService(
+    createModelAnalyticsRepository(db),
+    () => new Date('2098-12-30T16:00:00Z'),
+  )
+  const get = (input: Record<string, string>) => analytics(modelQuery.parse({ range: 'today', ...input }))
+  const today = await get({})
+  assert.equal(today.summary.totalCalls, 2)
+  assert.equal(today.hourly[0]?.succeeded, 1)
+  assert.equal(today.hourly[23]?.failed, 1)
+  assert.equal((await get({ range: 'yesterday' })).summary.totalCalls, 1)
+  assert.equal((await get({ range: '7d' })).hourly[23]?.total, 2)
+  assert.equal((await get({ status: 'failed' })).summary.totalCalls, 1)
+  assert.equal((await get({ status: 'succeeded' })).summary.topJobType, 'recipe_generate')
+  assert.equal((await get({ jobTypes: 'meal_edit' })).summary.totalCalls, 1)
+  assert.equal((await get({ jobTypes: 'meal_edit,recipe_generate' })).summary.totalCalls, 2)
+  assert.equal((await get({ jobTypes: 'meal_edit', status: 'succeeded' })).summary.totalCalls, 0)
 })

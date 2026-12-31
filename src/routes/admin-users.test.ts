@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 使用 Hono、运营后台用户路由、用户活跃服务、认证中间件及内存仓储替身。
- * [OUTPUT]: 验证 API 鉴权当日去重与跨日重置、活跃写入失败不阻塞登录/刷新/鉴权，以及用户统计聚合与分页列表契约。
+ * [INPUT]: 使用 Hono、运营后台用户与模型统计路由、用户活跃服务、认证中间件及内存仓储替身。
+ * [OUTPUT]: 验证模型统计鉴权、窗口和时段分布。验证 API 鉴权当日去重与跨日重置、活跃写入失败不阻塞登录/刷新/鉴权，以及用户统计聚合与分页列表契约。
  * [POS]: 不依赖外部数据库的实时活跃埋点与用户运营看板单元测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
@@ -14,9 +15,12 @@ import { createAuthMiddleware } from '../middleware/auth-middleware.js'
 import { handleError } from '../middleware/error-handler.js'
 import type { UserActivityRepository } from '../repositories/user-activity-repository.js'
 import { ADMIN_SESSION_COOKIE_NAME, type UserActivitySource } from '../schemas/admin.js'
+import { modelQuery, modelTypes } from '../schemas/model-analytics.js'
 import type { AdminAuthService } from '../services/admin-auth-service.js'
 import { type AuthService, createAuthService } from '../services/auth-service.js'
+import { createModelAnalyticsService } from '../services/model-analytics-service.js'
 import { createUserActivityService } from '../services/user-activity-service.js'
+import { createAdminAnalyticsRoutes } from './admin-analytics-routes.js'
 import { createAdminUserRoutes } from './admin-user-routes.js'
 
 const VALID_ADMIN_TOKEN = 'valid-admin-token'
@@ -364,4 +368,100 @@ test('运营后台用户统计聚合、补齐空日、次日留存计算与分�
   assert.equal(listBody.items[0]?.returnedAfterRegister, true)
   assert.equal(listBody.items[1]?.activeDaysAfterRegister, 0)
   assert.equal(listBody.items[1]?.returnedAfterRegister, false)
+})
+
+test('模型统计校验管理员和查询，按上海自然日返回完整空态', async () => {
+  const app = new Hono()
+  app.onError(handleError)
+  const analytics = createModelAnalyticsService(
+    async ({ jobTypes, status }) => {
+      assert.deepEqual(jobTypes, modelTypes)
+      assert.equal(status, 'all')
+      return []
+    },
+    () => new Date('2026-12-30T16:00:00Z'),
+  )
+  app.route('/api/admin/v1', createAdminAnalyticsRoutes(createMockAdminAuth(), analytics))
+  const path = '/api/admin/v1/analytics/model-invocations'
+  const request = (params: string) =>
+    app.request(path + params, { headers: { Cookie: `${ADMIN_SESSION_COOKIE_NAME}=${VALID_ADMIN_TOKEN}` } })
+  assert.equal((await app.request(path)).status, 401)
+  for (const params of ['?range=1d', '?status=done', '?jobTypes=meal_edit,bad']) {
+    const response = await request(params)
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).code, 'VALIDATION_ERROR')
+  }
+  for (const [params, range, start, end] of [
+    ['', '7d', '2026-12-25', '2027-01-01'],
+    ['?range=today&jobTypes=', 'today', '2026-12-31', '2027-01-01'],
+    ['?range=yesterday', 'yesterday', '2026-12-30', '2026-12-31'],
+    ['?range=30d', '30d', '2026-12-02', '2027-01-01'],
+  ] as const) {
+    const response = await request(params)
+    assert.equal(response.status, 200)
+    const data = (await response.json()) as Awaited<ReturnType<typeof analytics>>
+    assert.equal(data.timezone, 'Asia/Shanghai')
+    assert.equal(data.range, range)
+    assert.equal(data.startAt, `${start}T00:00:00+08:00`)
+    assert.equal(data.endAt, `${end}T00:00:00+08:00`)
+    assert.deepEqual(data.summary, {
+      totalCalls: 0,
+      succeededCalls: 0,
+      failedCalls: 0,
+      successRate: null,
+      peakHour: null,
+      peakHourLabel: null,
+      peakHourCalls: 0,
+      topJobType: null,
+      topJobTypeCalls: 0,
+    })
+    assert.equal(data.hourly.length, 24)
+    assert.equal(data.periods.length, 6)
+    for (const item of [...data.hourly, ...data.periods]) {
+      assert.deepEqual([item.total, item.ratio, item.succeeded, item.failed, item.successRate], [0, 0, 0, 0, null])
+      assert.deepEqual(Object.keys(item.byType), modelTypes)
+      assert.ok(Object.values(item.byType).every((n) => n === 0))
+    }
+  }
+})
+
+test('模型统计按固定时段汇总全天调用，峰值并列取最早小时', async () => {
+  const analytics = createModelAnalyticsService(async () =>
+    Array.from({ length: 24 }, (_, hour) => ({
+      hour,
+      jobType: hour % 2 ? 'meal_edit' : 'recipe_generate',
+      status: hour % 2 ? 'failed' : 'succeeded',
+      calls: 1,
+    })),
+  )
+  const data = await analytics(modelQuery.parse({}))
+  assert.deepEqual(
+    data.hourly.map((h) => h.hour),
+    Array.from({ length: 24 }, (_, i) => i),
+  )
+  assert.equal(data.hourly[23]?.rangeLabel, '23:00 - 24:00')
+  assert.deepEqual(
+    data.periods.map((p) => [p.key, p.total, p.succeeded, p.failed, p.byType.meal_edit]),
+    [
+      ['dawn', 6, 3, 3, 3],
+      ['breakfast', 4, 2, 2, 2],
+      ['lunch', 4, 2, 2, 2],
+      ['afternoon', 3, 2, 1, 1],
+      ['dinner', 4, 2, 2, 2],
+      ['night', 3, 1, 2, 2],
+    ],
+  )
+  assert.equal(data.periods[0]?.ratio, 0.25)
+  assert.equal(data.periods[3]?.successRate, 0.6667)
+  assert.deepEqual(data.summary, {
+    totalCalls: 24,
+    succeededCalls: 12,
+    failedCalls: 12,
+    successRate: 0.5,
+    peakHour: 0,
+    peakHourLabel: '00:00 - 01:00',
+    peakHourCalls: 1,
+    topJobType: 'recipe_generate',
+    topJobTypeCalls: 12,
+  })
 })

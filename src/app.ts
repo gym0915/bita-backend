@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用数据库、AI 任务入队、超时阈值、认证与运营后台配置、指标收集器和可选对象存储。
- * [OUTPUT]: 组装 requestId 追踪、结构化日志、限流与请求体体积上限、C 端鉴权/目录/业务路由、运营后台认证/摆盘素材/用户统计路由、指标与健康检查路由。
+ * [OUTPUT]: 组装 requestId 追踪、结构化日志、限流与请求体体积上限、C 端鉴权/目录/业务路由、运营后台认证/摆盘素材/用户统计/模型统计路由、指标与健康检查路由。
  * [POS]: HTTP 入口为各业务服务注入仓储、指标回调与超时懒判定。日志只记录注册路径、状态码、账号与耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -33,10 +33,12 @@ import { createDeviceRepository } from './repositories/device-repository.js'
 import { createJobRepository, type EnqueueAiJob, type EnqueueRecipeJob } from './repositories/job-repository.js'
 import { createMealRepository } from './repositories/meal-repository.js'
 import { createMediaRepository } from './repositories/media-repository.js'
+import { createModelAnalyticsRepository } from './repositories/model-analytics-repository.js'
 import { createPlatingAssetRepository } from './repositories/plating-asset-repository.js'
 import { createSyncRepository } from './repositories/sync-repository.js'
 import { createUserActivityRepository } from './repositories/user-activity-repository.js'
 import { createAccountDeletionRoutes } from './routes/account-deletion-routes.js'
+import { createAdminAnalyticsRoutes } from './routes/admin-analytics-routes.js'
 import { createAdminAuthRoutes } from './routes/admin-auth-routes.js'
 import { createAdminPlatingAssetRoutes } from './routes/admin-plating-asset-routes.js'
 import { createAdminUserRoutes } from './routes/admin-user-routes.js'
@@ -59,6 +61,7 @@ import { createJobService } from './services/job-service.js'
 import { createJobTimeoutSweeper } from './services/job-timeout-sweeper.js'
 import { createMealService } from './services/meal-service.js'
 import { createMediaObjectCleanup, createMediaService } from './services/media-service.js'
+import { createModelAnalyticsService } from './services/model-analytics-service.js'
 import { createPlatingAssetService } from './services/plating-asset-service.js'
 import { createSyncService } from './services/sync-service.js'
 import { createUserActivityService } from './services/user-activity-service.js'
@@ -257,6 +260,10 @@ export function createApp({
     }),
   )
   app.route('/api/admin/v1', createAdminPlatingAssetRoutes(adminAuth, platingAssets))
+  app.route(
+    '/api/admin/v1',
+    createAdminAnalyticsRoutes(adminAuth, createModelAnalyticsService(createModelAnalyticsRepository(db))),
+  )
   app.route('/api/admin/v1', createAdminUserRoutes(adminAuth, userActivity))
 
   return app
