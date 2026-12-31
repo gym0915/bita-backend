@@ -338,7 +338,7 @@ test('Story 10.2: 注销结转免费额度、同月重登防刷、多次注销�
   await db.insert(subscriptions).values({
     userId: fourth.user.userId,
     provider: 'apple',
-    environment: 'sandbox',
+    environment: 'production',
     originalTransactionId: `orig-${randomUUID()}`,
     latestTransactionId: `tx-${randomUUID()}`,
     productId: 'com.guqinghua.bita.pro.monthly',
