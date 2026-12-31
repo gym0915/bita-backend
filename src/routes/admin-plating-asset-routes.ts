@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用管理员鉴权中间件、摆盘素材 Zod 校验契约和摆盘素材服务。
- * [OUTPUT]: 注册运营后台摆盘素材上传签名、素盘维护、器物发布、搜索筛选列表和图片/状态更新接口。
+ * [OUTPUT]: 注册运营后台摆盘素材上传签名、素盘维护、绑定素盘的器物发布、搜索筛选列表和图片/状态更新接口。
  * [POS]: 挂载于 /api/admin/v1 入口，所有接口均要求有效管理员会话 Cookie。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

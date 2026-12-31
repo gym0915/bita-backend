@@ -183,6 +183,13 @@
       "when": 1798711343672,
       "tag": "0025_plain_plates",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798712617319,
+      "tag": "0026_require_plain_plate_id",
+      "breakpoints": true
     }
   ]
 }

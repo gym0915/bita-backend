@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test 数据库、Drizzle 迁移与运营后台仓储（管理员认证、摆盘素材、用户每日活跃、模型统计）。
- * [OUTPUT]: 验证模型统计时间边界与筛选 SQL。在真实 PostgreSQL 上验证 素盘联查与引用保护、管理员会话、摆盘三图素材唯一约束与模糊搜索、日活 ON CONFLICT 幂等及上海时区统计与分页列表 SQL。
+ * [OUTPUT]: 验证模型统计时间边界与筛选 SQL。在真实 PostgreSQL 上验证 素盘非空外键、联查与引用保护、管理员会话、摆盘三图素材唯一约束与模糊搜索、日活 ON CONFLICT 幂等及上海时区统计与分页列表 SQL。
  * [POS]: 运营后台数据访问层的真实数据库集成测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, test } from 'node:test'
-import { eq, inArray } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createDatabase } from '../db/client.js'
 import {
@@ -97,7 +97,20 @@ test('admin_users / admin_sessions 与 plating_assets 仓储在真实 PostgreSQL
   const code = `vessel_test_${suffix}`
   const uploadedAt = new Date('2026-12-30T09:50:00Z')
   const publishedAt = new Date('2026-12-30T10:00:00Z')
+  const plate = await platingRepo.createPlain({
+    code: 'plate_' + suffix,
+    name: '素盘',
+    createdBy: createdAdmin.id,
+    objectKey: 'plain.png',
+    imageUrl: 'https://example.com/plain.png',
+    sha256: 'a'.repeat(64),
+    mimeType: 'image/png',
+    byteSize: 30,
+    width: 20,
+    height: 20,
+  })
   const createdAsset = await platingRepo.create({
+    plainPlateId: plate.id,
     code,
     name: '青花瓷盘',
     nameEn: 'Porcelain_Plate',
@@ -110,9 +123,6 @@ test('admin_users / admin_sessions 与 plating_assets 仓储在真实 PostgreSQL
     byteSize: 12345,
     width: 512,
     height: 512,
-    plainObjectKey: `plating/plain/${'3'.repeat(16)}.png`,
-    plainImageUrl: `/api/v1/catalog/assets/plating/plain/${'3'.repeat(16)}.png`,
-    plainSha256: '3'.repeat(64),
     textureObjectKey: `plating/texture/${'4'.repeat(16)}.png`,
     textureImageUrl: `/api/v1/catalog/assets/plating/texture/${'4'.repeat(16)}.png`,
     textureSha256: '4'.repeat(64),
@@ -123,7 +133,7 @@ test('admin_users / admin_sessions 与 plating_assets 仓储在真实 PostgreSQL
   })
   createdAssetIds.push(createdAsset.id)
   assert.equal(createdAsset.kind, 'complete_plate')
-  assert.equal(createdAsset.plainSha256, '3'.repeat(64))
+  assert.equal(createdAsset.plainSha256, plate.sha256)
   assert.equal(createdAsset.textureSha256, '4'.repeat(64))
   assert.equal(createdAsset.uploadedAt.toISOString(), uploadedAt.toISOString())
   assert.equal(createdAsset.publishedAt?.toISOString(), publishedAt.toISOString())
@@ -138,6 +148,7 @@ test('admin_users / admin_sessions 与 plating_assets 仓储在真实 PostgreSQL
   await assert.rejects(
     () =>
       platingRepo.create({
+        plainPlateId: plate.id,
         code,
         name: '重复盘',
         objectKey: 'plating/complete/dup.png',
@@ -151,24 +162,15 @@ test('admin_users / admin_sessions 与 plating_assets 仓储在真实 PostgreSQL
     (err: unknown) => err instanceof AppError && err.code === 'PLATING_ASSET_CODE_CONFLICT',
   )
 
-  assert.equal(foundByCode[0]?.plainPlate, null)
-  const plate = await platingRepo.createPlain({
-    code: 'plate_' + suffix,
-    name: '素盘',
-    createdBy: createdAdmin.id,
-    objectKey: 'plain.png',
-    imageUrl: 'https://example.com/plain.png',
-    sha256: 'a'.repeat(64),
-    mimeType: 'image/png',
-    byteSize: 30,
-    width: 20,
-    height: 20,
-  })
-  await platingRepo.update(createdAsset.id, { plainPlateId: plate.id })
+  assert.equal(foundByCode[0]?.plainPlate.id, plate.id)
+  await assert.rejects(
+    db.execute(sql`UPDATE plating_assets SET plain_plate_id = NULL WHERE id = ${createdAsset.id}`),
+    (error: unknown) => error instanceof Error && (error.cause as { code?: string })?.code === '23502',
+  )
   assert.equal((await platingRepo.listPlain({ q: suffix, status: 'active' }))[0]?.vesselCount, 1)
   await assert.rejects(db.delete(plainPlates).where(eq(plainPlates.id, plate.id)))
   await platingRepo.updatePlain(plate.id, { shape: 'oval', status: 'retired' })
-  assert.equal((await platingRepo.list({ q: suffix }))[0]?.plainPlate?.shape, 'oval')
+  assert.equal((await platingRepo.list({ q: suffix }))[0]?.plainPlate.shape, 'oval')
   await assert.rejects(platingRepo.update(createdAsset.id, { plainPlateId: plate.id }), AppError)
   await assert.rejects(platingRepo.update(createdAsset.id, { plainPlateId: randomUUID() }), AppError)
   const updated = await platingRepo.update(createdAsset.id, {

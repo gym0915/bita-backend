@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono、摆盘素材运营路由、C 端目录与代理路由、摆盘素材服务与内存仓储/存储替身。
- * [OUTPUT]: 验证槽位上传签名、素盘共享与器物发布、关键词搜索、图片替换与上下架时间、C 端 ETag/304 目录及本地只读图片代理与路径穿越防护。
+ * [OUTPUT]: 验证槽位上传签名、素盘必选与器物发布、关键词搜索、图片替换与上下架时间、C 端 ETag/304 目录及本地只读图片代理与路径穿越防护。
  * [POS]: 不依赖外部数据库与 OSS 的摆盘素材全链路单元测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -95,6 +95,8 @@ function createInMemoryPlatingAssetRepository(): PlatingAssetRepository & { rows
       if (rows.some((row) => row.code === values.code)) {
         throw new AppError('PLATING_ASSET_CODE_CONFLICT')
       }
+      const plainPlate = plates.find((item) => item.id === values.plainPlateId)
+      if (plainPlate?.status !== 'active') throw new AppError('VALIDATION_ERROR')
       seq += 1
       const fallbackNow = new Date(Date.UTC(2026, 11, 30, 10, 0, seq))
       const created: PlatingAssetRecord = {
@@ -114,11 +116,11 @@ function createInMemoryPlatingAssetRepository(): PlatingAssetRepository & { rows
         byteSize: values.byteSize,
         width: values.width,
         height: values.height,
-        plainPlateId: values.plainPlateId ?? null,
-        plainPlate: plates.find((item) => item.id === values.plainPlateId),
-        plainObjectKey: values.plainObjectKey ?? null,
-        plainImageUrl: values.plainImageUrl ?? null,
-        plainSha256: values.plainSha256 ?? null,
+        plainPlateId: values.plainPlateId,
+        plainPlate,
+        plainObjectKey: plainPlate.objectKey,
+        plainImageUrl: plainPlate.imageUrl,
+        plainSha256: plainPlate.sha256,
         textureObjectKey: values.textureObjectKey ?? null,
         textureImageUrl: values.textureImageUrl ?? null,
         textureSha256: values.textureSha256 ?? null,
@@ -166,7 +168,7 @@ function createInMemoryPlatingAssetRepository(): PlatingAssetRepository & { rows
   }
 }
 
-test('素盘共享与器物发布、槽位上传签名、关键词筛选、图片替换、上下架与 C 端 ETag/304 及本地代理读图', async () => {
+test('素盘必选与器物发布、槽位上传签名、关键词筛选、图片替换、上下架与 C 端 ETag/304 及本地代理读图', async () => {
   let currentTime = new Date('2026-12-30T10:00:00.000Z')
   const repo = createInMemoryPlatingAssetRepository()
   const storageCalls: Array<{ objectKey: string; contentType: string; contentLength: number }> = []

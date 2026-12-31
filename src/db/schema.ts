@@ -863,7 +863,9 @@ export const platingAssets = pgTable(
     byteSize: integer('byte_size').notNull(),
     width: integer('width').notNull(),
     height: integer('height').notNull(),
-    plainPlateId: uuid('plain_plate_id').references(() => plainPlates.id, { onDelete: 'restrict' }),
+    plainPlateId: uuid('plain_plate_id')
+      .notNull()
+      .references(() => plainPlates.id, { onDelete: 'restrict' }),
     plainObjectKey: text('plain_object_key'),
     plainImageUrl: text('plain_image_url'),
     plainSha256: text('plain_sha256'),

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖摆盘素材仓储、公共对象存储适配器及摆盘素材契约。
- * [OUTPUT]: 提供槽位预签名上传、素盘维护、器物继承与发布、搜索筛选、图片替换与上下架更新、C 端带 ETag 目录生成及本地只读素材代理读取服务。
+ * [OUTPUT]: 提供槽位预签名上传、素盘维护、器物从关联素盘继承底图与器型、搜索筛选、图片替换与上下架更新、C 端带 ETag 目录生成及本地只读素材代理读取服务。
  * [POS]: 运营后台素材管理与 C 端公共目录共用的业务服务层，软下架不删除对象存储原图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -53,7 +53,6 @@ const PUBLIC_IMAGE_KEY = /^plating\/(?:plain|texture|complete)\/(?:thumbs\/)?[a-
 
 function inheritPlate(record: PlatingAssetRecord) {
   const plate = record.plainPlate
-  if (!plate) return record
   const { vesselType, shape, innerShape, viewAngle } = plate
   return {
     ...record,
@@ -68,7 +67,7 @@ function toDto(row: PlatingAssetRecord): PlatingAssetDto {
   return {
     id: record.id,
     plainPlateId: record.plainPlateId,
-    plainPlateName: record.plainPlate?.name ?? null,
+    plainPlateName: record.plainPlate.name,
     code: record.code,
     kind: record.kind,
     name: record.name,
@@ -100,8 +99,8 @@ function toDto(row: PlatingAssetRecord): PlatingAssetDto {
   }
 }
 
-function toCatalogVesselItem(record: PlatingAssetRecord): CatalogVesselItem {
-  const meta = record.metaJson && typeof record.metaJson === 'object' ? record.metaJson : {}
+function toCatalogVesselItem(record: ReturnType<typeof inheritPlate>): CatalogVesselItem {
+  const meta: Record<string, unknown> = record.metaJson
   const hasAlpha = typeof meta.hasAlpha === 'boolean' ? meta.hasAlpha : true
   const isPro = meta.isPro === true
   return {
@@ -385,7 +384,7 @@ export function createPlatingAssetService(
       }
 
       const payloadForHash = {
-        revisions: rows.map((row) => [row.updatedAt.toISOString(), row.plainPlate?.updatedAt.toISOString()]),
+        revisions: rows.map((row) => [row.updatedAt.toISOString(), row.plainPlate.updatedAt.toISOString()]),
         schemaVersion: 2 as const,
         vessels,
         retiredUrls,

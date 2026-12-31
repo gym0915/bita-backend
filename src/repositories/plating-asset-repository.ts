@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle 连接与素盘、器物表。
- * [OUTPUT]: 提供素盘引用计数、器物联查、创建、按 ID 查询、按状态与关键词模糊搜索排序列表和更新仓储接口。
+ * [OUTPUT]: 提供素盘引用计数、器物与素盘内连接查询、创建、按 ID 查询、按状态与关键词模糊搜索排序列表和更新仓储接口。
  * [POS]: 运营后台素材管理与 C 端目录同步共用的 PostgreSQL 数据访问层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,7 +13,8 @@ import type { PlainPlateQuery, PlatingAssetKind, PlatingAssetStatus } from '../s
 type Database = ReturnType<typeof createDatabase>['db']
 
 export type PlainPlateRecord = typeof plainPlates.$inferSelect
-export type PlatingAssetRecord = typeof platingAssets.$inferSelect & { plainPlate?: PlainPlateRecord | null }
+type AssetRow = typeof platingAssets.$inferSelect
+export type PlatingAssetRecord = AssetRow & { plainPlate: PlainPlateRecord }
 export type NewPlatingAssetInput = typeof platingAssets.$inferInsert
 export type UpdatePlatingAssetInput = Partial<
   Pick<
@@ -54,10 +55,10 @@ export interface PlatingAssetRepository {
   ): Promise<(PlainPlateRecord & { vesselCount: number }) | undefined>
   listPlain(query: PlainPlateQuery): Promise<(PlainPlateRecord & { vesselCount: number })[]>
 
-  create(values: NewPlatingAssetInput): Promise<PlatingAssetRecord>
+  create(values: NewPlatingAssetInput): Promise<AssetRow>
   findById(id: string): Promise<PlatingAssetRecord | undefined>
   list(filter?: { kind?: PlatingAssetKind; status?: PlatingAssetStatus; q?: string }): Promise<PlatingAssetRecord[]>
-  update(id: string, patch: UpdatePlatingAssetInput): Promise<PlatingAssetRecord | undefined>
+  update(id: string, patch: UpdatePlatingAssetInput): Promise<AssetRow | undefined>
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -76,7 +77,7 @@ export function createPlatingAssetRepository(db: Database): PlatingAssetReposito
     db
       .select({ asset: platingAssets, plainPlate: plainPlates })
       .from(platingAssets)
-      .leftJoin(plainPlates, eq(platingAssets.plainPlateId, plainPlates.id))
+      .innerJoin(plainPlates, eq(platingAssets.plainPlateId, plainPlates.id))
   async function bindPlate(tx: Parameters<Parameters<Database['transaction']>[0]>[0], id: string) {
     const [plate] = await tx.select().from(plainPlates).where(eq(plainPlates.id, id)).for('share')
     if (plate?.status !== 'active') throw new AppError('VALIDATION_ERROR', '请选择已启用的素盘')
@@ -118,7 +119,7 @@ export function createPlatingAssetRepository(db: Database): PlatingAssetReposito
     async create(values) {
       try {
         const [created] = await db.transaction(async (tx) => {
-          const snapshot = values.plainPlateId ? await bindPlate(tx, values.plainPlateId) : {}
+          const snapshot = await bindPlate(tx, values.plainPlateId)
           return tx
             .insert(platingAssets)
             .values({ ...values, ...snapshot })
