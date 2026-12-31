@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 使用 Apple 验签、认证仓储、令牌有效期和加密函数。
- * [OUTPUT]: 提供 Apple 和开发登录、建号、单设备登录、接管、鉴权、刷新和退出。
+ * [INPUT]: 使用 Apple 验签、认证仓储、令牌有效期、加密函数与可选用户活跃埋点回调。
+ * [OUTPUT]: 提供 Apple 和开发登录、建号、单设备登录、接管、鉴权、刷新、退出与活跃埋点触发。
  * [POS]: HTTP 和 CLI 共用的认证业务层。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,7 +9,9 @@ import type { getConfig } from '../config.js'
 import { createOpaqueToken, digestOpaqueToken, hashPassword, verifyPassword } from '../lib/crypto.js'
 import { AppError } from '../lib/errors.js'
 import { createAccessTokens } from '../lib/jwt.js'
+import { apiLogger } from '../lib/logger.js'
 import type { createAuthRepository, LockedSession } from '../repositories/auth-repository.js'
+import type { UserActivitySource } from '../schemas/admin.js'
 
 import { type AppleConfig, createAppleVerifier } from './apple-auth-verifier.js'
 
@@ -24,10 +26,29 @@ export function createAuthService(
     'devAuthEnabled' | 'jwtSecret' | 'accessTokenTtl' | 'refreshTokenTtl' | 'takeoverTokenTtl'
   > &
     AppleConfig,
+  hooks?: {
+    onUserActivity?: (userId: string, source: UserActivitySource) => Promise<boolean | undefined> | boolean | undefined
+  },
 ) {
   const verifyApple = createAppleVerifier(config)
   const jwt = createAccessTokens(config.jwtSecret, config.accessTokenTtl)
   const refreshExpiry = (now: Date) => new Date(now.getTime() + config.refreshTokenTtl * 1000)
+
+  async function recordUserActivity(userId: string, source: UserActivitySource): Promise<boolean> {
+    if (!hooks?.onUserActivity) return true
+    try {
+      const recorded = await hooks.onUserActivity(userId, source)
+      return recorded !== false
+    } catch (error) {
+      apiLogger.warn({
+        event: 'user_activity_record_failed',
+        userId,
+        source,
+        errorName: error instanceof Error ? error.name : undefined,
+      })
+      return false
+    }
+  }
   async function issueTokens(userId: string, sessionId: string) {
     return {
       accessToken: await jwt.sign(userId, sessionId),
@@ -45,9 +66,9 @@ export function createAuthService(
       refreshTokenHash: digestOpaqueToken(refreshToken),
       expiresAt: refreshExpiry(now),
     })
-    const { id: userId, displayName } = locked.user
+    const { id: userId, shortId, displayName } = locked.user
     const { account, provider, email } = await locked.profile()
-    return { user: { userId, account, displayName, provider, email }, sessionId, refreshToken }
+    return { user: { userId, shortId, account, displayName, provider, email }, sessionId, refreshToken }
   }
 
   async function loginResponse(session: Awaited<ReturnType<typeof createSession>>) {
@@ -90,7 +111,9 @@ export function createAuthService(
       if (session) await locked.revoke(session.id, session.expiresAt <= now ? 'expired' : 'relogin', now)
       return createSession(locked, installationId, now)
     })
-    return 'code' in result ? result : loginResponse(result)
+    if ('code' in result) return result
+    await recordUserActivity(result.user.userId, 'login')
+    return loginResponse(result)
   }
   return {
     async createDevUser({
@@ -172,6 +195,7 @@ export function createAuthService(
         return createSession(locked, installationId, now)
       })
       if (result === 'TAKEOVER_CONFLICT') throw new AppError(result)
+      await recordUserActivity(result.user.userId, 'login')
       return loginResponse(result)
     },
     async authenticate(accessToken: string) {
@@ -190,6 +214,7 @@ export function createAuthService(
       if (claims.exp <= now / 1000) throw new AppError('TOKEN_EXPIRED')
       return {
         userId: record.user.id,
+        shortId: record.user.shortId,
         account: record.account,
         provider: record.provider,
         email: record.email,
@@ -213,10 +238,14 @@ export function createAuthService(
         if (session.expiresAt <= now) return 'INVALID_REFRESH_TOKEN'
         const tokens = await issueTokens(user.id, session.id)
         await locked.rotate(session.id, digestOpaqueToken(tokens.refreshToken), refreshExpiry(now), now)
-        return tokens
+        return { userId: user.id, tokens }
       })
       if (typeof result === 'string') throw new AppError(result)
-      return result
+      await recordUserActivity(result.userId, 'refresh')
+      return result.tokens
+    },
+    recordApiActivity(userId: string) {
+      return recordUserActivity(userId, 'api')
     },
     async logout(userId: string, sessionId: string) {
       await repository.logout(userId, sessionId)

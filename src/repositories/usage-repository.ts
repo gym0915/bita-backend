@@ -4,9 +4,9 @@
  * [POS]: 额度数据访问层，所有函数均支持数据库连接与事务对象，供额度服务、任务提交、Worker 与超时收口共用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { and, count, eq, gte, inArray, lt, sql } from 'drizzle-orm'
+import { and, count, eq, gte, inArray, lt, or, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
-import { aiJobs, aiUsageLedger, promptInvocations, users } from '../db/schema.js'
+import { aiJobs, aiUsageLedger, promptInvocations, userQuotaAdjustments, users } from '../db/schema.js'
 import type { AiJobType } from '../schemas/jobs.js'
 import type { AiUsageReleaseReason, AiUsageTier } from '../schemas/usage.js'
 
@@ -34,6 +34,41 @@ export async function readActiveUserCreatedAt(db: UsageDb, userId: string): Prom
     .from(users)
     .where(and(eq(users.id, userId), eq(users.status, 'active')))
   return row?.createdAt ?? null
+}
+
+export type UserQuotaAdjustmentsSummary = {
+  firstMonthBonusRevoked: boolean
+  carriedOverFreeUsed: number
+}
+
+export async function readUserQuotaAdjustments(
+  db: UsageDb,
+  userId: string,
+  periodKey: string,
+): Promise<UserQuotaAdjustmentsSummary> {
+  const rows = await db
+    .select({
+      kind: userQuotaAdjustments.kind,
+      units: userQuotaAdjustments.units,
+    })
+    .from(userQuotaAdjustments)
+    .where(
+      and(
+        eq(userQuotaAdjustments.userId, userId),
+        or(
+          eq(userQuotaAdjustments.kind, 'revoke_first_month_bonus'),
+          and(eq(userQuotaAdjustments.kind, 'carryover_free_usage'), eq(userQuotaAdjustments.periodKey, periodKey)),
+        ),
+      ),
+    )
+
+  let firstMonthBonusRevoked = false
+  let carriedOverFreeUsed = 0
+  for (const row of rows) {
+    if (row.kind === 'revoke_first_month_bonus') firstMonthBonusRevoked = true
+    if (row.kind === 'carryover_free_usage') carriedOverFreeUsed += Number(row.units ?? 0)
+  }
+  return { firstMonthBonusRevoked, carriedOverFreeUsed }
 }
 
 export async function readMonthlyUsageTotals(

@@ -7,13 +7,19 @@
 import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
 import {
+  quotaIdentityFingerprints,
   refreshSessions,
   rotatedRefreshTokens,
   sessionTakeovers,
   userDevices,
   userIdentities,
+  userQuotaAdjustments,
   users,
 } from '../db/schema.js'
+import { apiLogger } from '../lib/logger.js'
+import { computeQuotaIdentityHash, resolveQuotaFingerprintSecret } from '../lib/quota-fingerprint.js'
+import { generateShortId, SHORT_ID_MAX_INSERT_ATTEMPTS } from '../lib/short-id.js'
+import { formatShanghaiPeriodKey } from '../lib/usage-config.js'
 
 const devProvider = 'dev_password'
 type Database = ReturnType<typeof createDatabase>['db']
@@ -134,7 +140,103 @@ async function lockSessionState(tx: Transaction, userId: string) {
 
 export type LockedSession = Awaited<ReturnType<typeof lockSessionState>>
 
-export function createAuthRepository(db: Database) {
+export type AuthRepositoryOptions = {
+  quotaFingerprintSecret?: string
+  jwtSecret?: string
+  generateShortId?: () => string
+  now?: () => Date
+}
+
+function getPgErrorCause(error: unknown): { code?: string; constraint?: string } | undefined {
+  if (!(error instanceof Error)) return undefined
+  return error.cause as { code?: string; constraint?: string } | undefined
+}
+
+async function applyReentryQuotaAdjustments(
+  tx: Transaction,
+  input: {
+    userId: string
+    provider: 'apple' | 'dev_password'
+    providerSubject: string
+    fingerprintSecret: string | undefined
+    now: Date
+  },
+) {
+  if (!input.fingerprintSecret) return
+  const identityHash = computeQuotaIdentityHash(input.provider, input.providerSubject, input.fingerprintSecret)
+  const [fingerprint] = await tx
+    .select()
+    .from(quotaIdentityFingerprints)
+    .where(eq(quotaIdentityFingerprints.identityHash, identityHash))
+    .limit(1)
+  if (!fingerprint) return
+
+  const adjustments: (typeof userQuotaAdjustments.$inferInsert)[] = []
+  if (fingerprint.firstMonthBonusClaimed) {
+    adjustments.push({
+      userId: input.userId,
+      kind: 'revoke_first_month_bonus',
+      periodKey: null,
+      units: 0,
+      reason: 'account_deletion_reentry',
+    })
+  }
+  const currentPeriodKey = formatShanghaiPeriodKey(input.now)
+  if (fingerprint.lastPeriodKey === currentPeriodKey && fingerprint.lastPeriodFreeUsed > 0) {
+    adjustments.push({
+      userId: input.userId,
+      kind: 'carryover_free_usage',
+      periodKey: currentPeriodKey,
+      units: fingerprint.lastPeriodFreeUsed,
+      reason: 'account_deletion_reentry',
+    })
+  }
+  if (adjustments.length > 0) {
+    await tx.insert(userQuotaAdjustments).values(adjustments)
+  }
+}
+
+export function createAuthRepository(db: Database, options: AuthRepositoryOptions = {}) {
+  const nextShortId = options.generateShortId ?? generateShortId
+  const nowFn = options.now ?? (() => new Date())
+  const fingerprintSecret =
+    options.quotaFingerprintSecret || options.jwtSecret
+      ? resolveQuotaFingerprintSecret({
+          quotaFingerprintSecret: options.quotaFingerprintSecret,
+          jwtSecret: options.jwtSecret,
+        })
+      : undefined
+
+  async function insertUserWithRetry(
+    displayName: string,
+    afterInsert: (tx: Transaction, user: { id: string; shortId: string }) => Promise<void>,
+  ): Promise<{ id: string; shortId: string }> {
+    for (let attempt = 1; attempt <= SHORT_ID_MAX_INSERT_ATTEMPTS; attempt += 1) {
+      const shortId = nextShortId()
+      try {
+        return await db.transaction(async (tx) => {
+          const [created] = await tx
+            .insert(users)
+            .values({ displayName, shortId })
+            .returning({ id: users.id, shortId: users.shortId })
+          await afterInsert(tx, created)
+          return created
+        })
+      } catch (error) {
+        const cause = getPgErrorCause(error)
+        if (cause?.code === '23505' && cause.constraint === 'users_short_id_idx') {
+          if (attempt < SHORT_ID_MAX_INSERT_ATTEMPTS) continue
+          apiLogger.error({
+            event: 'user_short_id_exhausted',
+            attempts: SHORT_ID_MAX_INSERT_ATTEMPTS,
+          })
+        }
+        throw error
+      }
+    }
+    throw new Error('生成唯一短 ID 失败')
+  }
+
   return {
     async resolveAppleUser(sub: string, details: AppleEmail, displayName: string) {
       async function lookup() {
@@ -147,14 +249,21 @@ export function createAuthRepository(db: Database) {
       const existing = await lookup()
       if (existing) return existing
       try {
-        return await db.transaction(async (tx) => {
-          const [{ id: userId }] = await tx.insert(users).values({ displayName }).returning({ id: users.id })
-          await tx.insert(userIdentities).values({ userId, provider: 'apple', providerSubject: sub, ...details })
-          return { userId }
+        const created = await insertUserWithRetry(displayName, async (tx, user) => {
+          await tx
+            .insert(userIdentities)
+            .values({ userId: user.id, provider: 'apple', providerSubject: sub, ...details })
+          await applyReentryQuotaAdjustments(tx, {
+            userId: user.id,
+            provider: 'apple',
+            providerSubject: sub,
+            fingerprintSecret,
+            now: nowFn(),
+          })
         })
+        return { userId: created.id }
       } catch (error) {
-        const cause =
-          error instanceof Error ? (error.cause as { code?: string; constraint?: string } | undefined) : undefined
+        const cause = getPgErrorCause(error)
         if (cause?.code !== '23505' || cause.constraint !== 'user_identities_provider_subject_idx') throw error
         const winner = await lookup()
         if (!winner) throw error
@@ -169,14 +278,20 @@ export function createAuthRepository(db: Database) {
         .where(and(eq(userIdentities.provider, devProvider), eq(userIdentities.providerSubject, account)))
       return record
     },
-    createDevUser(account: string, displayName: string, passwordHash: string) {
-      return db.transaction(async (tx) => {
-        const [{ id }] = await tx.insert(users).values({ displayName }).returning({ id: users.id })
+    async createDevUser(account: string, displayName: string, passwordHash: string) {
+      const created = await insertUserWithRetry(displayName, async (tx, user) => {
         await tx
           .insert(userIdentities)
-          .values({ userId: id, provider: devProvider, providerSubject: account, passwordHash })
-        return { userId: id, account }
+          .values({ userId: user.id, provider: devProvider, providerSubject: account, passwordHash })
+        await applyReentryQuotaAdjustments(tx, {
+          userId: user.id,
+          provider: devProvider,
+          providerSubject: account,
+          fingerprintSecret,
+          now: nowFn(),
+        })
       })
+      return { userId: created.id, shortId: created.shortId, account }
     },
     withSessionLock<T>(userId: string, run: (locked: LockedSession) => Promise<T>) {
       return db.transaction(async (tx) => run(await lockSessionState(tx, userId)))

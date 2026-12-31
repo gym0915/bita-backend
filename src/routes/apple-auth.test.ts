@@ -39,6 +39,7 @@ const baseSettings = {
 
 type LoginUserPayload = {
   userId: string
+  shortId: string
   account: string | null
   provider: 'apple' | 'dev_password'
   displayName: string
@@ -664,6 +665,7 @@ test('GET /api/v1/me 对 Apple 隐私中继邮箱、普通邮箱与开发账号�
   assert.equal(privateMeRes.status, 200)
   assert.deepEqual(await privateMeRes.json(), {
     userId: privateLogin.user.userId,
+    shortId: privateLogin.user.shortId,
     account: null,
     provider: 'apple',
     displayName: '隐身食客',
@@ -694,6 +696,7 @@ test('GET /api/v1/me 对 Apple 隐私中继邮箱、普通邮箱与开发账号�
   assert.equal(normalMeRes.status, 200)
   assert.deepEqual(await normalMeRes.json(), {
     userId: normalLogin.user.userId,
+    shortId: normalLogin.user.shortId,
     account: null,
     provider: 'apple',
     displayName: '明文食客',
@@ -721,6 +724,7 @@ test('GET /api/v1/me 对 Apple 隐私中继邮箱、普通邮箱与开发账号�
   assert.equal(devMeRes.status, 200)
   assert.deepEqual(await devMeRes.json(), {
     userId: devUser.userId,
+    shortId: devLogin.user.shortId,
     account: devUser.account,
     provider: 'dev_password',
     displayName: devUser.displayName,

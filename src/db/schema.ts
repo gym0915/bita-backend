@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义订阅、通知、用量账本、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
+ * [OUTPUT]: 定义订阅、通知、用量账本、运营后台管理员与会话、摆盘公共素材、用户每日活跃、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。手动编辑按账号与请求编号防重。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -16,17 +16,20 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
+import { generateShortId } from '../lib/short-id.js'
 import {
   ACCOUNT_DELETION_STATUSES,
   type AccountDeletionStatus,
   APPLE_REVOKE_STATUSES,
   type AppleRevokeStatus,
 } from '../schemas/account-deletion.js'
+import { USER_ACTIVITY_SOURCES, type UserActivitySource } from '../schemas/admin.js'
 import {
   APNS_ENVIRONMENTS,
   type ApnsEnvironment,
@@ -69,8 +72,15 @@ import {
   type MediaPurpose,
 } from '../schemas/media.js'
 import type { NormalizedRect, PlatingState } from '../schemas/plating.js'
+import {
+  PLATING_ASSET_KINDS,
+  PLATING_ASSET_STATUSES,
+  type PlatingAssetKind,
+  type PlatingAssetStatus,
+} from '../schemas/plating-assets.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
 import { SYNC_ENTITY_TYPES, SYNC_OPERATIONS, type SyncEntityType, type SyncOperation } from '../schemas/sync.js'
+import { USER_QUOTA_ADJUSTMENT_KINDS, type UserQuotaAdjustmentKind } from '../schemas/usage.js'
 
 function enumValues(values: readonly string[]) {
   return sql.join(
@@ -83,6 +93,9 @@ export const users = pgTable(
   'users',
   {
     id: uuid('id').defaultRandom().primaryKey(),
+    shortId: text('short_id')
+      .notNull()
+      .$defaultFn(() => generateShortId()),
     appAccountToken: uuid('app_account_token').notNull().defaultRandom().unique(),
     displayName: text('display_name').notNull(),
     status: text('status').notNull().default('active'),
@@ -93,6 +106,8 @@ export const users = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    uniqueIndex('users_short_id_idx').on(table.shortId),
+    check('users_short_id_check', sql`${table.shortId} ~ '^[1-9][0-9]{7}$'`),
     check('users_status_check', sql`${table.status} IN ('active', 'deleting', 'deleted')`),
     check('users_last_sync_seq_check', sql`${table.lastSyncSeq} >= 0`),
   ],
@@ -766,5 +781,156 @@ export const aiUsageLedger = pgTable(
     index('ai_usage_ledger_user_period_status_idx').on(table.userId, table.periodKey, table.status),
     index('ai_usage_ledger_user_day_type_idx').on(table.userId, table.dayKey, table.jobType, table.status),
     index('ai_usage_ledger_user_meal_type_idx').on(table.userId, table.targetMealId, table.jobType, table.status),
+  ],
+)
+
+export const adminUsers = pgTable(
+  'admin_users',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    username: text('username').notNull().unique(),
+    passwordHash: text('password_hash').notNull(),
+    displayName: text('display_name').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('admin_users_username_check', sql`length(trim(${table.username})) > 0`),
+    check('admin_users_display_name_check', sql`length(trim(${table.displayName})) > 0`),
+  ],
+)
+
+export const adminSessions = pgTable(
+  'admin_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    adminUserId: uuid('admin_user_id')
+      .notNull()
+      .references(() => adminUsers.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('admin_sessions_admin_user_id_idx').on(table.adminUserId)],
+)
+
+export const platingAssets = pgTable(
+  'plating_assets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    code: text('code').notNull().unique(),
+    kind: text('kind').$type<PlatingAssetKind>().notNull().default('complete_plate'),
+    name: text('name').notNull(),
+    nameEn: text('name_en'),
+    status: text('status').$type<PlatingAssetStatus>().notNull().default('published'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    objectKey: text('object_key').notNull(),
+    imageUrl: text('image_url').notNull(),
+    thumbObjectKey: text('thumb_object_key'),
+    thumbUrl: text('thumb_url'),
+    sha256: text('sha256').notNull(),
+    mimeType: text('mime_type').notNull(),
+    byteSize: integer('byte_size').notNull(),
+    width: integer('width').notNull(),
+    height: integer('height').notNull(),
+    plainObjectKey: text('plain_object_key'),
+    plainImageUrl: text('plain_image_url'),
+    plainSha256: text('plain_sha256'),
+    textureObjectKey: text('texture_object_key'),
+    textureImageUrl: text('texture_image_url'),
+    textureSha256: text('texture_sha256'),
+    metaJson: jsonb('meta_json').$type<Record<string, unknown>>().notNull().default({}),
+    createdBy: uuid('created_by').references(() => adminUsers.id, { onDelete: 'set null' }),
+    uploadedAt: timestamp('uploaded_at', { withTimezone: true }).defaultNow().notNull(),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('plating_assets_kind_check', sql`${table.kind} IN (${enumValues(PLATING_ASSET_KINDS)})`),
+    check('plating_assets_status_check', sql`${table.status} IN (${enumValues(PLATING_ASSET_STATUSES)})`),
+    check('plating_assets_sha256_check', sql`${table.sha256} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'plating_assets_plain_sha256_check',
+      sql`${table.plainSha256} IS NULL OR ${table.plainSha256} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check(
+      'plating_assets_texture_sha256_check',
+      sql`${table.textureSha256} IS NULL OR ${table.textureSha256} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check('plating_assets_byte_size_check', sql`${table.byteSize} > 0`),
+    check('plating_assets_width_check', sql`${table.width} > 0`),
+    check('plating_assets_height_check', sql`${table.height} > 0`),
+    index('plating_assets_kind_status_sort_idx').on(table.kind, table.status, table.sortOrder, table.createdAt.desc()),
+  ],
+)
+
+export const userDailyActivity = pgTable(
+  'user_daily_activity',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    activeDate: text('active_date').notNull(),
+    firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).defaultNow().notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
+    lastSource: text('last_source').$type<UserActivitySource>().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.activeDate] }),
+    index('user_daily_activity_date_user_idx').on(table.activeDate, table.userId),
+    check('user_daily_activity_date_check', sql`${table.activeDate} ~ '^\\d{4}-\\d{2}-\\d{2}$'`),
+    check('user_daily_activity_source_check', sql`${table.lastSource} IN (${enumValues(USER_ACTIVITY_SOURCES)})`),
+  ],
+)
+
+export const quotaIdentityFingerprints = pgTable(
+  'quota_identity_fingerprints',
+  {
+    identityHash: text('identity_hash').primaryKey(),
+    firstMonthBonusClaimed: boolean('first_month_bonus_claimed').notNull().default(true),
+    lastPeriodKey: text('last_period_key').notNull(),
+    lastPeriodFreeUsed: integer('last_period_free_used').notNull().default(0),
+    deletionCount: integer('deletion_count').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('quota_identity_fingerprints_hash_check', sql`${table.identityHash} ~ '^[0-9a-f]{64}$'`),
+    check('quota_identity_fingerprints_period_key_check', sql`${table.lastPeriodKey} ~ '^\\d{4}-\\d{2}$'`),
+    check('quota_identity_fingerprints_free_used_check', sql`${table.lastPeriodFreeUsed} >= 0`),
+    check('quota_identity_fingerprints_deletion_count_check', sql`${table.deletionCount} >= 1`),
+  ],
+)
+
+export const userQuotaAdjustments = pgTable(
+  'user_quota_adjustments',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<UserQuotaAdjustmentKind>().notNull(),
+    periodKey: text('period_key'),
+    units: integer('units').notNull().default(0),
+    reason: text('reason'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('user_quota_adjustments_user_kind_period_idx').on(table.userId, table.kind, table.periodKey),
+    check('user_quota_adjustments_kind_check', sql`${table.kind} IN (${enumValues(USER_QUOTA_ADJUSTMENT_KINDS)})`),
+    check('user_quota_adjustments_units_check', sql`${table.units} >= 0`),
+    check(
+      'user_quota_adjustments_period_key_check',
+      sql`${table.periodKey} IS NULL OR ${table.periodKey} ~ '^\\d{4}-\\d{2}$'`,
+    ),
+    check(
+      'user_quota_adjustments_kind_invariant_check',
+      sql`(${table.kind} = 'carryover_free_usage' AND ${table.periodKey} IS NOT NULL) OR (${table.kind} = 'revoke_first_month_bonus' AND ${table.units} = 0)`,
+    ),
   ],
 )

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 S3 双端点配置、AWS SDK 和媒体 MIME 白名单。
- * [OUTPUT]: 生成媒体对象键。提供按端点兼容性生成的 PUT 签名、下载签名、核验、限量读取和可取消的删除。
+ * [OUTPUT]: 生成媒体与摆盘公共素材对象键及公开地址。提供按端点兼容性生成的 PUT 签名、下载签名、核验、限量读取和可取消的删除。
  * [POS]: 内部端点执行对象操作。对外端点仅用于签名。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,6 +17,14 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { z } from 'zod'
 import type { getStorageConfig } from '../config.js'
 import { MEDIA_MIME_TO_EXTENSION, type MediaMimeType, mediaMimeTypeSchema } from '../schemas/media.js'
+import {
+  PLATING_ASSET_KIND_TO_SLOT,
+  type PlatingAssetKind,
+  type PlatingAssetMimeType,
+  type PlatingAssetSlot,
+  platingAssetKindSchema,
+  platingAssetSlotSchema,
+} from '../schemas/plating-assets.js'
 
 export type PresignedUpload = {
   method: 'PUT'
@@ -42,6 +50,7 @@ export interface ObjectStorage {
     contentType: string
     contentLength: number
     expiresInSeconds?: number
+    allowOverwrite?: boolean
   }): Promise<PresignedUpload>
   createPresignedDownload(input: { objectKey: string; expiresInSeconds?: number }): Promise<PresignedDownload>
   headObject(objectKey: string): Promise<StoredObjectHead | null>
@@ -58,6 +67,33 @@ export function buildMediaObjectKey(userId: string, assetId: string, mimeType: M
   const validMime = mediaMimeTypeSchema.safeParse(mimeType)
   if (!validMime.success) throw new Error('媒体对象键的 MIME 类型无效')
   return `users/${userId}/media/${assetId}.${MEDIA_MIME_TO_EXTENSION[validMime.data]}`
+}
+
+export function buildPlatingAssetObjectKey(
+  slotOrKind: PlatingAssetSlot | PlatingAssetKind,
+  sha256: string,
+  mimeType: PlatingAssetMimeType,
+  variant: 'main' | 'thumb' = 'main',
+): string {
+  let slot: PlatingAssetSlot
+  if (platingAssetSlotSchema.safeParse(slotOrKind).success) {
+    slot = slotOrKind as PlatingAssetSlot
+  } else if (platingAssetKindSchema.safeParse(slotOrKind).success) {
+    slot = PLATING_ASSET_KIND_TO_SLOT[slotOrKind as PlatingAssetKind]
+  } else {
+    throw new Error('摆盘素材槽位无效')
+  }
+  if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('摆盘素材 SHA-256 无效')
+  const ext = MEDIA_MIME_TO_EXTENSION[mimeType]
+  if (!ext) throw new Error('摆盘素材 MIME 类型无效')
+  const prefix = sha256.slice(0, 16)
+  return variant === 'thumb' ? `plating/${slot}/thumbs/${prefix}.${ext}` : `plating/${slot}/${prefix}.${ext}`
+}
+
+export function buildPublicAssetUrl(publicBaseUrl: string, objectKey: string): string {
+  const base = publicBaseUrl.replace(/\/+$/, '')
+  const key = objectKey.replace(/^\/+/, '')
+  return `${base}/${key}`
 }
 
 function isMissingObject(error: unknown) {
@@ -103,7 +139,7 @@ export function createS3ObjectStorage(config: ReturnType<typeof getStorageConfig
   }
 
   return {
-    async createPresignedUpload({ objectKey, contentType, contentLength, expiresInSeconds }) {
+    async createPresignedUpload({ objectKey, contentType, contentLength, expiresInSeconds, allowOverwrite = false }) {
       if (!mediaMimeTypeSchema.safeParse(contentType).success) {
         throw new Error('对象上传 MIME 类型无效')
       }
@@ -114,7 +150,7 @@ export function createS3ObjectStorage(config: ReturnType<typeof getStorageConfig
         'Content-Type': contentType,
         'Content-Length': String(contentLength),
       }
-      if (!isAliyunOss) headers['If-None-Match'] = '*'
+      if (!isAliyunOss && !allowOverwrite) headers['If-None-Match'] = '*'
       const command = new PutObjectCommand({
         Bucket: config.bucket,
         Key: objectKey,

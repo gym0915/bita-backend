@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 接收业务错误码、可选提示和安全业务详情。
- * [OUTPUT]: 提供订阅、额度、Apple 登录、账号注销与进度查询、任务、食记快照冲突、重置和媒体的错误码与 HTTP 状态码。
+ * [OUTPUT]: 提供订阅、额度、Apple 登录、账号注销与进度查询、运营后台、摆盘素材、任务、食记快照冲突、重置和媒体的错误码与 HTTP 状态码。
  * [POS]: 业务层与 HTTP 错误处理共用的错误契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -55,6 +55,12 @@ export const errors = {
   INVALID_TRANSACTION_PAYLOAD: { status: 400, message: '交易凭证无效或校验未通过' },
   TRANSACTION_ACCOUNT_MISMATCH: { status: 403, message: '交易归属与当前账号不匹配' },
   TRANSACTION_OWNED_BY_ANOTHER_ACCOUNT: { status: 409, message: '该订阅已绑定到其他账号' },
+  ADMIN_UNAUTHORIZED: { status: 401, message: '管理员未登录或会话已失效' },
+  ADMIN_DISABLED: { status: 403, message: '管理员账号已停用' },
+  ADMIN_USERNAME_TAKEN: { status: 409, message: '管理员用户名已存在' },
+  PLATING_ASSET_NOT_FOUND: { status: 404, message: '摆盘素材不存在' },
+  PLATING_ASSET_CODE_CONFLICT: { status: 409, message: '摆盘素材编码已存在' },
+  PUBLIC_ASSETS_UNAVAILABLE: { status: 503, message: '公共素材存储未配置' },
   PAYLOAD_TOO_LARGE: { status: 413, message: '请求体过大' },
   RATE_LIMITED: { status: 429, message: '请求过于频繁，请稍后再试' },
   NOT_FOUND: { status: 404, message: '接口不存在' },

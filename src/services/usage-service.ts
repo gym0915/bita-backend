@@ -16,6 +16,7 @@ import {
   insertUsageReservation,
   readActiveUserCreatedAt,
   readMonthlyUsageTotals,
+  readUserQuotaAdjustments,
   releaseUsageLedger,
   settleUsageLedger,
   type UsageDb,
@@ -50,11 +51,12 @@ function computeEffectiveMonthlyLimits(
   entitlements: EntitlementSnapshot,
   userCreatedAt: Date,
   periodKey: string,
+  firstMonthBonusRevoked: boolean,
 ): { baseLimit: number; bonusLimit: number; limit: number } {
   const baseLimit = entitlements.limits.monthlyAiQuota
   const isFirstMonth = formatShanghaiPeriodKey(userCreatedAt) === periodKey
   const bonusLimit =
-    entitlements.tier === 'free' && entitlements.freeAiEnabled && isFirstMonth
+    entitlements.tier === 'free' && entitlements.freeAiEnabled && isFirstMonth && !firstMonthBonusRevoked
       ? entitlements.limits.firstMonthBonusQuota
       : 0
   return {
@@ -77,13 +79,20 @@ async function readUsage(db: UsageDb, userId: string, now: Date): Promise<UsageS
   if (!userCreatedAt) throw new AppError('SESSION_REVOKED')
 
   const window = getShanghaiWindow(now)
-  const [{ used, reserved }, activeRecipeJobs, mealEditDailyUsed] = await Promise.all([
+  const [{ used: ledgerUsed, reserved }, adjustments, activeRecipeJobs, mealEditDailyUsed] = await Promise.all([
     readMonthlyUsageTotals(db, userId, window.periodKey),
+    readUserQuotaAdjustments(db, userId, window.periodKey),
     countActiveRecipeJobs(db, userId),
     entitlements.tier === 'pro' ? countProDailyMealEdits(db, userId, window.dayKey) : Promise.resolve(0),
   ])
 
-  const { baseLimit, bonusLimit, limit } = computeEffectiveMonthlyLimits(entitlements, userCreatedAt, window.periodKey)
+  const { baseLimit, bonusLimit, limit } = computeEffectiveMonthlyLimits(
+    entitlements,
+    userCreatedAt,
+    window.periodKey,
+    adjustments.firstMonthBonusRevoked,
+  )
+  const used = entitlements.tier === 'free' ? ledgerUsed + adjustments.carriedOverFreeUsed : ledgerUsed
   const remaining = Math.max(0, limit - used - reserved)
 
   return {
@@ -262,8 +271,17 @@ export async function prepareUsageReservation(
   if (requiredUnits > 0) {
     const userCreatedAt = await readActiveUserCreatedAt(tx, userId)
     if (!userCreatedAt) throw new AppError('SESSION_REVOKED')
-    const { used, reserved } = await readMonthlyUsageTotals(tx, userId, window.periodKey)
-    const { limit } = computeEffectiveMonthlyLimits(entitlements, userCreatedAt, window.periodKey)
+    const [{ used: ledgerUsed, reserved }, adjustments] = await Promise.all([
+      readMonthlyUsageTotals(tx, userId, window.periodKey),
+      readUserQuotaAdjustments(tx, userId, window.periodKey),
+    ])
+    const { limit } = computeEffectiveMonthlyLimits(
+      entitlements,
+      userCreatedAt,
+      window.periodKey,
+      adjustments.firstMonthBonusRevoked,
+    )
+    const used = entitlements.tier === 'free' ? ledgerUsed + adjustments.carriedOverFreeUsed : ledgerUsed
     if (used + reserved + requiredUnits > limit) {
       throwQuotaExceeded({
         tier: entitlements.tier,

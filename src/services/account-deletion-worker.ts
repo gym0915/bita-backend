@@ -25,6 +25,7 @@ import {
   syncMutations,
   userDevices,
   userIdentities,
+  userQuotaAdjustments,
   users,
 } from '../db/schema.js'
 import { workerLogger } from '../lib/logger.js'
@@ -157,6 +158,7 @@ async function cleanupBusinessTables(db: Database, job: ClaimedDeletionJob) {
     await tx.delete(meals).where(eq(meals.userId, userId))
     await tx.delete(recipes).where(eq(recipes.userId, userId))
     await tx.delete(aiUsageLedger).where(eq(aiUsageLedger.userId, userId))
+    await tx.delete(userQuotaAdjustments).where(eq(userQuotaAdjustments.userId, userId))
     await tx.delete(appStoreTransactions).where(eq(appStoreTransactions.userId, userId))
     await tx.delete(subscriptions).where(eq(subscriptions.userId, userId))
     await tx.delete(aiJobs).where(eq(aiJobs.userId, userId))
