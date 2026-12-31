@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义订阅、通知、用量账本、运营后台管理员与会话、摆盘公共素材、用户每日活跃、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
+ * [OUTPUT]: 定义订阅、通知、用量账本、运营后台管理员与会话、素盘与器物、用户每日活跃、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。手动编辑按账号与请求编号防重。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -817,6 +817,33 @@ export const adminSessions = pgTable(
   (table) => [index('admin_sessions_admin_user_id_idx').on(table.adminUserId)],
 )
 
+export const plainPlates = pgTable(
+  'plain_plates',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    code: text('code').notNull().unique(),
+    name: text('name').notNull(),
+    status: text('status').$type<'active' | 'retired'>().notNull().default('active'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    objectKey: text('object_key').notNull(),
+    imageUrl: text('image_url').notNull(),
+    sha256: text('sha256').notNull(),
+    mimeType: text('mime_type').notNull(),
+    byteSize: integer('byte_size').notNull(),
+    width: integer('width').notNull(),
+    height: integer('height').notNull(),
+    vesselType: text('vessel_type').notNull().default('plate'),
+    shape: text('shape').notNull().default('circle'),
+    innerShape: text('inner_shape').default('circle'),
+    viewAngle: text('view_angle').notNull().default('top'),
+    createdBy: uuid('created_by').references(() => adminUsers.id, { onDelete: 'set null' }),
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [check('plain_plates_status_check', sql`${table.status} IN ('active','retired')`)],
+)
+
 export const platingAssets = pgTable(
   'plating_assets',
   {
@@ -836,6 +863,7 @@ export const platingAssets = pgTable(
     byteSize: integer('byte_size').notNull(),
     width: integer('width').notNull(),
     height: integer('height').notNull(),
+    plainPlateId: uuid('plain_plate_id').references(() => plainPlates.id, { onDelete: 'restrict' }),
     plainObjectKey: text('plain_object_key'),
     plainImageUrl: text('plain_image_url'),
     plainSha256: text('plain_sha256'),
@@ -851,6 +879,7 @@ export const platingAssets = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    index('plating_assets_plain_plate_idx').on(table.plainPlateId),
     check('plating_assets_kind_check', sql`${table.kind} IN (${enumValues(PLATING_ASSET_KINDS)})`),
     check('plating_assets_status_check', sql`${table.status} IN (${enumValues(PLATING_ASSET_STATUSES)})`),
     check('plating_assets_sha256_check', sql`${table.sha256} ~ '^[0-9a-f]{64}$'`),

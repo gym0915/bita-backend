@@ -176,6 +176,13 @@
       "when": 1798694304768,
       "tag": "0024_user_short_id_and_quota_anti_abuse",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798711343672,
+      "tag": "0025_plain_plates",
+      "breakpoints": true
     }
   ]
 }

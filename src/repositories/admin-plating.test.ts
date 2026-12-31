@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test 数据库、Drizzle 迁移与运营后台仓储（管理员认证、摆盘素材、用户每日活跃、模型统计）。
- * [OUTPUT]: 验证模型统计时间边界与筛选 SQL。在真实 PostgreSQL 上验证 0022/0023 迁移、管理员会话、摆盘三图素材唯一约束与模糊搜索、日活 ON CONFLICT 幂等及上海时区统计与分页列表 SQL。
+ * [OUTPUT]: 验证模型统计时间边界与筛选 SQL。在真实 PostgreSQL 上验证 素盘联查与引用保护、管理员会话、摆盘三图素材唯一约束与模糊搜索、日活 ON CONFLICT 幂等及上海时区统计与分页列表 SQL。
  * [POS]: 运营后台数据访问层的真实数据库集成测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -14,6 +14,7 @@ import { createDatabase } from '../db/client.js'
 import {
   adminUsers,
   aiJobs,
+  plainPlates,
   platingAssets,
   promptInvocations,
   userDailyActivity,
@@ -63,6 +64,7 @@ test('admin_users / admin_sessions 与 plating_assets 仓储在真实 PostgreSQL
     if (createdAssetIds.length > 0) {
       await db.delete(platingAssets).where(inArray(platingAssets.id, createdAssetIds))
     }
+    await db.delete(plainPlates).where(eq(plainPlates.createdBy, createdAdmin.id))
     await db.delete(adminUsers).where(eq(adminUsers.id, createdAdmin.id))
   })
 
@@ -149,6 +151,26 @@ test('admin_users / admin_sessions 与 plating_assets 仓储在真实 PostgreSQL
     (err: unknown) => err instanceof AppError && err.code === 'PLATING_ASSET_CODE_CONFLICT',
   )
 
+  assert.equal(foundByCode[0]?.plainPlate, null)
+  const plate = await platingRepo.createPlain({
+    code: 'plate_' + suffix,
+    name: '素盘',
+    createdBy: createdAdmin.id,
+    objectKey: 'plain.png',
+    imageUrl: 'https://example.com/plain.png',
+    sha256: 'a'.repeat(64),
+    mimeType: 'image/png',
+    byteSize: 30,
+    width: 20,
+    height: 20,
+  })
+  await platingRepo.update(createdAsset.id, { plainPlateId: plate.id })
+  assert.equal((await platingRepo.listPlain({ q: suffix, status: 'active' }))[0]?.vesselCount, 1)
+  await assert.rejects(db.delete(plainPlates).where(eq(plainPlates.id, plate.id)))
+  await platingRepo.updatePlain(plate.id, { shape: 'oval', status: 'retired' })
+  assert.equal((await platingRepo.list({ q: suffix }))[0]?.plainPlate?.shape, 'oval')
+  await assert.rejects(platingRepo.update(createdAsset.id, { plainPlateId: plate.id }), AppError)
+  await assert.rejects(platingRepo.update(createdAsset.id, { plainPlateId: randomUUID() }), AppError)
   const updated = await platingRepo.update(createdAsset.id, {
     status: 'retired',
     retiredAt: new Date('2026-12-30T12:00:00Z'),
