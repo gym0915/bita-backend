@@ -69,7 +69,13 @@ async function main() {
 
   const { db, pool } = createDatabase(config.databaseUrl)
   try {
-    const auth = createAuthService(createAuthRepository(db), config)
+    const auth = createAuthService(
+      createAuthRepository(db, {
+        quotaFingerprintSecret: config.quotaFingerprintSecret,
+        jwtSecret: config.jwtSecret,
+      }),
+      config,
+    )
     console.log(JSON.stringify(await auth.createDevUser(input)))
   } finally {
     await pool.end()
