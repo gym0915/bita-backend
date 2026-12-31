@@ -252,6 +252,7 @@ export type CatalogVesselItem = {
   plainSha256: string | null
   textureSha256: string | null
   sortOrder: number
+  isPro: boolean
   vesselType?: string
   shape?: string
   innerShape?: string

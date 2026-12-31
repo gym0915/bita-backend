@@ -85,6 +85,7 @@ function toDto(record: PlatingAssetRecord): PlatingAssetDto {
 function toCatalogVesselItem(record: PlatingAssetRecord): CatalogVesselItem {
   const meta = record.metaJson && typeof record.metaJson === 'object' ? record.metaJson : {}
   const hasAlpha = typeof meta.hasAlpha === 'boolean' ? meta.hasAlpha : true
+  const isPro = meta.isPro === true
   return {
     ...meta,
     id: record.code,
@@ -97,6 +98,7 @@ function toCatalogVesselItem(record: PlatingAssetRecord): CatalogVesselItem {
     width: record.width,
     height: record.height,
     hasAlpha,
+    isPro,
     sha256: record.sha256,
     plainSha256: record.plainSha256,
     textureSha256: record.textureSha256,
