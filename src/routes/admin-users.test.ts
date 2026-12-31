@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono、运营后台用户与模型统计路由、用户活跃服务、认证中间件及内存仓储替身。
- * [OUTPUT]: 验证模型统计鉴权、窗口和时段分布。验证 API 鉴权当日去重与跨日重置、活跃写入失败不阻塞登录/刷新/鉴权，以及用户统计聚合与分页列表契约。
+ * [OUTPUT]: 验证模型统计鉴权、窗口、调用次数和 Token 时段分布。验证 API 鉴权当日去重与跨日重置、活跃写入失败不阻塞登录/刷新/鉴权，以及用户统计聚合与分页列表契约。
  * [POS]: 不依赖外部数据库的实时活跃埋点与用户运营看板单元测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -417,6 +417,8 @@ test('模型统计校验管理员和查询，按上海自然日返回完整空�
       topJobType: null,
       topJobTypeCalls: 0,
     })
+    assert.equal(data.tokens.summary.totalTokens, 0)
+    assert.equal(data.tokens.summary.peakHour, null)
     assert.equal(data.hourly.length, 24)
     assert.equal(data.periods.length, 6)
     for (const item of [...data.hourly, ...data.periods]) {
@@ -434,6 +436,7 @@ test('模型统计按固定时段汇总全天调用，峰值并列取最早小�
       jobType: hour % 2 ? 'meal_edit' : 'recipe_generate',
       status: hour % 2 ? 'failed' : 'succeeded',
       calls: 1,
+      totalTokens: hour === 17 ? 90 : hour === 6 ? 10 : 0,
     })),
   )
   const data = await analytics(modelQuery.parse({}))
@@ -441,6 +444,11 @@ test('模型统计按固定时段汇总全天调用，峰值并列取最早小�
     data.hourly.map((h) => h.hour),
     Array.from({ length: 24 }, (_, i) => i),
   )
+  assert.equal(data.tokens.summary.totalTokens, 100)
+  assert.equal(data.tokens.summary.peakHour, 17)
+  assert.equal(data.tokens.summary.topJobType, 'meal_edit')
+  assert.equal(data.tokens.hourly[17]?.byType.meal_edit, 90)
+  assert.equal(data.tokens.periods[4]?.ratio, 0.9)
   assert.equal(data.hourly[23]?.rangeLabel, '23:00 - 24:00')
   assert.deepEqual(
     data.periods.map((p) => [p.key, p.total, p.succeeded, p.failed, p.byType.meal_edit]),

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用 Hono 应用、bita_test 数据库、认证/注销/额度仓储与运营后台服务。
+ * [INPUT]: 使用订阅环境配置、Hono 应用、bita_test 数据库、认证/注销/额度仓储与运营后台服务。
  * [OUTPUT]: 验证 8 位随机纯数字短 ID 下发、碰撞重试、后台按短 ID 检索、注销占位及注销重登免费额度防滥用全链路。
  * [POS]: Sprint 10（Story 10.1 & 10.2）端到端集成测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -10,6 +10,7 @@ import { after, afterEach, before, test } from 'node:test'
 import { eq, inArray } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createApp } from '../app.js'
+import { getBillingConfig } from '../config.js'
 import { createDatabase } from '../db/client.js'
 import {
   accountDeletionJobs,
@@ -338,7 +339,7 @@ test('Story 10.2: 注销结转免费额度、同月重登防刷、多次注销�
   await db.insert(subscriptions).values({
     userId: fourth.user.userId,
     provider: 'apple',
-    environment: 'production',
+    environment: getBillingConfig().APPLE_BILLING_ENVIRONMENT,
     originalTransactionId: `orig-${randomUUID()}`,
     latestTransactionId: `tx-${randomUUID()}`,
     productId: 'com.guqinghua.bita.pro.monthly',

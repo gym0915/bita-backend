@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Zod 与媒体共享 SHA-256 校验契约。
- * [OUTPUT]: 提供摆盘素材槽位/类型/状态枚举、上传签名、三图合发创建与更新、后台搜索筛选及 C 端 vessels.json 兼容目录契约。
+ * [OUTPUT]: 提供摆盘素材槽位/类型/状态枚举、上传签名、素盘与绑定素盘的器物创建与更新、后台搜索筛选及 C 端 vessels.json 兼容目录契约。
  * [POS]: 摆盘素材后台管理、C 端目录与代理只读接口、数据库表与对象存储共用的契约定义。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -152,7 +152,7 @@ export function createPlatingAssetCreateSchema(maxBytes: number) {
     ),
     sortOrder: sortOrderSchema.default(0),
     uploadedAt: z.preprocess((value) => (value === '' ? undefined : value), dateTimeSchema.optional()),
-    plainImage: subImageSchema,
+    plainPlateId: z.uuid(),
     textureImage: subImageSchema,
     completeImage: completeImageSchema,
     meta: metaRecordSchema.optional(),
@@ -172,7 +172,7 @@ export function createPlatingAssetUpdateSchema(maxBytes: number) {
       sortOrder: sortOrderSchema.optional(),
       status: platingAssetStatusSchema.optional(),
       meta: metaRecordSchema.optional(),
-      plainImage: subImageSchema.optional(),
+      plainPlateId: z.uuid().optional(),
       textureImage: subImageSchema.optional(),
       completeImage: completeImageSchema.optional(),
     })
@@ -206,6 +206,8 @@ export type PlatingAssetListQuery = z.infer<typeof platingAssetListQuerySchema>
 // =============================================================================
 
 export type PlatingAssetDto = {
+  plainPlateId: string
+  plainPlateName: string
   id: string
   code: string
   kind: PlatingAssetKind
@@ -215,9 +217,9 @@ export type PlatingAssetDto = {
   sortOrder: number
   imageUrl: string
   thumbUrl: string | null
-  plainImageUrl: string | null
-  plainObjectKey: string | null
-  plainSha256: string | null
+  plainImageUrl: string
+  plainObjectKey: string
+  plainSha256: string
   textureImageUrl: string | null
   textureObjectKey: string | null
   textureSha256: string | null
@@ -243,15 +245,16 @@ export type CatalogVesselItem = {
   nameEn: string | null
   imageUrl: string
   thumbUrl: string | null
-  plainImageUrl: string | null
+  plainImageUrl: string
   textureImageUrl: string | null
   width: number
   height: number
   hasAlpha: boolean
   sha256: string
-  plainSha256: string | null
+  plainSha256: string
   textureSha256: string | null
   sortOrder: number
+  isPro: boolean
   vesselType?: string
   shape?: string
   innerShape?: string
@@ -274,3 +277,30 @@ export type PlatingAssetsCatalogResponseDto = {
   vessels: CatalogVesselItem[]
   retiredUrls: Record<string, string>
 }
+
+const plateStatus = z.enum(['active', 'retired'])
+const plateShape = z.enum(['circle', 'irregular_round', 'oval', 'square', 'rectangle'])
+export const plainPlateQuery = platingAssetListQuerySchema.pick({ q: true }).extend({
+  status: z.preprocess((value) => (value === '' ? undefined : value), plateStatus.optional()),
+})
+export function plainPlateSchemas(maxBytes: number) {
+  const fields = z.object({
+    name: z.string().trim().min(1).max(100),
+    plainImage: createPlatingCompleteImageSchema(maxBytes).omit({ thumbUrl: true, thumbObjectKey: true }),
+    vesselType: z.enum(['plate', 'bowl', 'dish', 'tray']),
+    shape: plateShape,
+    innerShape: plateShape.or(z.literal('none')).nullable().optional(),
+    viewAngle: z.string().trim().min(1).max(64),
+    sortOrder: sortOrderSchema.optional(),
+  })
+  return {
+    create: fields.extend({ code: platingAssetCodeSchema.optional() }),
+    update: fields
+      .partial()
+      .extend({ status: plateStatus.optional() })
+      .refine((data) => Object.keys(data).length > 0),
+  }
+}
+export type PlainPlateQuery = z.infer<typeof plainPlateQuery>
+export type PlainPlateCreate = z.infer<ReturnType<typeof plainPlateSchemas>['create']>
+export type PlainPlateUpdate = z.infer<ReturnType<typeof plainPlateSchemas>['update']>

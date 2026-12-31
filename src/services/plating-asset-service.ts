@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖摆盘素材仓储、公共对象存储适配器及摆盘素材契约。
- * [OUTPUT]: 提供槽位预签名上传、单盘三图落库即发布、搜索筛选、图片替换与上下架更新、C 端带 ETag 目录生成及本地只读素材代理读取服务。
+ * [OUTPUT]: 提供槽位预签名上传、素盘维护、器物从关联素盘继承底图与器型、搜索筛选、图片替换与上下架更新、C 端带 ETag 目录生成及本地只读素材代理读取服务。
  * [POS]: 运营后台素材管理与 C 端公共目录共用的业务服务层，软下架不删除对象存储原图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,6 +17,9 @@ import type { PlatingAssetRecord, PlatingAssetRepository } from '../repositories
 import {
   type CatalogVesselItem,
   PLATING_ASSET_KIND_PREFIX,
+  type PlainPlateCreate,
+  type PlainPlateQuery,
+  type PlainPlateUpdate,
   type PlatingAssetCreateRequest,
   type PlatingAssetDto,
   type PlatingAssetKind,
@@ -48,9 +51,23 @@ export type PlatingAssetUploadTarget = {
 // 仅代理签名服务生成的主图和缩略图，响应类型由文件扩展名决定。
 const PUBLIC_IMAGE_KEY = /^plating\/(?:plain|texture|complete)\/(?:thumbs\/)?[a-f0-9]{16}\.(png|jpg|webp)$/
 
-function toDto(record: PlatingAssetRecord): PlatingAssetDto {
+function inheritPlate(record: PlatingAssetRecord) {
+  const plate = record.plainPlate
+  const { vesselType, shape, innerShape, viewAngle } = plate
+  return {
+    ...record,
+    plainObjectKey: plate.objectKey,
+    plainImageUrl: plate.imageUrl,
+    plainSha256: plate.sha256,
+    metaJson: { ...record.metaJson, vesselType, shape, innerShape: innerShape ?? undefined, viewAngle },
+  }
+}
+function toDto(row: PlatingAssetRecord): PlatingAssetDto {
+  const record = inheritPlate(row)
   return {
     id: record.id,
+    plainPlateId: record.plainPlateId,
+    plainPlateName: record.plainPlate.name,
     code: record.code,
     kind: record.kind,
     name: record.name,
@@ -82,9 +99,10 @@ function toDto(record: PlatingAssetRecord): PlatingAssetDto {
   }
 }
 
-function toCatalogVesselItem(record: PlatingAssetRecord): CatalogVesselItem {
-  const meta = record.metaJson && typeof record.metaJson === 'object' ? record.metaJson : {}
+function toCatalogVesselItem(record: ReturnType<typeof inheritPlate>): CatalogVesselItem {
+  const meta: Record<string, unknown> = record.metaJson
   const hasAlpha = typeof meta.hasAlpha === 'boolean' ? meta.hasAlpha : true
+  const isPro = meta.isPro === true
   return {
     ...meta,
     id: record.code,
@@ -97,6 +115,7 @@ function toCatalogVesselItem(record: PlatingAssetRecord): CatalogVesselItem {
     width: record.width,
     height: record.height,
     hasAlpha,
+    isPro,
     sha256: record.sha256,
     plainSha256: record.plainSha256,
     textureSha256: record.textureSha256,
@@ -152,7 +171,38 @@ export function createPlatingAssetService(
     return resolved
   }
 
+  function plateImage(image: PlainPlateCreate['plainImage']) {
+    return { ...image, imageUrl: resolveRequiredImageUrl(image.imageUrl, image.objectKey, 'plainImage.imageUrl') }
+  }
+  async function readAsset(id: string) {
+    const asset = await repository.findById(id)
+    if (!asset) throw new AppError('PLATING_ASSET_NOT_FOUND')
+    return { asset: toDto(asset) }
+  }
   return {
+    async listPlain(query: PlainPlateQuery) {
+      return { items: await repository.listPlain(query) }
+    },
+    async createPlain(adminId: string, { plainImage, code, ...fields }: PlainPlateCreate) {
+      const plainPlate = await repository.createPlain({
+        ...fields,
+        ...plateImage(plainImage),
+        code: code ?? generateAssetCode('plain_plate'),
+        createdBy: adminId,
+      })
+      return { plainPlate: { ...plainPlate, vesselCount: 0 } }
+    },
+    async updatePlain(id: string, { plainImage, ...fields }: PlainPlateUpdate) {
+      const now = nowFn()
+      const plainPlate = await repository.updatePlain(id, {
+        ...fields,
+        ...(plainImage ? plateImage(plainImage) : {}),
+        updatedAt: now,
+        ...(fields.status ? { retiredAt: fields.status === 'retired' ? now : null } : {}),
+      })
+      if (!plainPlate) throw new AppError('PLATING_ASSET_NOT_FOUND')
+      return { plainPlate }
+    },
     maxBytes: publicAssets?.maxBytes ?? MEDIA_STORAGE_DEFAULTS.maxBytes,
 
     async createUploadUrl(
@@ -191,11 +241,6 @@ export function createPlatingAssetService(
 
     async createAsset(adminId: string, input: PlatingAssetCreateRequest) {
       const now = nowFn()
-      const plainImageUrl = resolveRequiredImageUrl(
-        input.plainImage.imageUrl,
-        input.plainImage.objectKey,
-        'plainImage.imageUrl',
-      )
       const textureImageUrl = resolveRequiredImageUrl(
         input.textureImage.imageUrl,
         input.textureImage.objectKey,
@@ -233,9 +278,7 @@ export function createPlatingAssetService(
             byteSize: input.completeImage.byteSize,
             width: input.completeImage.width,
             height: input.completeImage.height,
-            plainObjectKey: input.plainImage.objectKey,
-            plainImageUrl,
-            plainSha256: input.plainImage.sha256,
+            plainPlateId: input.plainPlateId,
             textureObjectKey: input.textureImage.objectKey,
             textureImageUrl,
             textureSha256: input.textureImage.sha256,
@@ -246,7 +289,7 @@ export function createPlatingAssetService(
             createdAt: now,
             updatedAt: now,
           })
-          return { asset: toDto(created) }
+          return readAsset(created.id)
         } catch (error) {
           lastError = error
           if (input.code || !(error instanceof AppError) || error.code !== 'PLATING_ASSET_CODE_CONFLICT') {
@@ -283,15 +326,9 @@ export function createPlatingAssetService(
       }
 
       let imageReplaced = false
-      if (input.plainImage !== undefined) {
+      if (input.plainPlateId && input.plainPlateId !== existing.plainPlateId) {
         imageReplaced = true
-        patch.plainObjectKey = input.plainImage.objectKey
-        patch.plainImageUrl = resolveRequiredImageUrl(
-          input.plainImage.imageUrl,
-          input.plainImage.objectKey,
-          'plainImage.imageUrl',
-        )
-        patch.plainSha256 = input.plainImage.sha256
+        patch.plainPlateId = input.plainPlateId
       }
       if (input.textureImage !== undefined) {
         imageReplaced = true
@@ -328,7 +365,7 @@ export function createPlatingAssetService(
 
       const updated = await repository.update(id, patch)
       if (!updated) throw new AppError('PLATING_ASSET_NOT_FOUND')
-      return { asset: toDto(updated) }
+      return readAsset(updated.id)
     },
 
     async getCatalog(): Promise<{ etag: string; catalog: PlatingAssetsCatalogResponseDto }> {
@@ -342,11 +379,12 @@ export function createPlatingAssetService(
           continue
         }
         if (row.kind === 'complete_plate') {
-          vessels.push(toCatalogVesselItem(row))
+          vessels.push(toCatalogVesselItem(inheritPlate(row)))
         }
       }
 
       const payloadForHash = {
+        revisions: rows.map((row) => [row.updatedAt.toISOString(), row.plainPlate.updatedAt.toISOString()]),
         schemaVersion: 2 as const,
         vessels,
         retiredUrls,

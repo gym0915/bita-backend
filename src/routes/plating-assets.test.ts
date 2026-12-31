@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono、摆盘素材运营路由、C 端目录与代理路由、摆盘素材服务与内存仓储/存储替身。
- * [OUTPUT]: 验证槽位上传签名、单盘三图合发、关键词搜索、图片替换与上下架时间、C 端 ETag/304 目录及本地只读图片代理与路径穿越防护。
+ * [OUTPUT]: 验证槽位上传签名、素盘必选与器物发布、关键词搜索、图片替换与上下架时间、C 端 ETag/304 目录及本地只读图片代理与路径穿越防护。
  * [POS]: 不依赖外部数据库与 OSS 的摆盘素材全链路单元测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,7 +10,11 @@ import { test } from 'node:test'
 import { Hono } from 'hono'
 import { AppError } from '../lib/errors.js'
 import { handleError } from '../middleware/error-handler.js'
-import type { PlatingAssetRecord, PlatingAssetRepository } from '../repositories/plating-asset-repository.js'
+import type {
+  PlainPlateRecord,
+  PlatingAssetRecord,
+  PlatingAssetRepository,
+} from '../repositories/plating-asset-repository.js'
 import { ADMIN_SESSION_COOKIE_NAME } from '../schemas/admin.js'
 import type { AdminAuthService } from '../services/admin-auth-service.js'
 import { createPlatingAssetService } from '../services/plating-asset-service.js'
@@ -53,14 +57,46 @@ function createMockAdminAuth(): AdminAuthService {
 
 function createInMemoryPlatingAssetRepository(): PlatingAssetRepository & { rows: PlatingAssetRecord[] } {
   const rows: PlatingAssetRecord[] = []
+  const plates: PlainPlateRecord[] = []
   let seq = 0
 
   return {
     rows,
+    async createPlain(values) {
+      const plate: PlainPlateRecord = {
+        id: randomUUID(),
+        status: 'active',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        sortOrder: 0,
+        innerShape: 'circle',
+        vesselType: 'plate',
+        shape: 'circle',
+        viewAngle: 'top',
+        createdBy: null,
+        retiredAt: null,
+        ...values,
+      }
+      plates.push(plate)
+      return plate
+    },
+    async updatePlain(id, values) {
+      const plate = plates.find((item) => item.id === id)
+      if (plate) Object.assign(plate, values)
+      return plate && { ...plate, vesselCount: rows.filter((row) => row.plainPlateId === id).length }
+    },
+    async listPlain() {
+      return plates.map((plate) => ({
+        ...plate,
+        vesselCount: rows.filter((row) => row.plainPlateId === plate.id).length,
+      }))
+    },
     async create(values) {
       if (rows.some((row) => row.code === values.code)) {
         throw new AppError('PLATING_ASSET_CODE_CONFLICT')
       }
+      const plainPlate = plates.find((item) => item.id === values.plainPlateId)
+      if (plainPlate?.status !== 'active') throw new AppError('VALIDATION_ERROR')
       seq += 1
       const fallbackNow = new Date(Date.UTC(2026, 11, 30, 10, 0, seq))
       const created: PlatingAssetRecord = {
@@ -80,9 +116,11 @@ function createInMemoryPlatingAssetRepository(): PlatingAssetRepository & { rows
         byteSize: values.byteSize,
         width: values.width,
         height: values.height,
-        plainObjectKey: values.plainObjectKey ?? null,
-        plainImageUrl: values.plainImageUrl ?? null,
-        plainSha256: values.plainSha256 ?? null,
+        plainPlateId: values.plainPlateId,
+        plainPlate,
+        plainObjectKey: plainPlate.objectKey,
+        plainImageUrl: plainPlate.imageUrl,
+        plainSha256: plainPlate.sha256,
         textureObjectKey: values.textureObjectKey ?? null,
         textureImageUrl: values.textureImageUrl ?? null,
         textureSha256: values.textureSha256 ?? null,
@@ -130,7 +168,7 @@ function createInMemoryPlatingAssetRepository(): PlatingAssetRepository & { rows
   }
 }
 
-test('单盘三图合发、槽位上传签名、关键词筛选、图片替换、上下架与 C 端 ETag/304 及本地代理读图', async () => {
+test('素盘必选与器物发布、槽位上传签名、关键词筛选、图片替换、上下架与 C 端 ETag/304 及本地代理读图', async () => {
   let currentTime = new Date('2026-12-30T10:00:00.000Z')
   const repo = createInMemoryPlatingAssetRepository()
   const storageCalls: Array<{ objectKey: string; contentType: string; contentLength: number }> = []
@@ -262,7 +300,7 @@ test('单盘三图合发、槽位上传签名、关键词筛选、图片替换�
   const customUploadedAt = '2026-12-30T09:55:00.000Z'
   const vesselMeta = {
     vesselType: 'plate',
-    shape: 'round',
+    shape: 'circle',
     innerShape: 'circle',
     material: 'ceramic',
     viewAngle: 'top_down',
@@ -275,14 +313,15 @@ test('单盘三图合发、槽位上传签名、关键词筛选、图片替换�
     visualComplexity: 'medium',
     patternPlacement: 'rim',
   }
-  const createRes = await app.request('/api/admin/v1/plating-assets', {
+  const headers = { Cookie: adminCookie, 'Content-Type': 'application/json' }
+  const plateRes = await app.request('/api/admin/v1/plain-plates', {
     method: 'POST',
-    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
-      name: '窑变青瓷盘',
-      nameEn: 'Celadon Plate',
-      sortOrder: 20,
-      uploadedAt: customUploadedAt,
+      name: '青瓷素盘',
+      vesselType: 'plate',
+      shape: 'circle',
+      viewAngle: 'top_down',
       plainImage: {
         objectKey: uploadPlain.objectKey,
         imageUrl: uploadPlain.publicUrl,
@@ -292,24 +331,46 @@ test('单盘三图合发、槽位上传签名、关键词筛选、图片替换�
         width: 1024,
         height: 1024,
       },
-      textureImage: {
-        objectKey: uploadTexture.objectKey,
-        imageUrl: uploadTexture.publicUrl,
-        sha256: SHA_TEXTURE,
-      },
-      completeImage: {
-        objectKey: uploadComplete.objectKey,
-        imageUrl: uploadComplete.publicUrl,
-        thumbObjectKey: uploadComplete.thumb?.objectKey,
-        thumbUrl: uploadComplete.thumb?.publicUrl,
-        sha256: SHA_COMPLETE,
-        mimeType: 'image/png',
-        byteSize: 204800,
-        width: 1024,
-        height: 1024,
-      },
-      meta: vesselMeta,
     }),
+  })
+  assert.equal(plateRes.status, 201)
+  const {
+    plainPlate: { id: plainPlateId },
+  } = (await plateRes.json()) as { plainPlate: { id: string } }
+  const vesselInput = {
+    name: '窑变青瓷盘',
+    nameEn: 'Celadon Plate',
+    sortOrder: 20,
+    uploadedAt: customUploadedAt,
+    plainPlateId,
+    textureImage: {
+      objectKey: uploadTexture.objectKey,
+      imageUrl: uploadTexture.publicUrl,
+      sha256: SHA_TEXTURE,
+    },
+    completeImage: {
+      objectKey: uploadComplete.objectKey,
+      imageUrl: uploadComplete.publicUrl,
+      thumbObjectKey: uploadComplete.thumb?.objectKey,
+      thumbUrl: uploadComplete.thumb?.publicUrl,
+      sha256: SHA_COMPLETE,
+      mimeType: 'image/png',
+      byteSize: 204800,
+      width: 1024,
+      height: 1024,
+    },
+    meta: { ...vesselMeta, shape: 'oval' },
+  }
+  const missingPlate = await app.request('/api/admin/v1/plating-assets', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...vesselInput, plainPlateId: undefined }),
+  })
+  assert.equal(missingPlate.status, 400)
+  const createRes = await app.request('/api/admin/v1/plating-assets', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(vesselInput),
   })
   assert.equal(createRes.status, 201)
   const created = (
@@ -341,11 +402,7 @@ test('单盘三图合发、槽位上传签名、关键词筛选、图片替换�
       name: '亚麻粗陶碗',
       nameEn: 'Linen Ceramic Bowl',
       sortOrder: 5,
-      plainImage: {
-        objectKey: `plating/plain/${SHA_PLAIN_2.slice(0, 16)}.png`,
-        imageUrl: `https://assets.bita.net.cn/plating/plain/${SHA_PLAIN_2.slice(0, 16)}.png`,
-        sha256: SHA_PLAIN_2,
-      },
+      plainPlateId,
       textureImage: {
         objectKey: uploadTexture.objectKey,
         imageUrl: uploadTexture.publicUrl,
@@ -371,7 +428,7 @@ test('单盘三图合发、槽位上传签名、关键词筛选、图片替换�
     body: JSON.stringify({
       code: 'vessel_linen_01',
       name: '重复碗',
-      plainImage: { objectKey: uploadPlain.objectKey, imageUrl: uploadPlain.publicUrl, sha256: SHA_PLAIN },
+      plainPlateId,
       textureImage: { objectKey: uploadTexture.objectKey, imageUrl: uploadTexture.publicUrl, sha256: SHA_TEXTURE },
       completeImage: {
         objectKey: uploadComplete.objectKey,
@@ -432,6 +489,7 @@ test('单盘三图合发、槽位上传签名、关键词筛选、图片替换�
   assert.deepEqual(catalog1.retiredUrls, {})
   assert.deepEqual(catalog1.vessels[1], {
     ...vesselMeta,
+    isPro: false,
     id: created.code,
     name: '窑变青瓷盘',
     nameEn: 'Celadon Plate',
@@ -455,6 +513,35 @@ test('单盘三图合发、槽位上传签名、关键词筛选、图片替换�
   assert.equal(notModified.status, 304)
   assert.equal(notModified.headers.get('ETag'), etag1)
 
+  assert.equal(created.plainPlateName, '青瓷素盘')
+  const plates = await app.request('/api/admin/v1/plain-plates', { headers })
+  assert.equal(((await plates.json()) as { items: { vesselCount: number }[] }).items[0]?.vesselCount, 2)
+  const edit = await app.request(`/api/admin/v1/plain-plates/${plainPlateId}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({
+      shape: 'oval',
+      status: 'retired',
+      plainImage: {
+        objectKey: `plating/plain/${SHA_PLAIN_2.slice(0, 16)}.png`,
+        sha256: SHA_PLAIN_2,
+        mimeType: 'image/png',
+        byteSize: 512,
+        width: 512,
+        height: 512,
+      },
+    }),
+  })
+  assert.equal(edit.status, 200)
+  const refreshed = await app.request('/api/v1/catalog/plating-assets', { headers: { 'If-None-Match': etag1 } })
+  assert.equal(refreshed.status, 200)
+  assert.notEqual(refreshed.headers.get('ETag'), etag1)
+  const refreshedCatalog = (await refreshed.json()) as typeof catalog1
+  assert.equal(refreshedCatalog.vessels[0]?.plainSha256, SHA_PLAIN_2)
+  assert.deepEqual(
+    refreshedCatalog.vessels.map((item) => item.shape),
+    ['oval', 'oval'],
+  )
   // PATCH 替换完整盘图片更新 uploadedAt；软下架更新 retiredAt；重新发布更新 publishedAt
   currentTime = new Date('2026-12-30T11:00:00.000Z')
   const replaceImgRes = await app.request(`/api/admin/v1/plating-assets/${created.id}`, {
