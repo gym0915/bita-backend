@@ -102,6 +102,7 @@ export function createUserActivityService(repository: UserActivityRepository, op
         total: result.total,
         items: result.items.map((item) => ({
           id: item.id,
+          shortId: item.shortId,
           displayName: item.displayName,
           status: item.status,
           provider: item.provider,

@@ -22,6 +22,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
+import { generateShortId } from '../lib/short-id.js'
 import {
   ACCOUNT_DELETION_STATUSES,
   type AccountDeletionStatus,
@@ -79,6 +80,7 @@ import {
 } from '../schemas/plating-assets.js'
 import { RECIPE_SCHEMA_VERSION, type RecipeContent } from '../schemas/recipe.js'
 import { SYNC_ENTITY_TYPES, SYNC_OPERATIONS, type SyncEntityType, type SyncOperation } from '../schemas/sync.js'
+import { USER_QUOTA_ADJUSTMENT_KINDS, type UserQuotaAdjustmentKind } from '../schemas/usage.js'
 
 function enumValues(values: readonly string[]) {
   return sql.join(
@@ -91,6 +93,9 @@ export const users = pgTable(
   'users',
   {
     id: uuid('id').defaultRandom().primaryKey(),
+    shortId: text('short_id')
+      .notNull()
+      .$defaultFn(() => generateShortId()),
     appAccountToken: uuid('app_account_token').notNull().defaultRandom().unique(),
     displayName: text('display_name').notNull(),
     status: text('status').notNull().default('active'),
@@ -101,6 +106,8 @@ export const users = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    uniqueIndex('users_short_id_idx').on(table.shortId),
+    check('users_short_id_check', sql`${table.shortId} ~ '^[1-9][0-9]{7}$'`),
     check('users_status_check', sql`${table.status} IN ('active', 'deleting', 'deleted')`),
     check('users_last_sync_seq_check', sql`${table.lastSyncSeq} >= 0`),
   ],
@@ -878,5 +885,52 @@ export const userDailyActivity = pgTable(
     index('user_daily_activity_date_user_idx').on(table.activeDate, table.userId),
     check('user_daily_activity_date_check', sql`${table.activeDate} ~ '^\\d{4}-\\d{2}-\\d{2}$'`),
     check('user_daily_activity_source_check', sql`${table.lastSource} IN (${enumValues(USER_ACTIVITY_SOURCES)})`),
+  ],
+)
+
+export const quotaIdentityFingerprints = pgTable(
+  'quota_identity_fingerprints',
+  {
+    identityHash: text('identity_hash').primaryKey(),
+    firstMonthBonusClaimed: boolean('first_month_bonus_claimed').notNull().default(true),
+    lastPeriodKey: text('last_period_key').notNull(),
+    lastPeriodFreeUsed: integer('last_period_free_used').notNull().default(0),
+    deletionCount: integer('deletion_count').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('quota_identity_fingerprints_hash_check', sql`${table.identityHash} ~ '^[0-9a-f]{64}$'`),
+    check('quota_identity_fingerprints_period_key_check', sql`${table.lastPeriodKey} ~ '^\\d{4}-\\d{2}$'`),
+    check('quota_identity_fingerprints_free_used_check', sql`${table.lastPeriodFreeUsed} >= 0`),
+    check('quota_identity_fingerprints_deletion_count_check', sql`${table.deletionCount} >= 1`),
+  ],
+)
+
+export const userQuotaAdjustments = pgTable(
+  'user_quota_adjustments',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<UserQuotaAdjustmentKind>().notNull(),
+    periodKey: text('period_key'),
+    units: integer('units').notNull().default(0),
+    reason: text('reason'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('user_quota_adjustments_user_kind_period_idx').on(table.userId, table.kind, table.periodKey),
+    check('user_quota_adjustments_kind_check', sql`${table.kind} IN (${enumValues(USER_QUOTA_ADJUSTMENT_KINDS)})`),
+    check('user_quota_adjustments_units_check', sql`${table.units} >= 0`),
+    check(
+      'user_quota_adjustments_period_key_check',
+      sql`${table.periodKey} IS NULL OR ${table.periodKey} ~ '^\\d{4}-\\d{2}$'`,
+    ),
+    check(
+      'user_quota_adjustments_kind_invariant_check',
+      sql`(${table.kind} = 'carryover_free_usage' AND ${table.periodKey} IS NOT NULL) OR (${table.kind} = 'revoke_first_month_bonus' AND ${table.units} = 0)`,
+    ),
   ],
 )

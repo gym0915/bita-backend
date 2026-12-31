@@ -32,6 +32,7 @@ export type UserStatsRawData = {
 
 export type AdminUserListRow = {
   id: string
+  shortId: string
   displayName: string
   status: string
   provider: string | null
@@ -163,7 +164,8 @@ export function createUserActivityRepository(db: Database): UserActivityReposito
       const searchPattern = q ? `%${escapeIlikePattern(q)}%` : null
       const searchClause = searchPattern
         ? sql`(
-            u.display_name ILIKE ${searchPattern} ESCAPE '\\'
+            u.short_id = ${q}
+            OR u.display_name ILIKE ${searchPattern} ESCAPE '\\'
             OR COALESCE(ui.email, '') ILIKE ${searchPattern} ESCAPE '\\'
             OR COALESCE(ui.provider_subject, '') ILIKE ${searchPattern} ESCAPE '\\'
             OR u.id::text ILIKE ${searchPattern} ESCAPE '\\'
@@ -188,6 +190,7 @@ export function createUserActivityRepository(db: Database): UserActivityReposito
         `),
         db.execute<{
           id: string
+          short_id: string
           display_name: string
           status: string
           provider: string | null
@@ -201,6 +204,7 @@ export function createUserActivityRepository(db: Database): UserActivityReposito
         }>(sql`
           SELECT
             u.id,
+            u.short_id,
             u.display_name,
             u.status,
             ui.provider,
@@ -241,6 +245,7 @@ export function createUserActivityRepository(db: Database): UserActivityReposito
         total: Number(countResult.rows[0]?.total ?? 0),
         items: itemsResult.rows.map((row) => ({
           id: row.id,
+          shortId: row.short_id,
           displayName: row.display_name,
           status: row.status,
           provider: row.provider,

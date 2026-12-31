@@ -15,6 +15,9 @@ export type AiUsageLedgerStatus = (typeof AI_USAGE_LEDGER_STATUSES)[number]
 export const AI_USAGE_RELEASE_REASONS = ['job_failed', 'queue_timeout', 'zombie_recovered'] as const
 export type AiUsageReleaseReason = (typeof AI_USAGE_RELEASE_REASONS)[number]
 
+export const USER_QUOTA_ADJUSTMENT_KINDS = ['revoke_first_month_bonus', 'carryover_free_usage'] as const
+export type UserQuotaAdjustmentKind = (typeof USER_QUOTA_ADJUSTMENT_KINDS)[number]
+
 export const usageResponseSchema = z.object({
   tier: z.enum(AI_USAGE_TIERS),
   isTrial: z.boolean(),

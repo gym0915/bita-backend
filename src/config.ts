@@ -138,6 +138,10 @@ const authConfig = z.object({
   APPLE_ALLOWED_AUDIENCES: z.string().default(defaultBundleId).transform(splitBundleIds),
   APPLE_JWKS_URL: z.url({ protocol: /^https?$/ }).default(APPLE_JWKS_URL_DEFAULT),
   JWT_SECRET: z.string().min(32),
+  QUOTA_FINGERPRINT_SECRET: z.preprocess(
+    (value) => (value === undefined || value === '' ? undefined : value),
+    z.string().min(32).optional(),
+  ),
   ACCESS_TOKEN_TTL_SECONDS: positiveSeconds.prefault('900'),
   TAKEOVER_TOKEN_TTL_SECONDS: positiveSeconds.prefault('300'),
   REFRESH_TOKEN_TTL_SECONDS: positiveSeconds.prefault('2592000'),
@@ -337,6 +341,7 @@ export function getDevUserConfig(settings = env()) {
     databaseUrl,
     devAuthEnabled: auth.data.NODE_ENV === 'development' && auth.data.DEV_AUTH_ENABLED === 'true',
     jwtSecret: auth.data.JWT_SECRET,
+    quotaFingerprintSecret: auth.data.QUOTA_FINGERPRINT_SECRET,
     accessTokenTtl: auth.data.ACCESS_TOKEN_TTL_SECONDS,
     takeoverTokenTtl: auth.data.TAKEOVER_TOKEN_TTL_SECONDS,
     refreshTokenTtl: auth.data.REFRESH_TOKEN_TTL_SECONDS,

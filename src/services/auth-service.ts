@@ -66,9 +66,9 @@ export function createAuthService(
       refreshTokenHash: digestOpaqueToken(refreshToken),
       expiresAt: refreshExpiry(now),
     })
-    const { id: userId, displayName } = locked.user
+    const { id: userId, shortId, displayName } = locked.user
     const { account, provider, email } = await locked.profile()
-    return { user: { userId, account, displayName, provider, email }, sessionId, refreshToken }
+    return { user: { userId, shortId, account, displayName, provider, email }, sessionId, refreshToken }
   }
 
   async function loginResponse(session: Awaited<ReturnType<typeof createSession>>) {
@@ -214,6 +214,7 @@ export function createAuthService(
       if (claims.exp <= now / 1000) throw new AppError('TOKEN_EXPIRED')
       return {
         userId: record.user.id,
+        shortId: record.user.shortId,
         account: record.account,
         provider: record.provider,
         email: record.email,

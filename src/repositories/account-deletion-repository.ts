@@ -9,18 +9,37 @@ import type { createDatabase } from '../db/client.js'
 import {
   accountDeletionJobs,
   aiJobs,
+  aiUsageLedger,
   pushOutbox,
+  quotaIdentityFingerprints,
   refreshSessions,
   sessionTakeovers,
   userIdentities,
+  userQuotaAdjustments,
   users,
 } from '../db/schema.js'
+import { computeQuotaIdentityHash, resolveQuotaFingerprintSecret } from '../lib/quota-fingerprint.js'
+import { formatShanghaiPeriodKey } from '../lib/usage-config.js'
 import type { AppleRevokeStatus } from '../schemas/account-deletion.js'
 import { disableAllUserDevices } from './device-repository.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
 
-export function createAccountDeletionRepository(db: Database) {
+export type AccountDeletionRepositoryOptions = {
+  quotaFingerprintSecret?: string
+  jwtSecret?: string
+  now?: () => Date
+}
+
+export function createAccountDeletionRepository(db: Database, options: AccountDeletionRepositoryOptions = {}) {
+  const nowFn = options.now ?? (() => new Date())
+  const fingerprintSecret =
+    options.quotaFingerprintSecret || options.jwtSecret
+      ? resolveQuotaFingerprintSecret({
+          quotaFingerprintSecret: options.quotaFingerprintSecret,
+          jwtSecret: options.jwtSecret,
+        })
+      : undefined
   return {
     async findUserIdentity(userId: string) {
       const [identity] = await db
@@ -47,8 +66,77 @@ export function createAccountDeletionRepository(db: Database) {
           return null
         }
 
-        const now = new Date()
+        const now = nowFn()
         const statusTokenExpiresAt = new Date(now.getTime() + input.statusTokenTtlSeconds * 1000)
+
+        if (fingerprintSecret) {
+          const identities = await tx
+            .select({
+              provider: userIdentities.provider,
+              providerSubject: userIdentities.providerSubject,
+            })
+            .from(userIdentities)
+            .where(eq(userIdentities.userId, input.userId))
+
+          if (identities.length > 0) {
+            const periodKey = formatShanghaiPeriodKey(now)
+            const [ledgerRow] = await tx
+              .select({
+                used: sql<number>`coalesce(sum(${aiUsageLedger.units}), 0)::int`,
+              })
+              .from(aiUsageLedger)
+              .where(
+                and(
+                  eq(aiUsageLedger.userId, input.userId),
+                  eq(aiUsageLedger.periodKey, periodKey),
+                  eq(aiUsageLedger.tier, 'free'),
+                  inArray(aiUsageLedger.status, ['reserved', 'settled']),
+                ),
+              )
+            const [carryoverRow] = await tx
+              .select({
+                carried: sql<number>`coalesce(sum(${userQuotaAdjustments.units}), 0)::int`,
+              })
+              .from(userQuotaAdjustments)
+              .where(
+                and(
+                  eq(userQuotaAdjustments.userId, input.userId),
+                  eq(userQuotaAdjustments.kind, 'carryover_free_usage'),
+                  eq(userQuotaAdjustments.periodKey, periodKey),
+                ),
+              )
+            const totalFreeUsed = Number(ledgerRow?.used ?? 0) + Number(carryoverRow?.carried ?? 0)
+
+            for (const identity of identities) {
+              const identityHash = computeQuotaIdentityHash(
+                identity.provider,
+                identity.providerSubject,
+                fingerprintSecret,
+              )
+              await tx
+                .insert(quotaIdentityFingerprints)
+                .values({
+                  identityHash,
+                  firstMonthBonusClaimed: true,
+                  lastPeriodKey: periodKey,
+                  lastPeriodFreeUsed: totalFreeUsed,
+                  deletionCount: 1,
+                  createdAt: now,
+                  updatedAt: now,
+                })
+                .onConflictDoUpdate({
+                  target: quotaIdentityFingerprints.identityHash,
+                  set: {
+                    firstMonthBonusClaimed: true,
+                    lastPeriodFreeUsed: sql`CASE WHEN ${quotaIdentityFingerprints.lastPeriodKey} = ${periodKey} THEN GREATEST(${quotaIdentityFingerprints.lastPeriodFreeUsed}, ${totalFreeUsed}) ELSE ${totalFreeUsed} END`,
+                    lastPeriodKey: periodKey,
+                    deletionCount: sql`${quotaIdentityFingerprints.deletionCount} + 1`,
+                    updatedAt: now,
+                  },
+                })
+            }
+          }
+        }
 
         await tx
           .update(users)

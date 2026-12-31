@@ -88,6 +88,7 @@ export type AdminUserStatsResponseDto = {
 
 export type AdminUserListItemDto = {
   id: string
+  shortId: string
   displayName: string
   status: string
   provider: string | null

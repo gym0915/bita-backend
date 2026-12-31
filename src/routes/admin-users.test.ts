@@ -241,6 +241,7 @@ test('运营后台用户统计聚合、补齐空日、次日留存计算与分�
         items: [
           {
             id: '11111111-1111-4111-8111-111111111111',
+            shortId: '11111111',
             displayName: '老用户',
             status: 'active',
             provider: 'apple',
@@ -254,6 +255,7 @@ test('运营后台用户统计聚合、补齐空日、次日留存计算与分�
           },
           {
             id: '22222222-2222-4222-8222-222222222222',
+            shortId: '22222222',
             displayName: '新用户',
             status: 'active',
             provider: 'dev_password',

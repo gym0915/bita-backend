@@ -106,6 +106,7 @@ export function createApp({
     Parameters<typeof createAccountDeletionService>[1] &
     Parameters<typeof createJobService>[1] & {
       appVersion?: string
+      quotaFingerprintSecret?: string
       metricsAuthToken?: string
       rateLimitEnabled?: boolean
       trustProxy?: boolean
@@ -127,13 +128,26 @@ export function createApp({
 }) {
   const metrics = providedMetrics ?? createMetricsCollector({ db })
   const userActivity = createUserActivityService(createUserActivityRepository(db))
-  const auth = createAuthService(createAuthRepository(db), settings, {
-    onUserActivity: (userId, source) => userActivity.recordActivity(userId, source),
-  })
+  const auth = createAuthService(
+    createAuthRepository(db, {
+      quotaFingerprintSecret: settings.quotaFingerprintSecret,
+      jwtSecret: settings.jwtSecret,
+    }),
+    settings,
+    {
+      onUserActivity: (userId, source) => userActivity.recordActivity(userId, source),
+    },
+  )
   const adminAuth = createAdminAuthService(createAdminAuthRepository(db), {
     sessionTtlSeconds: settings.adminSessionTtlSeconds,
   })
-  const accountDeletion = createAccountDeletionService(createAccountDeletionRepository(db), settings)
+  const accountDeletion = createAccountDeletionService(
+    createAccountDeletionRepository(db, {
+      quotaFingerprintSecret: settings.quotaFingerprintSecret,
+      jwtSecret: settings.jwtSecret,
+    }),
+    settings,
+  )
   const devices = createDeviceService(createDeviceRepository(db), {
     allowedBundleIds: settings.apnsAllowedBundleIds,
   })
