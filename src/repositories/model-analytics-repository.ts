@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle、prompt_invocations 和模型统计筛选条件。
- * [OUTPUT]: 按上海小时、任务类型和状态统计调用次数。
+ * [OUTPUT]: 按上海小时、任务类型和状态统计调用次数和总 Token 消耗。
  * [POS]: 为运营统计服务提供指定时间窗口的聚合数据。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -18,7 +18,13 @@ export function createModelAnalyticsRepository(db: ReturnType<typeof createDatab
   }: Omit<ModelQuery, 'range'> & { startAt: string; endAt: string }) => {
     const hour = sql<number>`extract(hour from ${calls.createdAt} at time zone 'Asia/Shanghai')::int`
     return db
-      .select({ hour, jobType: sql<ModelType>`${calls.jobType}`, status: calls.status, calls: count() })
+      .select({
+        hour,
+        jobType: sql<ModelType>`${calls.jobType}`,
+        status: calls.status,
+        calls: count(),
+        totalTokens: sql<number>`coalesce(sum(${calls.totalTokens}), 0)`.mapWith(Number),
+      })
       .from(calls)
       .where(
         and(
