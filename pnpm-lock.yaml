@@ -216,8 +216,8 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
       pg-boss:
-        specifier: 12.41.0
-        version: 12.41.0(@opentelemetry/api@1.10.0)
+        specifier: 12.43.0
+        version: 12.43.0(@opentelemetry/api@1.10.0)
       sharp:
         specifier: ^0.35.6
         version: 0.35.6(@types/node@26.6.11)
@@ -1477,8 +1477,8 @@ packages:
     resolution: {integrity: sha512-TMB1uHiGsHRGv1uYclfhivcnf0/PdFp2pNqRxXjncaAsjYMoisaQJI+SSZCqRq+VliwRTC8tsMQfmrWjDMhkPQ==}
     engines: {node: '>=20'}
 
-  pg-boss@12.41.0:
-    resolution: {integrity: sha512-ZYkxHbBmgMOD7WnTtkJFAQmHJa9B8DPy2zJdLCiiXH1Q0Cw+EdbQcosMzg8ElI+Y4+PAiOFaRvn+6A7YpDD4Cg==}
+  pg-boss@12.43.0:
+    resolution: {integrity: sha512-24nRSYpLbPaIzHJ4xyRlfSUDX2UvLcs9QKzZe9sq5uWL15Yh6d/LJXD4NftdhoKZM0qvmbv3QEHamAGBPEB/ng==}
     engines: {node: '>=22.12.0'}
     hasBin: true
     peerDependencies:
@@ -1537,8 +1537,8 @@ packages:
   resolve-pkg-maps@1.0.0:
     resolution: {integrity: sha512-seS2Tj26TBVOC2NIc2rOe2y2ZO7efxITtLZcGSOnHHNOQ7CkiUBfw0Iw2ck6xkIhPwLhKNLS8BO+hEpngQlqzw==}
 
-  rrule-temporal@2.3.1:
-    resolution: {integrity: sha512-n9ts+fuaJQcXM63i+HWZmCEShEdkFFa+goyhRVgNFHo28AOLk10GdEH3hIcXTboVsdi+ErcrF5z9r80YzouZqQ==}
+  rrule-temporal@2.3.2:
+    resolution: {integrity: sha512-NDvcBI/Xclxoih+UiPDfV/1cHeoJqyOa7B0Z0O4SqjVgixuwTR8K0mUCoQekEIEPUiTxac/OfaURzrevRpQK9Q==}
 
   safe-buffer@5.2.1:
     resolution: {integrity: sha512-rp3So07KcdmmKbGvgaNxQSJr7bGVSVk5S9Eq1F+ppbRo70+YeaDxkw5Dd8NPN+GD6bjnYm2VuPuCXmpuYvmCXQ==}
@@ -2531,12 +2531,12 @@ snapshots:
 
   non-error@0.1.0: {}
 
-  pg-boss@12.41.0(@opentelemetry/api@1.10.0):
+  pg-boss@12.43.0(@opentelemetry/api@1.10.0):
     dependencies:
       '@opentelemetry/api': 1.10.0
       cron-parser: 5.10.7
       pg: 8.23.1
-      rrule-temporal: 2.3.1
+      rrule-temporal: 2.3.2
       serialize-error: 13.1.0
     transitivePeerDependencies:
       - pg-native
@@ -2588,7 +2588,7 @@ snapshots:
 
   resolve-pkg-maps@1.0.0: {}
 
-  rrule-temporal@2.3.1:
+  rrule-temporal@2.3.2:
     dependencies:
       temporal-spec: 1.0.1
 
