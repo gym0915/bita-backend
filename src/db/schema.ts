@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义产品权益版本、订阅周期用量快照、订阅、通知、营销活动、身份限领、月度规则、额度包与用量账本、运营后台管理员与会话、素盘与器物、用户每日活跃、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
+ * [OUTPUT]: 定义产品权益版本、订阅周期用量快照、订阅、通知、营销活动、身份限领、月度规则、额度包与用量账本、运营后台管理员与会话、素盘与器物、用户每日活跃、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、含缓存用量的调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。手动编辑按账号与请求编号防重。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -576,6 +576,8 @@ export const promptInvocations = pgTable(
     inputTokens: integer('input_tokens'),
     outputTokens: integer('output_tokens'),
     reasoningTokens: integer('reasoning_tokens'),
+    cacheMissTokens: integer('cache_miss_tokens'),
+    cacheHitTokens: integer('cache_hit_tokens'),
     totalTokens: integer('total_tokens'),
     latencyMs: integer('latency_ms').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -586,6 +588,8 @@ export const promptInvocations = pgTable(
     check('prompt_invocations_input_tokens_check', sql`${table.inputTokens} >= 0`),
     check('prompt_invocations_output_tokens_check', sql`${table.outputTokens} >= 0`),
     check('prompt_invocations_reasoning_tokens_check', sql`${table.reasoningTokens} >= 0`),
+    check('prompt_invocations_cache_miss_tokens_check', sql`${table.cacheMissTokens} >= 0`),
+    check('prompt_invocations_cache_hit_tokens_check', sql`${table.cacheHitTokens} >= 0`),
     check('prompt_invocations_total_tokens_check', sql`${table.totalTokens} >= 0`),
     check('prompt_invocations_latency_ms_check', sql`${table.latencyMs} >= 0`),
     uniqueIndex('prompt_invocations_job_attempt_idx').on(table.jobId, table.attemptNumber),
