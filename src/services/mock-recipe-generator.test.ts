@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Worker 配置、Mock 生成器和食谱 v1 内容校验。
- * [OUTPUT]: 验证注销轮询默认间隔。验证 Mock 食谱、模式兼容、模型配置和存储隔离。
+ * [OUTPUT]: 验证注销轮询默认间隔。验证 Mock 食谱、模式兼容、DeepSeek 配置和存储隔离。
  * [POS]: 覆盖 Worker 配置和生成器的单元测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -24,6 +24,8 @@ test('固定食谱 v1 模板通过校验，计时和锚点均引用步骤原文'
     inputTokens: null,
     outputTokens: null,
     reasoningTokens: null,
+    cacheHitTokens: null,
+    cacheMissTokens: null,
     totalTokens: null,
     latencyMs: invocation.latencyMs,
   })
@@ -264,41 +266,17 @@ test('AI 模式优先并隔离视觉 Worker 的存储与场景配置', () => {
   assert.deepEqual(visual.mealRoutes?.plating_recognition, { model: '视觉模型', reasoningEffort: 'low' })
 })
 
-test('Worker 支持切换 Qwen 供应商，复用通用参数并隔离供应商模型名', () => {
-  const base = { DATABASE_URL: databaseUrl, AI_PROVIDER: 'qwen' }
-  assert.throws(() => getWorkerConfig(base), /QWEN_API_KEY/)
-  assert.throws(() => getWorkerConfig({ ...base, QWEN_API_KEY: '  ' }), /QWEN_API_KEY/)
-  assert.throws(() => getWorkerConfig({ DATABASE_URL: databaseUrl, AI_PROVIDER: 'unknown' }), /AI_PROVIDER/)
+test('Worker 校验供应商和输出上限，通用参数优先于 DeepSeek 参数', () => {
+  const base = { DATABASE_URL: databaseUrl, AI_PROVIDER: 'deepseek', DEEPSEEK_API_KEY: '测试密钥' }
+  assert.throws(() => getWorkerConfig({ ...base, AI_PROVIDER: 'unknown' }), /AI_PROVIDER/)
+  assert.throws(() => getWorkerConfig({ ...base, AI_MAX_OUTPUT_TOKENS: '131073' }), /AI_MAX_OUTPUT_TOKENS/)
 
-  const qwenDefault = getWorkerConfig({ ...base, QWEN_API_KEY: 'qwen-key' })
-  assert.equal(qwenDefault.mode, 'llm')
-  assert.deepEqual(qwenDefault.route, {
-    provider: 'qwen',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    apiKey: 'qwen-key',
-    model: 'qwen3.7-plus',
-    reasoningEffort: 'low',
-    temperature: 0.2,
-    topP: 1,
-    maxOutputTokens: 131_072,
-  })
-  assert.deepEqual(qwenDefault.triage, {
-    model: 'qwen3.7-plus',
-    reasoningEffort: 'none',
-    maxOutputTokens: 8192,
-    totalTimeoutMs: 60_000,
-  })
-
-  // 兼容 DASHSCOPE_API_KEY 回退与旧 DEEPSEEK_* 通用调优参数，但避免 DeepSeek 模型名串台到 Qwen
-  const storage = { S3_BUCKET: '测试桶', S3_ACCESS_KEY: 'ak', S3_SECRET_KEY: 'sk' }
-  const qwenCompat = getWorkerConfig(
+  const worker = getWorkerConfig(
     {
       ...base,
-      ...storage,
-      DASHSCOPE_API_KEY: 'dashscope-key',
-      DEEPSEEK_MODEL: 'deepseek-flash',
-      DEEPSEEK_TRIAGE_MODEL: 'deepseek-triage',
-      DEEPSEEK_PLATING_MODEL: 'deepseek-plating',
+      S3_BUCKET: '测试桶',
+      S3_ACCESS_KEY: 'ak',
+      S3_SECRET_KEY: 'sk',
       DEEPSEEK_REASONING_EFFORT: 'high',
       DEEPSEEK_PLATING_REASONING_EFFORT: 'none',
       AI_REASONING_EFFORT: 'low',
@@ -307,21 +285,13 @@ test('Worker 支持切换 Qwen 供应商，复用通用参数并隔离供应商�
     },
     { enableMealJobs: true },
   )
-  assert.equal(qwenCompat.mode, 'llm')
-  assert.equal(qwenCompat.route.apiKey, 'dashscope-key')
-  assert.equal(qwenCompat.route.model, 'qwen3.7-plus')
-  assert.equal(qwenCompat.route.reasoningEffort, 'low')
-  assert.equal(qwenCompat.route.maxOutputTokens, 131_072)
-  assert.equal(qwenCompat.triage.model, 'qwen3.7-plus')
-  assert.deepEqual(qwenCompat.mealRoutes?.plating_recognition, {
+  assert.equal(worker.mode, 'llm')
+  assert.equal(worker.route.provider, 'deepseek')
+  assert.equal(worker.route.reasoningEffort, 'low')
+  assert.equal(worker.route.maxOutputTokens, 131_072)
+  assert.deepEqual(worker.mealRoutes?.plating_recognition, {
     model: undefined,
     reasoningEffort: 'none',
     maxOutputTokens: 4096,
   })
-
-  assert.throws(
-    () => getWorkerConfig({ ...base, QWEN_API_KEY: 'k', AI_MAX_OUTPUT_TOKENS: '131073' }),
-    /AI_MAX_OUTPUT_TOKENS/,
-  )
-  assert.throws(() => getWorkerConfig({ ...base, QWEN_API_KEY: 'k', QWEN_BASE_URL: 'ftp://bad' }), /QWEN_BASE_URL/)
 })

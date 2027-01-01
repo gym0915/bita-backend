@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 测试 AI 模型路由器的推理强度继承与最后一次重试降级逻辑。
- * [OUTPUT]: 验证食记默认关闭推理、单任务覆写以及最后一次重试强制关闭推理。
+ * [OUTPUT]: 验证食记默认关闭推理、单任务推理和输出上限覆写以及最后一次重试强制关闭推理。
  * [POS]: 守护 ai-model-router 的路由契约与兜底策略。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -94,7 +94,7 @@ test('最后一次重试时所有任务均强制关闭推理（reasoningEffort =
 
 test('子任务保持默认输出上限，支持按任务覆盖 maxOutputTokens', () => {
   const routeModel = createAiModelRouter(
-    { ...baseRoute, provider: 'qwen', model: 'qwen3.7-plus', maxOutputTokens: 131_072 },
+    { ...baseRoute, maxOutputTokens: 131_072 },
     {
       plating_recognition: { maxOutputTokens: 4_096 },
       meal_image_analysis: { maxOutputTokens: 32_768 },

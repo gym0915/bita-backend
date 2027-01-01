@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test 数据库、Drizzle 迁移与运营后台仓储（管理员认证、摆盘素材、用户每日活跃、模型统计）。
- * [OUTPUT]: 验证模型统计时间边界与筛选 SQL。在真实 PostgreSQL 上验证 素盘非空外键、联查与引用保护、管理员会话、摆盘三图素材唯一约束与模糊搜索、日活 ON CONFLICT 幂等及上海时区统计与分页列表 SQL。
+ * [OUTPUT]: 验证模型统计时间边界、分时计价、缓存聚合与筛选 SQL。在真实 PostgreSQL 上验证 素盘非空外键、联查与引用保护、管理员会话、摆盘三图素材唯一约束与模糊搜索、日活 ON CONFLICT 幂等及上海时区统计与分页列表 SQL。
  * [POS]: 运营后台数据访问层的真实数据库集成测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -292,9 +292,15 @@ test('模型调用按上海零点左闭右开，跨日合并小时并筛选状�
       jobType: i === 2 ? 'meal_edit' : 'recipe_generate',
       attemptNumber: i + 1,
       provider: 'mock',
-      model: 'mock',
+      model: i === 2 ? 'unpriced-model' : 'deepseek-flash',
       promptVersion: 'test',
       latencyMs: 1,
+      inputTokens: 30,
+      outputTokens: 10,
+      reasoningTokens: 3,
+      totalTokens: 40,
+      cacheHitTokens: i === 1 ? 20 : null,
+      cacheMissTokens: i === 1 ? 10 : null,
       createdAt: new Date(at),
       status: i === 2 ? ('failed' as const) : ('succeeded' as const),
     })),
@@ -306,6 +312,18 @@ test('模型调用按上海零点左闭右开，跨日合并小时并筛选状�
   const get = (input: Record<string, string>) => analytics(modelQuery.parse({ range: 'today', ...input }))
   const today = await get({})
   assert.equal(today.summary.totalCalls, 2)
+  const { inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheMissTokens, cacheHitRate } =
+    today.tokens.summary
+  assert.deepEqual(
+    [inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheMissTokens, cacheHitRate],
+    [60, 20, 6, 20, 10, 0.6667],
+  )
+  assert.equal(today.tokens.summary.estimatedCostCny, 0.00005)
+  assert.equal(today.tokens.summary.cacheSavedCny, 0.00002)
+  assert.equal(today.tokens.hourly[23]?.estimatedCostCny, null)
+  assert.equal(today.tokens.hourly[23]?.cacheHitRate, null)
+  assert.equal(today.tokens.periods[5]?.cacheHitRate, null)
+  assert.equal((await get({ status: 'failed' })).tokens.summary.cacheHitRate, null)
   assert.equal(today.hourly[0]?.succeeded, 1)
   assert.equal(today.hourly[23]?.failed, 1)
   assert.equal((await get({ range: 'yesterday' })).summary.totalCalls, 1)
@@ -315,4 +333,17 @@ test('模型调用按上海零点左闭右开，跨日合并小时并筛选状�
   assert.equal((await get({ jobTypes: 'meal_edit' })).summary.totalCalls, 1)
   assert.equal((await get({ jobTypes: 'meal_edit,recipe_generate' })).summary.totalCalls, 2)
   assert.equal((await get({ jobTypes: 'meal_edit', status: 'succeeded' })).summary.totalCalls, 0)
+
+  // 上海周三 09:00 与周六 09:00 分别采用高峰价和空闲价。
+  for (const [date, expected] of [
+    ['2098-12-31', 0.000381],
+    ['2098-12-27', 0.00019],
+  ] as const) {
+    await db
+      .update(promptInvocations)
+      .set({ createdAt: new Date(`${date}T09:00:00+08:00`) })
+      .where(eq(promptInvocations.jobId, jobId))
+    const result = await get({ range: '7d' })
+    assert.equal(result.tokens.hourly[9]?.estimatedCostCny, expected)
+  }
 })

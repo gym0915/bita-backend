@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用结构化日志、食谱进度契约、模型路由和生成器错误类型。
- * [OUTPUT]: 提供跨模型协议共享的流式请求会话、双超时控制、SSE 读取、JSON 提取、错误分类和用量日志。
- * [POS]: DeepSeek Responses 与 Qwen Chat Completions 适配层的公共底层模块。
+ * [OUTPUT]: 提供DeepSeek 的流式请求会话、双超时控制、SSE 读取、JSON 提取、错误分类、缓存用量解析和用量日志。
+ * [POS]: DeepSeek Responses 客户端的流式请求与用量统计模块。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { workerLogger } from '../lib/logger.js'
@@ -110,6 +110,18 @@ export function httpErrorCode(status: number, bodySnippet = ''): RecipeGeneratio
 
 export function tokenCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2_147_483_647 ? value : null
+}
+
+export function readCacheUsage(
+  invocation: RecipeInvocationMetrics,
+  usage: { prompt_cache_hit_tokens?: unknown; prompt_cache_miss_tokens?: unknown },
+  cachedTokens: unknown,
+) {
+  const hit = tokenCount(usage.prompt_cache_hit_tokens) ?? tokenCount(cachedTokens)
+  const input = invocation.inputTokens
+  invocation.cacheHitTokens = hit
+  invocation.cacheMissTokens =
+    tokenCount(usage.prompt_cache_miss_tokens) ?? (input !== null && hit !== null && input >= hit ? input - hit : null)
 }
 
 function findObjectEnd(text: string, start: number) {
@@ -223,6 +235,8 @@ export function createStreamingInvocationSession({
     inputTokens: null,
     outputTokens: null,
     reasoningTokens: null,
+    cacheHitTokens: null,
+    cacheMissTokens: null,
     totalTokens: null,
     latencyMs: 0,
   }
@@ -286,15 +300,7 @@ export function createStreamingInvocationSession({
     return failure('AI_NETWORK_ERROR')
   }
 
-  const finalize = ({
-    status,
-    cacheHitTokens,
-    cacheMissTokens,
-  }: {
-    status: string
-    cacheHitTokens: number | null
-    cacheMissTokens: number | null
-  }) => {
+  const finalize = (status: string) => {
     signal?.removeEventListener('abort', abort)
     clearTimeout(idleTimer)
     clearTimeout(totalTimer)
@@ -307,8 +313,6 @@ export function createStreamingInvocationSession({
       reasoningEffort: route.reasoningEffort,
       ...metrics(),
       status,
-      cacheHitTokens,
-      cacheMissTokens,
     })
   }
 
@@ -316,7 +320,6 @@ export function createStreamingInvocationSession({
     invocation,
     controller,
     resetIdle,
-    metrics,
     failure,
     invalidOutput,
     notifyStart,

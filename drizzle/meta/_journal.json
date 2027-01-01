@@ -211,6 +211,13 @@
       "when": 1798780912091,
       "tag": "0029_entitlement_versions",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798820777602,
+      "tag": "0030_prompt_cache_tokens",
+      "breakpoints": true
     }
   ]
 }

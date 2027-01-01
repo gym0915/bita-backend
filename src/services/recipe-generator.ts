@@ -1,13 +1,13 @@
 /**
  * [INPUT]: 使用食谱 v1 内容类型。
- * [OUTPUT]: 提供模型路由、菜名、进度回调、生成结果和脱敏错误契约。
+ * [OUTPUT]: 提供 DeepSeek 模型路由、菜名、进度回调、生成结果、缓存用量和脱敏错误契约。
  * [POS]: Worker 与具体生成器之间的接口。统一定义失败后的重试规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { RecipeProgressStage } from '../schemas/jobs.js'
 import type { RecipeContent } from '../schemas/recipe.js'
 
-export type AiProvider = 'deepseek' | 'qwen'
+export type AiProvider = 'deepseek'
 export type AiReasoningEffort = 'none' | 'low' | 'high' | 'max'
 export type DeepSeekReasoningEffort = AiReasoningEffort
 
@@ -38,6 +38,8 @@ export type RecipeInvocationMetrics = {
   inputTokens: number | null
   outputTokens: number | null
   reasoningTokens: number | null
+  cacheHitTokens: number | null
+  cacheMissTokens: number | null
   totalTokens: number | null
   latencyMs: number
 }
