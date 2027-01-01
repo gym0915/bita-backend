@@ -47,6 +47,8 @@ const invocation: RecipeInvocationMetrics = {
   inputTokens: 20,
   outputTokens: 14,
   reasoningTokens: 4,
+  cacheHitTokens: 12,
+  cacheMissTokens: 8,
   totalTokens: 34,
   latencyMs: 35,
 }
@@ -439,6 +441,8 @@ test('可重试错误独立记账，第二次成功后仅保存一份食谱', as
   assert.equal(first.status, 'failed')
   assert.equal(first.errorCode, 'AI_TIMEOUT')
   assert.equal(first.reasoningTokens, invocation.reasoningTokens)
+  assert.equal(first.cacheHitTokens, invocation.cacheHitTokens)
+  assert.equal(first.cacheMissTokens, invocation.cacheMissTokens)
   assert.equal(first.totalTokens, invocation.totalTokens)
   assert.equal(first.providerRequestId, invocation.providerRequestId)
 

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Zod 和任务类型定义。
- * [OUTPUT]: 提供模型统计类型顺序和查询校验。
- * [POS]: 运营统计路由、服务和仓储共享的查询契约。
+ * [OUTPUT]: 提供模型统计类型顺序、查询校验与 Token 明细契约。
+ * [POS]: 运营统计路由、服务和仓储共享的统计契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { z } from 'zod'
@@ -27,3 +27,12 @@ export const modelQuery = z.object({
     .pipe(z.array(z.enum(modelTypes))),
 })
 export type ModelQuery = z.infer<typeof modelQuery>
+
+export type ModelTokenDetails = {
+  inputTokens: number
+  outputTokens: number
+  reasoningTokens: number
+  cacheHitTokens: number
+  cacheMissTokens: number
+  cacheHitRate: number | null
+}

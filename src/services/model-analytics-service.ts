@@ -1,12 +1,12 @@
 /**
  * [INPUT]: 使用上海日期工具、模型统计查询和仓储分组计数。
- * [OUTPUT]: 提供调用次数和 Token 消耗摘要、全天小时分布和用餐时段分布。
+ * [OUTPUT]: 提供调用次数、Token 明细与缓存命中率摘要、全天小时分布和用餐时段分布。
  * [POS]: 为运营统计路由计算自然日窗口、补零和排名。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { formatShanghaiDateKey, shiftShanghaiDateKey } from '../lib/usage-config.js'
 import type { ModelAnalyticsRepository } from '../repositories/model-analytics-repository.js'
-import { type ModelQuery, type ModelType, modelTypes } from '../schemas/model-analytics.js'
+import { type ModelQuery, type ModelTokenDetails, type ModelType, modelTypes } from '../schemas/model-analytics.js'
 
 const periods = [
   ['dawn', '凌晨', 0, 6],
@@ -28,6 +28,29 @@ function bucket() {
   }
 }
 
+function tokenBucket() {
+  return {
+    ...bucket(),
+    inputTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    cacheHitTokens: 0,
+    cacheMissTokens: 0,
+  }
+}
+
+function tokenDetails(data: ReturnType<typeof tokenBucket>): ModelTokenDetails {
+  const { inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheMissTokens } = data
+  return {
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    cacheHitTokens,
+    cacheMissTokens,
+    cacheHitRate: rate(cacheHitTokens, cacheHitTokens + cacheMissTokens),
+  }
+}
+
 export function createModelAnalyticsService(query: ModelAnalyticsRepository, now = () => new Date()) {
   return async ({ range, status, jobTypes }: ModelQuery) => {
     const today = formatShanghaiDateKey(now())
@@ -35,10 +58,14 @@ export function createModelAnalyticsService(query: ModelAnalyticsRepository, now
     const startAt = midnight({ today: 0, yesterday: -1, '7d': -6, '30d': -29 }[range])
     const endAt = midnight(range === 'yesterday' ? 0 : 1)
     const rows = await query({ startAt, endAt, status, jobTypes })
-    function aggregate(metric: 'calls' | 'totalTokens') {
-      const overall = bucket()
-      const hours = Array.from({ length: 24 }, bucket)
-      const groups = periods.map(([key, label, start, end]) => ({ key, label, start, end, data: bucket() }))
+    function aggregate<T extends ReturnType<typeof bucket>>(
+      metric: 'calls' | 'totalTokens',
+      createBucket: () => T,
+      addDetails?: (target: T, row: (typeof rows)[number]) => void,
+    ) {
+      const overall = createBucket()
+      const hours = Array.from({ length: 24 }, createBucket)
+      const groups = periods.map(([key, label, start, end]) => ({ key, label, start, end, data: createBucket() }))
       for (const row of rows) {
         const group = groups.find(({ start, end }) => row.hour >= start && row.hour < end)
         for (const target of [overall, hours[row.hour], group?.data]) {
@@ -46,9 +73,10 @@ export function createModelAnalyticsService(query: ModelAnalyticsRepository, now
           target.total += row[metric]
           target[row.status] += row[metric]
           target.byType[row.jobType] += row[metric]
+          addDetails?.(target, row)
         }
       }
-      function stats(data: ReturnType<typeof bucket>, start: number, end: number) {
+      function stats(data: T, start: number, end: number) {
         return {
           ...data,
           rangeLabel: `${clock(start)} - ${clock(end)}`,
@@ -66,8 +94,14 @@ export function createModelAnalyticsService(query: ModelAnalyticsRepository, now
         periods: groups.map(({ key, label, start, end, data }) => ({ key, label, ...stats(data, start, end) })),
       }
     }
-    const calls = aggregate('calls')
-    const tokens = aggregate('totalTokens')
+    const calls = aggregate('calls', bucket)
+    const tokens = aggregate('totalTokens', tokenBucket, (target, row) => {
+      target.inputTokens += row.inputTokens
+      target.outputTokens += row.outputTokens
+      target.reasoningTokens += row.reasoningTokens
+      target.cacheHitTokens += row.cacheHitTokens
+      target.cacheMissTokens += row.cacheMissTokens
+    })
     const { overall, peak, top } = calls
     function withSuccessRate<T extends ReturnType<typeof bucket>>(item: T) {
       return { ...item, successRate: rate(item.succeeded, item.total) }
@@ -92,6 +126,7 @@ export function createModelAnalyticsService(query: ModelAnalyticsRepository, now
       periods: calls.periods.map(withSuccessRate),
       tokens: {
         summary: {
+          ...tokenDetails(tokens.overall),
           totalTokens: tokens.overall.total,
           succeededTokens: tokens.overall.succeeded,
           failedTokens: tokens.overall.failed,
@@ -101,8 +136,8 @@ export function createModelAnalyticsService(query: ModelAnalyticsRepository, now
           topJobType: tokens.top,
           topJobTypeTokens: tokens.top ? tokens.overall.byType[tokens.top] : 0,
         },
-        hourly: tokens.hourly,
-        periods: tokens.periods,
+        hourly: tokens.hourly.map((item) => ({ ...item, ...tokenDetails(item) })),
+        periods: tokens.periods.map((item) => ({ ...item, ...tokenDetails(item) })),
       },
     }
   }

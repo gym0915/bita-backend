@@ -1346,6 +1346,8 @@ test('分诊复杂度仅对 simple 标记 simpleRecipe，缺失或非法值默�
           inputTokens: null,
           outputTokens: null,
           reasoningTokens: null,
+          cacheHitTokens: null,
+          cacheMissTokens: null,
           totalTokens: null,
           latencyMs: 1,
         },

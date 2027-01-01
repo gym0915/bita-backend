@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono、运营后台用户与模型统计路由、用户活跃服务、认证中间件及内存仓储替身。
- * [OUTPUT]: 验证模型统计鉴权、窗口、调用次数和 Token 时段分布。验证 API 鉴权当日去重与跨日重置、活跃写入失败不阻塞登录/刷新/鉴权，以及用户统计聚合与分页列表契约。
+ * [OUTPUT]: 验证模型统计鉴权、窗口、调用次数、Token 时段分布和缓存命中率。验证 API 鉴权当日去重与跨日重置、活跃写入失败不阻塞登录/刷新/鉴权，以及用户统计聚合与分页列表契约。
  * [POS]: 不依赖外部数据库的实时活跃埋点与用户运营看板单元测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,7 +15,7 @@ import { createAuthMiddleware } from '../middleware/auth-middleware.js'
 import { handleError } from '../middleware/error-handler.js'
 import type { UserActivityRepository } from '../repositories/user-activity-repository.js'
 import { ADMIN_SESSION_COOKIE_NAME, type UserActivitySource } from '../schemas/admin.js'
-import { modelQuery, modelTypes } from '../schemas/model-analytics.js'
+import { modelTypes } from '../schemas/model-analytics.js'
 import type { AdminAuthService } from '../services/admin-auth-service.js'
 import { type AuthService, createAuthService } from '../services/auth-service.js'
 import { createModelAnalyticsService } from '../services/model-analytics-service.js'
@@ -419,6 +419,9 @@ test('模型统计校验管理员和查询，按上海自然日返回完整空�
     })
     assert.equal(data.tokens.summary.totalTokens, 0)
     assert.equal(data.tokens.summary.peakHour, null)
+    for (const item of [data.tokens.summary, ...data.tokens.hourly, ...data.tokens.periods]) {
+      assert.deepEqual([item.cacheHitTokens, item.cacheMissTokens, item.cacheHitRate], [0, 0, null])
+    }
     assert.equal(data.hourly.length, 24)
     assert.equal(data.periods.length, 6)
     for (const item of [...data.hourly, ...data.periods]) {
@@ -437,9 +440,30 @@ test('模型统计按固定时段汇总全天调用，峰值并列取最早小�
       status: hour % 2 ? 'failed' : 'succeeded',
       calls: 1,
       totalTokens: hour === 17 ? 90 : hour === 6 ? 10 : 0,
+      inputTokens: hour === 17 ? 80 : hour === 6 ? 5 : 0,
+      outputTokens: hour === 17 ? 10 : hour === 6 ? 5 : 0,
+      reasoningTokens: hour === 17 ? 4 : 0,
+      cacheHitTokens: hour === 17 ? 60 : 0,
+      cacheMissTokens: hour === 17 ? 20 : hour === 6 ? 5 : 0,
     })),
   )
-  const data = await analytics(modelQuery.parse({}))
+  const app = createAdminAnalyticsRoutes(createMockAdminAuth(), analytics)
+  const response = await app.request('/analytics/model-invocations', {
+    headers: { Cookie: `${ADMIN_SESSION_COOKIE_NAME}=${VALID_ADMIN_TOKEN}` },
+  })
+  assert.equal(response.status, 200)
+  const data = (await response.json()) as Awaited<ReturnType<typeof analytics>>
+  const { inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheMissTokens, cacheHitRate } =
+    data.tokens.summary
+  assert.deepEqual(
+    [inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheMissTokens, cacheHitRate],
+    [85, 15, 4, 60, 25, 0.7059],
+  )
+  assert.equal(data.tokens.hourly[6]?.cacheHitRate, 0)
+  for (const item of [data.tokens.hourly[17], data.tokens.periods[4]]) {
+    assert.deepEqual([item.inputTokens, item.outputTokens, item.reasoningTokens], [80, 10, 4])
+    assert.deepEqual([item.cacheHitTokens, item.cacheMissTokens, item.cacheHitRate], [60, 20, 0.75])
+  }
   assert.deepEqual(
     data.hourly.map((h) => h.hour),
     Array.from({ length: 24 }, (_, i) => i),

@@ -103,6 +103,8 @@ export function createMockTriageGenerator(): Generate {
         inputTokens: null,
         outputTokens: null,
         reasoningTokens: null,
+        cacheHitTokens: null,
+        cacheMissTokens: null,
         totalTokens: null,
         latencyMs: 0,
       },

@@ -433,12 +433,28 @@ export function createAiJobWorker(
           if (process.env.NODE_ENV !== 'production' && !process.env.NODE_TEST_CONTEXT) {
             console.error(`\n========== [AI 任务失败原因] jobId=${jobId} jobType=${modelJob.jobType} ==========`)
             if (error instanceof AiGenerationError) {
-              const { inputTokens, outputTokens, reasoningTokens, totalTokens, latencyMs } = error.invocation
+              const {
+                inputTokens,
+                outputTokens,
+                reasoningTokens,
+                cacheHitTokens,
+                cacheMissTokens,
+                totalTokens,
+                latencyMs,
+              } = error.invocation
               console.error({
                 code: error.code,
                 message: error.message,
                 validation: error.validation,
-                usage: { inputTokens, outputTokens, reasoningTokens, totalTokens, latencyMs },
+                usage: {
+                  inputTokens,
+                  outputTokens,
+                  reasoningTokens,
+                  cacheHitTokens,
+                  cacheMissTokens,
+                  totalTokens,
+                  latencyMs,
+                },
               })
             } else if (error instanceof ZodError) {
               const issuesWithValues = error.issues.map((issue) => {
