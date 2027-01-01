@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 bita_test 数据库、注销清理 Worker、模拟对象存储与计时器。
- * [OUTPUT]: 验证租约接管、外键环全量表清理、跨账号隔离、媒体分批物理删除幂等重试、退避上限失败告警及周期轮询优雅停机。
- * [POS]: Story 8.2 账号注销异步清理 Worker 单元与集成测试。
+ * [OUTPUT]: 验证租约接管、外键环全量表清理、活动券匿名归档与显式物理删除、跨账号隔离、媒体分批物理删除幂等重试、退避上限失败告警及周期轮询优雅停机。
+ * [POS]: Story 8.2 & 11.4 账号注销异步清理 Worker 单元与集成测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from 'node:assert/strict'
@@ -13,6 +13,9 @@ import { createDatabase } from '../db/client.js'
 import {
   accountDeletionJobs,
   aiJobs,
+  aiUsageLedger,
+  campaignIdentityClaims,
+  marketingCampaigns,
   mealEdits,
   mealNutritionAnalyses,
   meals,
@@ -28,6 +31,7 @@ import {
   userDevices,
   userIdentities,
   users,
+  userVouchers,
 } from '../db/schema.js'
 import type { MealNutritionSnapshot } from '../schemas/meal-nutrition.js'
 import type { RecipeContent } from '../schemas/recipe.js'
@@ -83,10 +87,16 @@ const sampleNutritionSnapshot: MealNutritionSnapshot = {
 let database: ReturnType<typeof createDatabase> | undefined
 let db: ReturnType<typeof createDatabase>['db']
 const trackedUserIds = new Set<string>()
+const trackedCampaignIds = new Set<string>()
 
 function trackUser(userId: string) {
   trackedUserIds.add(userId)
   return userId
+}
+
+function trackCampaign(campaignId: string) {
+  trackedCampaignIds.add(campaignId)
+  return campaignId
 }
 
 function makeSha256(seed: string) {
@@ -363,34 +373,47 @@ before(async () => {
 })
 
 afterEach(async () => {
-  if (!db || trackedUserIds.size === 0) return
-  const ids = [...trackedUserIds]
-  await db.transaction(async (tx) => {
-    await tx.update(meals).set({ currentSnapshotId: null }).where(inArray(meals.userId, ids))
-    await tx
-      .update(mealNutritionAnalyses)
-      .set({ previousSnapshotId: null })
-      .where(inArray(mealNutritionAnalyses.userId, ids))
-    await tx.update(aiJobs).set({ parentJobId: null, retryOfJobId: null }).where(inArray(aiJobs.userId, ids))
+  if (!db) return
+  if (trackedUserIds.size > 0) {
+    const ids = [...trackedUserIds]
+    await db.transaction(async (tx) => {
+      await tx.update(meals).set({ currentSnapshotId: null }).where(inArray(meals.userId, ids))
+      await tx
+        .update(mealNutritionAnalyses)
+        .set({ previousSnapshotId: null })
+        .where(inArray(mealNutritionAnalyses.userId, ids))
+      await tx.update(aiJobs).set({ parentJobId: null, retryOfJobId: null }).where(inArray(aiJobs.userId, ids))
 
-    await tx.delete(pushOutbox).where(inArray(pushOutbox.userId, ids))
-    await tx.delete(promptInvocations).where(inArray(promptInvocations.userId, ids))
-    await tx.delete(mealEdits).where(inArray(mealEdits.userId, ids))
-    await tx.delete(mealNutritionAnalyses).where(inArray(mealNutritionAnalyses.userId, ids))
-    await tx.delete(meals).where(inArray(meals.userId, ids))
-    await tx.delete(recipes).where(inArray(recipes.userId, ids))
-    await tx.delete(aiJobs).where(inArray(aiJobs.userId, ids))
-    await tx.delete(syncMutations).where(inArray(syncMutations.userId, ids))
-    await tx.delete(mediaReferences).where(inArray(mediaReferences.userId, ids))
-    await tx.delete(mediaAssets).where(inArray(mediaAssets.userId, ids))
-    await tx.delete(userDevices).where(inArray(userDevices.userId, ids))
-    await tx.delete(sessionTakeovers).where(inArray(sessionTakeovers.userId, ids))
-    await tx.delete(refreshSessions).where(inArray(refreshSessions.userId, ids))
-    await tx.delete(userIdentities).where(inArray(userIdentities.userId, ids))
-    await tx.delete(accountDeletionJobs).where(inArray(accountDeletionJobs.userId, ids))
-    await tx.delete(users).where(inArray(users.id, ids))
-  })
-  trackedUserIds.clear()
+      await tx.delete(pushOutbox).where(inArray(pushOutbox.userId, ids))
+      await tx.delete(promptInvocations).where(inArray(promptInvocations.userId, ids))
+      await tx.delete(mealEdits).where(inArray(mealEdits.userId, ids))
+      await tx.delete(mealNutritionAnalyses).where(inArray(mealNutritionAnalyses.userId, ids))
+      await tx.delete(meals).where(inArray(meals.userId, ids))
+      await tx.delete(recipes).where(inArray(recipes.userId, ids))
+      await tx.delete(aiUsageLedger).where(inArray(aiUsageLedger.userId, ids))
+      await tx.delete(userVouchers).where(inArray(userVouchers.userId, ids))
+      await tx.delete(aiJobs).where(inArray(aiJobs.userId, ids))
+      await tx.delete(syncMutations).where(inArray(syncMutations.userId, ids))
+      await tx.delete(mediaReferences).where(inArray(mediaReferences.userId, ids))
+      await tx.delete(mediaAssets).where(inArray(mediaAssets.userId, ids))
+      await tx.delete(userDevices).where(inArray(userDevices.userId, ids))
+      await tx.delete(sessionTakeovers).where(inArray(sessionTakeovers.userId, ids))
+      await tx.delete(refreshSessions).where(inArray(refreshSessions.userId, ids))
+      await tx.delete(userIdentities).where(inArray(userIdentities.userId, ids))
+      await tx.delete(accountDeletionJobs).where(inArray(accountDeletionJobs.userId, ids))
+      await tx.delete(users).where(inArray(users.id, ids))
+    })
+    trackedUserIds.clear()
+  }
+  if (trackedCampaignIds.size > 0) {
+    const cIds = [...trackedCampaignIds]
+    await db.transaction(async (tx) => {
+      await tx.delete(userVouchers).where(inArray(userVouchers.campaignId, cIds))
+      await tx.delete(campaignIdentityClaims).where(inArray(campaignIdentityClaims.campaignId, cIds))
+      await tx.delete(marketingCampaigns).where(inArray(marketingCampaigns.id, cIds))
+    })
+    trackedCampaignIds.clear()
+  }
 })
 
 after(async () => {
@@ -773,4 +796,239 @@ test('租约到期允许接管，旧实例迟到的失败不能覆盖完成状�
   const [row] = await db.select().from(accountDeletionJobs).where(eq(accountDeletionJobs.id, job.id))
   assert.equal(row.status, 'completed')
   assert.equal(row.lastErrorCode, null)
+})
+
+test('阶段 A 匿名归档活动券计数、显式清理 user_vouchers、保留防重指纹，并在重试时保持幂等与跨账号隔离', async (t) => {
+  const now = new Date('2027-01-15T08:00:00.000Z')
+  t.mock.method(console, 'log', () => {})
+  t.mock.method(console, 'warn', () => {})
+
+  const suffix = randomUUID().slice(0, 8)
+  const [campExhausted] = await db
+    .insert(marketingCampaigns)
+    .values({
+      code: `camp_del_exh_${suffix}`,
+      name: '用完归档测试活动',
+      status: 'published',
+      rewardPayload: { units: 5 },
+      rewardValidityDays: 30,
+      publishedAt: new Date('2027-01-01T00:00:00.000Z'),
+    })
+    .returning()
+  trackCampaign(campExhausted.id)
+
+  const [campExpired] = await db
+    .insert(marketingCampaigns)
+    .values({
+      code: `camp_del_exp_${suffix}`,
+      name: '过期归档测试活动',
+      status: 'published',
+      rewardPayload: { units: 10 },
+      rewardValidityDays: 7,
+      publishedAt: new Date('2027-01-01T00:00:00.000Z'),
+    })
+    .returning()
+  trackCampaign(campExpired.id)
+
+  const userA = trackUser(randomUUID())
+  const userB = trackUser(randomUUID())
+  await db.insert(users).values([
+    { id: userA, displayName: '已注销用户', status: 'deleting', deletedAt: now },
+    { id: userB, displayName: '正常用户 B', status: 'active' },
+  ])
+
+  const hashA = makeSha256('e')
+  const hashB = makeSha256('f')
+  await db.insert(campaignIdentityClaims).values([
+    { campaignId: campExhausted.id, identityHash: hashA, claimedAt: now },
+    { campaignId: campExpired.id, identityHash: hashA, claimedAt: now },
+    { campaignId: campExhausted.id, identityHash: hashB, claimedAt: now },
+  ])
+
+  // 账号 A：1 张已用完活动券（落库仍为 active，按 effectiveStatus 判 exhausted）+ 1 张恰好到期活动券（判 expired）+ 1 个免费月包
+  const [voucherAExhausted] = await db
+    .insert(userVouchers)
+    .values({
+      userId: userA,
+      sourceKind: 'campaign',
+      campaignId: campExhausted.id,
+      status: 'active',
+      totalUnits: 5,
+      usedUnits: 5,
+      reservedUnits: 0,
+      validityDays: 30,
+      grantedAt: new Date('2027-01-02T00:00:00.000Z'),
+      activatedAt: new Date('2027-01-02T00:00:00.000Z'),
+      expiresAt: new Date('2027-02-01T00:00:00.000Z'),
+    })
+    .returning()
+
+  const [voucherAExpired] = await db
+    .insert(userVouchers)
+    .values({
+      userId: userA,
+      sourceKind: 'campaign',
+      campaignId: campExpired.id,
+      status: 'active',
+      totalUnits: 10,
+      usedUnits: 2,
+      reservedUnits: 0,
+      validityDays: 7,
+      grantedAt: new Date('2027-01-08T08:00:00.000Z'),
+      activatedAt: new Date('2027-01-08T08:00:00.000Z'),
+      expiresAt: now,
+    })
+    .returning()
+
+  const [voucherAMonthly] = await db
+    .insert(userVouchers)
+    .values({
+      userId: userA,
+      sourceKind: 'monthly_reset',
+      tierScope: 'free',
+      periodKey: '2027-01',
+      status: 'active',
+      totalUnits: 20,
+      usedUnits: 3,
+      reservedUnits: 0,
+      grantedAt: new Date('2027-01-02T00:00:00.000Z'),
+      activatedAt: new Date('2027-01-02T00:00:00.000Z'),
+      expiresAt: new Date('2027-02-01T00:00:00+08:00'),
+    })
+    .returning()
+
+  // 账号 B：持有同活动券，验证跨账号隔离
+  const [voucherB] = await db
+    .insert(userVouchers)
+    .values({
+      userId: userB,
+      sourceKind: 'campaign',
+      campaignId: campExhausted.id,
+      status: 'active',
+      totalUnits: 5,
+      usedUnits: 1,
+      reservedUnits: 0,
+      validityDays: 30,
+      grantedAt: new Date('2027-01-02T00:00:00.000Z'),
+      activatedAt: new Date('2027-01-02T00:00:00.000Z'),
+      expiresAt: new Date('2027-02-01T00:00:00.000Z'),
+    })
+    .returning()
+
+  async function addLedgerEntry(
+    userId: string,
+    voucherId: string | null,
+    status: 'settled' | 'released' | 'reserved',
+    units: number,
+  ) {
+    const [job] = await db
+      .insert(aiJobs)
+      .values({
+        userId,
+        jobType: 'recipe_generate',
+        status: status === 'settled' ? 'succeeded' : 'failed',
+        clientRequestId: randomUUID(),
+        inputPayload: { source: 'archive-test' },
+      })
+      .returning({ id: aiJobs.id })
+    await db.insert(aiUsageLedger).values({
+      userId,
+      jobId: job.id,
+      voucherId,
+      jobType: 'recipe_generate',
+      periodKey: '2027-01',
+      dayKey: '2027-01-15',
+      units,
+      status,
+      releaseReason: status === 'released' ? 'job_failed' : null,
+      tier: 'free',
+    })
+  }
+
+  for (let i = 0; i < 5; i += 1) await addLedgerEntry(userA, voucherAExhausted.id, 'settled', 1)
+  await addLedgerEntry(userA, voucherAExhausted.id, 'released', 1)
+  for (let i = 0; i < 2; i += 1) await addLedgerEntry(userA, voucherAExpired.id, 'settled', 1)
+  await addLedgerEntry(userA, voucherAExpired.id, 'released', 1)
+  await addLedgerEntry(userA, voucherAExpired.id, 'reserved', 1)
+  for (let i = 0; i < 3; i += 1) await addLedgerEntry(userA, voucherAMonthly.id, 'settled', 1)
+  await addLedgerEntry(userA, null, 'settled', 0)
+  await addLedgerEntry(userB, voucherB.id, 'settled', 1)
+
+  // 为账号 A 添加 1 个媒体对象，构造第 1 次尝试阶段 B 失败以验证重试幂等
+  await db.insert(mediaAssets).values({
+    userId: userA,
+    objectKey: `users/${userA}/media/${randomUUID()}.jpg`,
+    sha256: makeSha256('9'),
+    mimeType: 'image/jpeg',
+    byteSize: 256,
+    width: 64,
+    height: 64,
+    purpose: 'display',
+    status: 'ready',
+  })
+  const deletionJob = await createDeletionJob(userA, now)
+
+  let shouldFailMedia = true
+  const flakyStorage = {
+    async deleteObject() {
+      if (shouldFailMedia) {
+        shouldFailMedia = false
+        throw new Error('transient-storage-error')
+      }
+    },
+  }
+
+  // 第 1 次尝试：阶段 A 事务提交（归档 + 删券），阶段 B 失败触发退避重试
+  assert.equal(await runAccountDeletionBatch(db, flakyStorage, { now }), 1)
+  assert.equal((await db.select().from(userVouchers).where(eq(userVouchers.userId, userA))).length, 0)
+  assert.equal((await db.select().from(aiUsageLedger).where(eq(aiUsageLedger.userId, userA))).length, 0)
+
+  const [exhMid] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, campExhausted.id))
+  assert.equal(exhMid.deletedGrantedUsers, 1)
+  assert.equal(exhMid.deletedActivatedUsers, 1)
+  assert.equal(exhMid.deletedGrantedUnits, 5)
+  assert.equal(exhMid.deletedSettledUnits, 5)
+  assert.equal(exhMid.deletedReleasedUnits, 1)
+  assert.equal(exhMid.deletedExhaustedUsers, 1)
+  assert.equal(exhMid.deletedExpiredUsers, 0)
+
+  const [expMid] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, campExpired.id))
+  assert.equal(expMid.deletedGrantedUsers, 1)
+  assert.equal(expMid.deletedActivatedUsers, 1)
+  assert.equal(expMid.deletedGrantedUnits, 10)
+  assert.equal(expMid.deletedSettledUnits, 2)
+  assert.equal(expMid.deletedReleasedUnits, 1)
+  assert.equal(expMid.deletedExhaustedUsers, 0)
+  assert.equal(expMid.deletedExpiredUsers, 1)
+
+  // 第 2 次重试完成：归档计数不重复累加，防重指纹保留，账号 B 完好
+  const retryAt = new Date(now.getTime() + 10_000)
+  assert.equal(await runAccountDeletionBatch(db, flakyStorage, { now: retryAt }), 1)
+
+  const [jobDone] = await db.select().from(accountDeletionJobs).where(eq(accountDeletionJobs.id, deletionJob.id))
+  assert.equal(jobDone.status, 'completed')
+
+  const [exhAfter] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, campExhausted.id))
+  assert.equal(exhAfter.deletedGrantedUsers, 1)
+  assert.equal(exhAfter.deletedGrantedUnits, 5)
+  assert.equal(exhAfter.deletedSettledUnits, 5)
+  assert.equal(exhAfter.deletedReleasedUnits, 1)
+  assert.equal(exhAfter.deletedExhaustedUsers, 1)
+
+  const [expAfter] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, campExpired.id))
+  assert.equal(expAfter.deletedGrantedUsers, 1)
+  assert.equal(expAfter.deletedGrantedUnits, 10)
+  assert.equal(expAfter.deletedSettledUnits, 2)
+  assert.equal(expAfter.deletedReleasedUnits, 1)
+  assert.equal(expAfter.deletedExpiredUsers, 1)
+
+  const claimsA = await db.select().from(campaignIdentityClaims).where(eq(campaignIdentityClaims.identityHash, hashA))
+  assert.equal(claimsA.length, 2)
+
+  assert.equal((await db.select().from(userVouchers).where(eq(userVouchers.userId, userB))).length, 1)
+  assert.equal((await db.select().from(aiUsageLedger).where(eq(aiUsageLedger.userId, userB))).length, 1)
+  assert.equal(
+    (await db.select().from(campaignIdentityClaims).where(eq(campaignIdentityClaims.identityHash, hashB))).length,
+    1,
+  )
 })

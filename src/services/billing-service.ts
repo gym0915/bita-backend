@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Apple 验签、计费仓储和权益服务。
  * [OUTPUT]: 提供 syncTransaction 和 receiveNotification。
- * [POS]: 为客户端交易和 Apple 通知校验签名，再提交原子状态更新。
+ * [POS]: 为客户端交易、显式恢复和 Apple 通知校验签名，再提交原子状态更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { getBillingConfig } from '../config.js'
@@ -14,7 +14,7 @@ import { getEntitlements } from './entitlement-service.js'
 export async function syncTransaction(
   db: BillingDatabase,
   userId: string,
-  data: { signedTransactionInfo: string; signedRenewalInfo?: string },
+  data: { restore?: boolean; signedTransactionInfo: string; signedRenewalInfo?: string },
 ) {
   const config = getBillingConfig()
   if (config.APPLE_BILLING_MODE === 'disabled') {
@@ -28,6 +28,7 @@ export async function syncTransaction(
     transaction,
     renewal,
     userId,
+    restore: data.restore === true,
     source: 'client_sync',
   })
 

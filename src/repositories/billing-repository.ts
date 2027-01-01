@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 使用 Drizzle 数据库事务、订阅/交易/通知/用户表与 Apple SDK 解码类型。
+ * [INPUT]: 使用产品权益版本仓储、营销发券服务、Drizzle 数据库事务、订阅/交易/通知/用户表与 Apple SDK 解码类型。
  * [OUTPUT]: 导出 applyBillingEvent 及事件与结果类型，覆盖客户端同步、V2 通知状态机、幂等与对账写入。
- * [POS]: 计费状态持久化唯一入口，保证跨账号保护、通知去重、签名时间单调性与退款强制生效。
+ * [POS]: 计费状态持久化唯一入口，验证注销后恢复归属，保证跨账号保护、通知去重、签名时间单调性与退款强制生效。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import {
@@ -17,16 +17,20 @@ import {
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { getBillingConfig } from '../config.js'
 import type { createDatabase } from '../db/client.js'
-import { appStoreNotifications, appStoreTransactions, subscriptions, users } from '../db/schema.js'
+import { appStoreNotifications, appStoreTransactions, subscriptions, users, userVouchers } from '../db/schema.js'
 import { AppError } from '../lib/errors.js'
 import { normalizeAppleEnvironment } from '../services/apple-billing-verifier.js'
 
+import { marketingService } from '../services/marketing-service.js'
+
+import { freezeProductTerms } from './entitlement-repository.js'
 export type BillingDatabase = ReturnType<typeof createDatabase>['db']
 export type BillingEventSource = 'client_sync' | 'notification' | 'reconcile'
 export type SubscriptionStatus = 'active' | 'grace_period' | 'billing_retry' | 'expired' | 'revoked'
 export type NotificationProcessStatus = 'processed' | 'ignored_stale' | 'ignored_unknown_user' | 'failed'
 
 export type BillingEvent = {
+  restore?: boolean
   transaction?: JWSTransactionDecodedPayload
   renewal?: JWSRenewalInfoDecodedPayload
   userId?: string
@@ -87,7 +91,11 @@ function computeNextSubscriptionState(params: {
   const { event, existing, now, eventSignedDate, offerType, expiresDate, revocationDate } = params
   const renewalAutoRenew = resolveAutoRenewFromRenewal(event.renewal)
   const renewalGraceExpiresAt = resolveGracePeriodExpiresAt(event.renewal)
-  const isTxTrial = offerType === OfferType.INTRODUCTORY_OFFER && revocationDate === null
+  const isTxTrial =
+    offerType === OfferType.INTRODUCTORY_OFFER &&
+    revocationDate === null &&
+    (event.transaction?.offerDiscountType === 'FREE_TRIAL' ||
+      (event.transaction?.offerDiscountType == null && event.transaction?.price === 0))
   const latestTransactionId = params.transactionId ?? existing?.latestTransactionId ?? ''
   const productId = params.productId ?? event.renewal?.productId ?? existing?.productId ?? ''
   const effectiveExpiresAt = expiresDate ?? existing?.expiresAt ?? eventSignedDate
@@ -516,7 +524,21 @@ export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent
         payloadAppAccountToken &&
         payloadAppAccountToken.trim().toLowerCase() !== activeUser.appAccountToken.toLowerCase()
       ) {
-        throw new AppError('TRANSACTION_ACCOUNT_MISMATCH')
+        const [previousOwner] = await tx
+          .select({ deletedAt: users.deletedAt })
+          .from(users)
+          .where(and(eq(users.appAccountToken, payloadAppAccountToken.toLowerCase()), eq(users.status, 'deleted')))
+        const bound = existingSub?.userId === activeUser.id
+        const canRestore =
+          event.restore &&
+          !existingSub &&
+          previousOwner?.deletedAt &&
+          transaction?.signedDate &&
+          transaction.signedDate >= previousOwner.deletedAt.getTime() &&
+          transaction.expiresDate &&
+          transaction.expiresDate > now.getTime() &&
+          !transaction.revocationDate
+        if (!previousOwner || (!bound && !canRestore)) throw new AppError('TRANSACTION_ACCOUNT_MISMATCH')
       }
 
       if (existingSub && existingSub.userId !== activeUser.id) {
@@ -598,6 +620,7 @@ export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent
       throw new AppError(event.notification ? 'INVALID_NOTIFICATION_PAYLOAD' : 'INVALID_TRANSACTION_PAYLOAD')
     }
 
+    let newTransaction = false
     const offerType = transaction?.offerType !== undefined ? Number(transaction.offerType) : null
     const expiresDate = transaction?.expiresDate !== undefined ? new Date(transaction.expiresDate) : null
     const revocationDate = transaction?.revocationDate !== undefined ? new Date(transaction.revocationDate) : null
@@ -607,6 +630,7 @@ export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent
       if (!transaction.transactionId || !transaction.productId) {
         throw new AppError(event.notification ? 'INVALID_NOTIFICATION_PAYLOAD' : 'INVALID_TRANSACTION_PAYLOAD')
       }
+      await freezeProductTerms(tx, environment, transaction.productId)
       const purchaseDate = new Date(transaction.purchaseDate ?? now.getTime())
       const txSignedDate = new Date(transaction.signedDate ?? event.notification?.signedDate ?? now.getTime())
 
@@ -628,7 +652,8 @@ export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent
         })
         .onConflictDoNothing({ target: appStoreTransactions.transactionId })
         .returning({ id: appStoreTransactions.id })
-      if (!insertedTransaction.length) {
+      newTransaction = insertedTransaction.length > 0
+      if (!newTransaction) {
         const [previous] = await tx
           .select()
           .from(appStoreTransactions)
@@ -754,6 +779,36 @@ export async function applyBillingEvent(db: BillingDatabase, event: BillingEvent
         revokedAt: next.revokedAt,
         lastSignedDate: eventSignedDate,
         updatedAt: now,
+      })
+    }
+
+    if (next.status === 'grace_period' && next.gracePeriodExpiresAt) {
+      await tx
+        .update(userVouchers)
+        .set({ expiresAt: next.gracePeriodExpiresAt })
+        .where(
+          and(
+            eq(userVouchers.userId, resolvedUserId),
+            eq(userVouchers.sourceKind, 'pro_subscription_cycle'),
+            eq(userVouchers.expiresAt, next.expiresAt),
+          ),
+        )
+    }
+
+    if (
+      newTransaction &&
+      transaction?.transactionId &&
+      !event.restore &&
+      next.status === 'active' &&
+      next.expiresAt > now &&
+      next.latestTransactionId === transaction.transactionId
+    ) {
+      const firstPaid = existingSub?.isTrial || transaction.transactionId === originalTransactionId
+      await marketingService.onEventInTx(tx, {
+        userId: resolvedUserId,
+        now,
+        eventKey: transaction.transactionId,
+        event: next.isTrial ? 'trial_started' : firstPaid ? 'first_paid' : 'paid_renewal',
       })
     }
 

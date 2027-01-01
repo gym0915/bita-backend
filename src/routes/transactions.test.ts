@@ -26,6 +26,7 @@ import { applyBillingEvent } from '../repositories/billing-repository.js'
 import { verifyNotification, verifyRenewal, verifyTransaction } from '../services/apple-billing-verifier.js'
 import { APPLE_ROOT_CERTIFICATES } from '../services/apple-root-certs.js'
 import type { EntitlementSnapshot } from '../services/entitlement-service.js'
+import { getEntitlements } from '../services/entitlement-service.js'
 
 const authSettings = {
   devAuthEnabled: true,
@@ -169,7 +170,7 @@ test('免费用户查询权益与 FREE_AI_ENABLED=false 一键关闭生效', asy
   assert.equal(freeBody.freeAiEnabled, true)
   assert.equal(freeBody.appAccountToken, user.appAccountToken)
   assert.equal(freeBody.limits.monthlyAiQuota, 20)
-  assert.equal(freeBody.limits.firstMonthBonusQuota, 15)
+  assert.equal(freeBody.limits.firstMonthBonusQuota, 0)
   assert.equal(freeBody.limits.freeMealEditBonusPerMeal, 1)
   assert.equal(freeBody.limits.maxMealPhotoBurstCount, 2)
   assert.equal(freeBody.limits.maxRecipeSelectionCount, 1)
@@ -219,7 +220,7 @@ test('mock 模式年卡试用、正式付费、续订信息、重复幂等与日
     assert.equal(trialBody.isTrial, true)
     assert.equal(trialBody.autoRenewStatus, false)
     assert.equal(trialBody.productId, 'com.guqinghua.bita.pro.yearly')
-    assert.equal(trialBody.limits.monthlyAiQuota, 40)
+    assert.equal(trialBody.limits.monthlyAiQuota, 70)
     assert.equal(trialBody.limits.maxMealPhotoBurstCount, 6)
     assert.equal(trialBody.limits.maxRecipeSelectionCount, 5)
     assert.equal(trialBody.limits.maxActiveRecipeJobs, 5)
@@ -239,7 +240,7 @@ test('mock 模式年卡试用、正式付费、续订信息、重复幂等与日
       .where(eq(appStoreTransactions.transactionId, 'tx-trial-1'))
     assert.equal(txRowsAfterDup.length, 1)
 
-    // 3. 提交正式付费交易转正，解锁 300 次/月
+    // 3. 提交正式付费交易转正，沿用当月额度
     const paidFutureMs = Date.now() + 365 * 24 * 3600_000
     const paidJws = `mock-tx:orig-yearly-1:tx-paid-2:com.guqinghua.bita.pro.yearly:${paidFutureMs}:${user.appAccountToken}:paid`
     const paidRes = await app.request('/api/v1/billing/apple/transactions', {
@@ -253,6 +254,14 @@ test('mock 模式年卡试用、正式付费、续订信息、重复幂等与日
     assert.equal(paidBody.isTrial, false)
     assert.equal(paidBody.limits.monthlyAiQuota, 300)
     assert.equal(paidBody.limits.proDailyMealEditSoftLimit, 30)
+    const previous = process.env.PRO_MONTHLY_AI_QUOTA
+    try {
+      process.env.PRO_MONTHLY_AI_QUOTA = '200'
+      assert.equal((await getEntitlements(db, user.userId)).limits.monthlyAiQuota, 300)
+    } finally {
+      if (previous === undefined) delete process.env.PRO_MONTHLY_AI_QUOTA
+      else process.env.PRO_MONTHLY_AI_QUOTA = previous
+    }
   } finally {
     console.log = origLog
     console.warn = origWarn
@@ -307,11 +316,27 @@ test('跨账号提交校验返回 403/409，非法商品返回 400，disabled �
   assert.equal(ownedRes.status, 409)
   assert.equal(((await ownedRes.json()) as { code: string }).code, 'TRANSACTION_OWNED_BY_ANOTHER_ACCOUNT')
 
+  const restore = () =>
+    app.request('/api/v1/billing/apple/transactions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userB.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ signedTransactionInfo: txA, restore: true }),
+    })
+  assert.equal((await restore()).status, 403)
+  await db
+    .update(users)
+    .set({ status: 'deleted', deletedAt: new Date(Date.now() - 1000) })
+    .where(eq(users.id, userA.userId))
+  await db.delete(appStoreTransactions).where(eq(appStoreTransactions.userId, userA.userId))
+  await db.delete(subscriptions).where(eq(subscriptions.userId, userA.userId))
+  assert.equal((await restore()).status, 200)
+  assert.equal((await restore()).status, 200)
+
   // 非白名单商品 -> 400 INVALID_TRANSACTION_PAYLOAD
   const badProductTx = `mock-tx:orig-bad:tx-bad:com.other.product:${futureMs}:${userA.appAccountToken}:paid`
   const badRes = await app.request('/api/v1/billing/apple/transactions', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${userA.accessToken}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${userB.accessToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ signedTransactionInfo: badProductTx }),
   })
   assert.equal(badRes.status, 400)
@@ -321,7 +346,7 @@ test('跨账号提交校验返回 403/409，非法商品返回 400，disabled �
   setMockBillingEnv({ APPLE_BILLING_MODE: 'disabled' })
   const disabledRes = await app.request('/api/v1/billing/apple/transactions', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${userA.accessToken}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${userB.accessToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ signedTransactionInfo: txA }),
   })
   assert.equal(disabledRes.status, 503)
@@ -390,6 +415,7 @@ test('applyBillingEvent 覆盖 02 全生命周期通知状态机、幂等、乱�
       environment: 'Sandbox',
       appAccountToken: user.appAccountToken,
       offerType: OfferType.INTRODUCTORY_OFFER,
+      offerDiscountType: 'FREE_TRIAL',
       purchaseDate: baseNow + 1000,
       expiresDate: baseNow + 7 * 86400_000,
       signedDate: baseNow + 1000,

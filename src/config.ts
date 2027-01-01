@@ -784,10 +784,10 @@ const billingSchema = z.object({
     .default('true')
     .transform((v) => v === 'true'),
   FREE_MONTHLY_AI_QUOTA: billingLimit(20),
-  FREE_FIRST_MONTH_BONUS_QUOTA: billingLimit(15),
+  FREE_FIRST_MONTH_BONUS_QUOTA: billingLimit(0),
   FREE_MEAL_EDIT_BONUS_PER_MEAL: billingLimit(1),
   PRO_MONTHLY_AI_QUOTA: billingLimit(300),
-  PRO_TRIAL_AI_QUOTA: billingLimit(40),
+
   PRO_DAILY_MEAL_EDIT_SOFT_LIMIT: billingLimit(30),
   FREE_MAX_ACTIVE_RECIPE_JOBS: billingLimit(1),
   PRO_MAX_ACTIVE_RECIPE_JOBS: billingLimit(5),

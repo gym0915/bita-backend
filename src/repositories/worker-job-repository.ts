@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用任务、食谱、媒体和调用表，以及食记仓储、额度结算/释放服务与同步发号器。
  * [OUTPUT]: 领取任务、菜名及 traceId、更新整理进度、读取编辑基准并按状态和尝试次数提交终态，同事务结算或释放额度并入箱推送。
- * [POS]: 按尝试次数隔离消费者并拦截已超时终态覆盖。在账号锁内提交实体、编辑记录与额度账本终态。
+ * [POS]: 按尝试次数隔离消费者并拦截已超时终态覆盖。在账号锁内提交失败、实体、编辑记录与额度账本终态。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm'
@@ -562,6 +562,9 @@ export function createWorkerJobRepository(db: Database) {
       errorMessage: string
     }) {
       await db.transaction(async (tx) => {
+        const [job] = await tx.select({ userId: aiJobs.userId }).from(aiJobs).where(recipeJob(jobId))
+        if (!job) return
+        await lockUserForSync(tx, job.userId)
         const [updated] = await tx
           .update(aiJobs)
           .set({

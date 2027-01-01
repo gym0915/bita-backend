@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义订阅、通知、用量账本、运营后台管理员与会话、素盘与器物、用户每日活跃、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
+ * [OUTPUT]: 定义产品权益版本、订阅周期用量快照、订阅、通知、营销活动、身份限领、月度规则、额度包与用量账本、运营后台管理员与会话、素盘与器物、用户每日活跃、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。手动编辑按账号与请求编号防重。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -755,6 +755,7 @@ export const appStoreNotifications = pgTable(
 export const aiUsageLedger = pgTable(
   'ai_usage_ledger',
   {
+    voucherId: uuid('voucher_id').references(() => userVouchers.id, { onDelete: 'set null' }),
     id: uuid('id').defaultRandom().primaryKey(),
     userId: uuid('user_id')
       .notNull()
@@ -775,6 +776,7 @@ export const aiUsageLedger = pgTable(
     tier: text('tier').notNull(),
   },
   (table) => [
+    index('ai_usage_ledger_voucher_idx').on(table.voucherId),
     check('ai_usage_ledger_units_check', sql`${table.units} >= 0`),
     check('ai_usage_ledger_status_check', sql`${table.status} IN ('reserved', 'settled', 'released')`),
     check('ai_usage_ledger_tier_check', sql`${table.tier} IN ('free', 'pro')`),
@@ -963,5 +965,222 @@ export const userQuotaAdjustments = pgTable(
       'user_quota_adjustments_kind_invariant_check',
       sql`(${table.kind} = 'carryover_free_usage' AND ${table.periodKey} IS NOT NULL) OR (${table.kind} = 'revoke_first_month_bonus' AND ${table.units} = 0)`,
     ),
+  ],
+)
+
+export const marketingCampaigns = pgTable(
+  'marketing_campaigns',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    code: text('code').notNull().unique(),
+    name: text('name').notNull(),
+    description: text('description'),
+    status: text('status').notNull().default('draft'),
+    targetTiers: text('target_tiers').array().notNull().default(sql`ARRAY['free']::text[]`),
+    proPlans: text('pro_plans').array().notNull().default(sql`ARRAY[]::text[]`),
+    targetShortIds: text('target_short_ids').array().notNull().default(sql`ARRAY[]::text[]`),
+    maxRecipients: integer('max_recipients').notNull().default(1000),
+    maxUnits: integer('max_units').notNull().default(100000),
+    audienceType: text('audience_type').notNull().default('new_user'),
+    triggerEvent: text('trigger_event').notNull().default('user_registered'),
+    activationMode: text('activation_mode').notNull().default('auto_on_grant'),
+    campaignStartsAt: timestamp('campaign_starts_at', { withTimezone: true }),
+    campaignEndsAt: timestamp('campaign_ends_at', { withTimezone: true }),
+    rewardType: text('reward_type').notNull().default('ai_quota_pack'),
+    rewardPayload: jsonb('reward_payload').$type<{ units: number }>().notNull(),
+    rewardValidityDays: integer('reward_validity_days'),
+    perUserLimit: integer('per_user_limit').notNull().default(1),
+    antiAbuseScope: text('anti_abuse_scope').notNull().default('identity_fingerprint'),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+    deletedGrantedUsers: integer('deleted_granted_users').notNull().default(0),
+    deletedActivatedUsers: integer('deleted_activated_users').notNull().default(0),
+    deletedGrantedUnits: integer('deleted_granted_units').notNull().default(0),
+    deletedSettledUnits: integer('deleted_settled_units').notNull().default(0),
+    deletedReleasedUnits: integer('deleted_released_units').notNull().default(0),
+    deletedExhaustedUsers: integer('deleted_exhausted_users').notNull().default(0),
+    deletedExpiredUsers: integer('deleted_expired_users').notNull().default(0),
+    createdBy: uuid('created_by').references(() => adminUsers.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('marketing_campaigns_code_check', sql`${t.code} ~ '^[a-z0-9][a-z0-9_-]{1,63}$'`),
+    check('marketing_campaigns_name_check', sql`length(trim(${t.name})) between 1 and 100`),
+    check('marketing_campaigns_description_check', sql`length(${t.description})<=500`),
+    check('marketing_campaigns_status_check', sql`${t.status} in ('draft','published','paused','ended')`),
+    check(
+      'marketing_campaigns_audience_check',
+      sql`${t.audienceType} in ('new_user','all','returning','specific_users')`,
+    ),
+    check(
+      'marketing_campaigns_event_check',
+      sql`${t.triggerEvent} in ('user_registered','user_login','trial_started','first_paid','paid_renewal','first_meal_logged','first_recipe_created','manual_claim','admin_grant')`,
+    ),
+    check(
+      'marketing_campaigns_activation_check',
+      sql`${t.activationMode} in ('auto_on_grant','auto_on_first_use','manual_claim')`,
+    ),
+    check('marketing_campaigns_reward_check', sql`${t.rewardType} in ('ai_quota_pack','plate_unlock','pro_trial')`),
+    check('marketing_campaigns_days_check', sql`${t.rewardValidityDays} between 1 and 3650`),
+    check('marketing_campaigns_limit_check', sql`${t.perUserLimit}>=1 AND ${t.maxRecipients}>0 AND ${t.maxUnits}>0`),
+    check('marketing_campaigns_scope_check', sql`${t.antiAbuseScope} in ('identity_fingerprint','user')`),
+    check('marketing_campaigns_window_check', sql`${t.campaignEndsAt}>=${t.campaignStartsAt}`),
+    check('marketing_campaigns_deleted_granted_users_check', sql`${t.deletedGrantedUsers}>=0`),
+    check('marketing_campaigns_deleted_activated_users_check', sql`${t.deletedActivatedUsers}>=0`),
+    check('marketing_campaigns_deleted_granted_units_check', sql`${t.deletedGrantedUnits}>=0`),
+    check('marketing_campaigns_deleted_settled_units_check', sql`${t.deletedSettledUnits}>=0`),
+    check('marketing_campaigns_deleted_released_units_check', sql`${t.deletedReleasedUnits}>=0`),
+    check('marketing_campaigns_deleted_exhausted_users_check', sql`${t.deletedExhaustedUsers}>=0`),
+    check('marketing_campaigns_deleted_expired_users_check', sql`${t.deletedExpiredUsers}>=0`),
+  ],
+)
+
+export const monthlyQuotaRules = pgTable(
+  'monthly_quota_rules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tier: text('tier').notNull(),
+    effectivePeriodKey: text('effective_period_key').notNull(),
+    monthlyUnits: integer('monthly_units').notNull(),
+    status: text('status').notNull(),
+    note: text('note'),
+    createdBy: uuid('created_by').references(() => adminUsers.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('monthly_quota_rules_tier_check', sql`${t.tier} in ('free','pro')`),
+    check('monthly_quota_rules_units_check', sql`${t.monthlyUnits} between 0 and 100000`),
+    check('monthly_quota_rules_status_check', sql`${t.status} in ('active','scheduled','cancelled','superseded')`),
+    check('monthly_quota_rules_note_check', sql`length(${t.note})<=200`),
+    check('monthly_quota_rules_period_check', sql`${t.effectivePeriodKey} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+    uniqueIndex('monthly_quota_rules_candidate_idx')
+      .on(t.tier, t.effectivePeriodKey)
+      .where(sql`${t.status} in ('active','scheduled')`),
+  ],
+)
+
+export const userVouchers = pgTable(
+  'user_vouchers',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    sourceKind: text('source_kind').notNull(),
+    campaignId: uuid('campaign_id').references(() => marketingCampaigns.id, { onDelete: 'restrict' }),
+    monthlyRuleId: uuid('monthly_rule_id').references(() => monthlyQuotaRules.id, { onDelete: 'set null' }),
+    tierScope: text('tier_scope'),
+    periodKey: text('period_key'),
+    grantEventKey: text('grant_event_key'),
+    grantedBy: uuid('granted_by').references(() => adminUsers.id, { onDelete: 'set null' }),
+    grantReason: text('grant_reason'),
+    subscriptionCycleKey: text('subscription_cycle_key'),
+    grantSeq: integer('grant_seq').notNull().default(1),
+    status: text('status').notNull(),
+    rewardType: text('reward_type').notNull().default('ai_quota_pack'),
+    totalUnits: integer('total_units').notNull(),
+    reservedUnits: integer('reserved_units').notNull().default(0),
+    usedUnits: integer('used_units').notNull().default(0),
+    validityDays: integer('validity_days'),
+    grantedAt: timestamp('granted_at', { withTimezone: true }).notNull().defaultNow(),
+    activatedAt: timestamp('activated_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      'user_vouchers_source_check',
+      sql`${t.sourceKind} in ('campaign','monthly_reset','trial','pro_subscription_cycle')`,
+    ),
+    check('user_vouchers_tier_check', sql`${t.tierScope} in ('free','pro')`),
+    uniqueIndex('user_vouchers_campaign_event_idx').on(t.campaignId, t.userId, t.grantEventKey),
+    check('user_vouchers_seq_check', sql`${t.grantSeq}>=1`),
+    check(
+      'user_vouchers_status_check',
+      sql`${t.status} in ('pending_activation','active','exhausted','expired','revoked')`,
+    ),
+    check(
+      'user_vouchers_units_check',
+      sql`${t.totalUnits}>=0 and ${t.reservedUnits}>=0 and ${t.usedUnits}>=0 and ${t.usedUnits}+${t.reservedUnits}<=${t.totalUnits}`,
+    ),
+    check(
+      'user_vouchers_origin_check',
+      sql`(${t.sourceKind}='campaign' and ${t.campaignId} is not null and ${t.periodKey} is null and ${t.tierScope} is null) or (${t.sourceKind}='monthly_reset' and ${t.campaignId} is null and ${t.periodKey} is not null and ${t.tierScope} is not null) or (${t.sourceKind} in ('trial','pro_subscription_cycle') and ${t.tierScope}='pro' and ${t.periodKey} is null and ${t.campaignId} is null and ${t.expiresAt} is not null)`,
+    ),
+    check('user_vouchers_period_check', sql`${t.periodKey} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+    uniqueIndex('user_vouchers_campaign_idx')
+      .on(t.campaignId, t.userId, t.grantSeq)
+      .where(sql`${t.sourceKind}='campaign'`),
+    uniqueIndex('user_vouchers_month_idx')
+      .on(t.userId, t.periodKey, t.tierScope)
+      .where(sql`${t.sourceKind}='monthly_reset'`),
+    uniqueIndex('user_vouchers_cycle_idx').on(t.userId, t.subscriptionCycleKey),
+    check(
+      'user_vouchers_cycle_check',
+      sql`(${t.sourceKind} in ('trial','pro_subscription_cycle')) = (${t.subscriptionCycleKey} is not null)`,
+    ),
+    index('user_vouchers_available_idx').on(t.userId, t.status, t.expiresAt),
+    index('user_vouchers_grants_idx').on(t.campaignId, t.status, t.grantedAt.desc()),
+  ],
+)
+
+export const campaignIdentityClaims = pgTable(
+  'campaign_identity_claims',
+  {
+    campaignId: uuid('campaign_id')
+      .references(() => marketingCampaigns.id, { onDelete: 'restrict' })
+      .notNull(),
+    identityHash: text('identity_hash').notNull(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.campaignId, t.identityHash] })],
+)
+
+export const subscriptionCycleUsage = pgTable(
+  'subscription_cycle_usage',
+  {
+    cycleHash: text('cycle_hash').primaryKey(),
+    version: text('version').notNull().default('v1'),
+    totalUnits: integer('total_units').notNull(),
+    usedUnits: integer('used_units').notNull(),
+    reservedUnits: integer('reserved_units').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('cycle_expiry_idx').on(t.expiresAt),
+    check(
+      'cycle_usage_bounds',
+      sql`${t.usedUnits} >= 0 and ${t.reservedUnits} >= 0 and ${t.usedUnits} + ${t.reservedUnits} <= ${t.totalUnits}`,
+    ),
+  ],
+)
+
+export const entitlementVersions = pgTable(
+  'entitlement_versions',
+  {
+    environment: text('environment').notNull(),
+    productId: text('product_id').notNull(),
+    version: text('version').notNull(),
+    from: timestamp('effective_from', { withTimezone: true }).notNull(),
+    until: timestamp('effective_until', { withTimezone: true }),
+    terms: jsonb('terms')
+      .$type<{
+        trialQuota: number
+        paidQuota: number
+        maxJobs: number
+        maxSelection: number
+        maxBurst: number
+        dailyEdits: number
+        nutritionStatsScope: 'full_history'
+        plateSkins: 'all'
+        cycle: 'monthly' | 'yearly'
+      }>()
+      .notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.environment, t.productId, t.version] }),
+    check('entitlement_version_period', sql`${t.until} is null or ${t.until}>${t.from}`),
   ],
 )

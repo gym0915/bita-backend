@@ -47,6 +47,7 @@ function buildMockTx({
   productId = YEARLY_PRODUCT_ID,
   expiresAtMs,
   appAccountToken,
+  signedAt,
   tierMode = 'paid',
 }: {
   originalTransactionId: string
@@ -54,6 +55,7 @@ function buildMockTx({
   productId?: string
   expiresAtMs: number
   appAccountToken?: string
+  signedAt?: number
   tierMode?: 'trial' | 'paid'
 }): string {
   const parts = ['mock-tx', originalTransactionId, transactionId, productId, String(expiresAtMs)]
@@ -62,6 +64,7 @@ function buildMockTx({
   } else {
     parts.push('', tierMode)
   }
+  if (signedAt !== undefined) parts.push(String(signedAt))
   return parts.join(':')
 }
 
@@ -162,6 +165,7 @@ test('通知丢失自愈：库中订阅已过期但 Apple 侧已续订，对账�
               signedTransactionInfo: buildMockTx({
                 originalTransactionId,
                 transactionId: renewedTxId,
+                signedAt: now.getTime(),
                 expiresAtMs: renewedExpiresAtMs,
                 appAccountToken,
                 tierMode: 'paid',

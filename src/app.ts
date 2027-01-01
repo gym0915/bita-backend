@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用数据库、AI 任务入队、超时阈值、认证与运营后台配置、指标收集器和可选对象存储。
- * [OUTPUT]: 组装 requestId 追踪、结构化日志、限流与请求体体积上限、C 端鉴权/目录/业务路由、运营后台认证/摆盘素材/用户统计/模型统计路由、指标与健康检查路由。
+ * [OUTPUT]: 组装 requestId 追踪、结构化日志、限流与请求体体积上限、C 端鉴权/目录/业务路由、运营后台认证/摆盘素材/用户统计/模型统计/营销管理路由、指标与健康检查路由。
  * [POS]: HTTP 入口为各业务服务注入仓储、指标回调与超时懒判定。日志只记录注册路径、状态码、账号与耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -28,6 +28,7 @@ import { createApiRateLimitMiddleware, type HttpRateLimits } from './middleware/
 import { createRequestIdMiddleware, type RequestIdEnv } from './middleware/request-id.js'
 import { createAccountDeletionRepository } from './repositories/account-deletion-repository.js'
 import { createAdminAuthRepository } from './repositories/admin-auth-repository.js'
+import { createAdminMarketingRepository } from './repositories/admin-marketing-repository.js'
 import { createAuthRepository } from './repositories/auth-repository.js'
 import { createDeviceRepository } from './repositories/device-repository.js'
 import { createJobRepository, type EnqueueAiJob, type EnqueueRecipeJob } from './repositories/job-repository.js'
@@ -40,6 +41,7 @@ import { createUserActivityRepository } from './repositories/user-activity-repos
 import { createAccountDeletionRoutes } from './routes/account-deletion-routes.js'
 import { createAdminAnalyticsRoutes } from './routes/admin-analytics-routes.js'
 import { createAdminAuthRoutes } from './routes/admin-auth-routes.js'
+import { createAdminMarketingRoutes } from './routes/admin-marketing-routes.js'
 import { createAdminPlatingAssetRoutes } from './routes/admin-plating-asset-routes.js'
 import { createAdminUserRoutes } from './routes/admin-user-routes.js'
 import { createAuthRoutes } from './routes/auth-routes.js'
@@ -54,6 +56,7 @@ import { createTransactionRoutes } from './routes/transactions.js'
 import { createUsageRoutes } from './routes/usage.js'
 import { createAccountDeletionService } from './services/account-deletion-service.js'
 import { createAdminAuthService } from './services/admin-auth-service.js'
+import { createAdminMarketingService } from './services/admin-marketing-service.js'
 import { createAuthService } from './services/auth-service.js'
 import { createDeviceService } from './services/device-service.js'
 import { getEntitlements } from './services/entitlement-service.js'
@@ -279,6 +282,10 @@ export function createApp({
     createAdminAnalyticsRoutes(adminAuth, createModelAnalyticsService(createModelAnalyticsRepository(db))),
   )
   app.route('/api/admin/v1', createAdminUserRoutes(adminAuth, userActivity))
+  app.route(
+    '/api/admin/v1',
+    createAdminMarketingRoutes(adminAuth, createAdminMarketingService(createAdminMarketingRepository(db))),
+  )
 
   return app
 }

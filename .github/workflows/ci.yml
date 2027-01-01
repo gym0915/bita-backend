@@ -34,6 +34,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/bita_test
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/bita_test
+      QUOTA_FINGERPRINT_SECRET: ci-test-quota-fingerprint-secret-0123456789abcdef
       AI_GENERATOR_MODE: mock
       S3_INTERNAL_ENDPOINT: http://127.0.0.1:8333
       S3_REGION: us-east-1

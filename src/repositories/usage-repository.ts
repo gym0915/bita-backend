@@ -1,12 +1,12 @@
 /**
- * [INPUT]: 依赖 Drizzle ORM 查询构造器、数据库表（users、aiJobs、aiUsageLedger、promptInvocations）与额度契约类型。
- * [OUTPUT]: 提供自然月额度汇总、Pro 语音日计数、免费单餐微调计数、活跃入谱计数、全局日预算计数及账本预占/结算/释放写入。
+ * [INPUT]: 依赖 Drizzle ORM 查询构造器、数据库表（userVouchers、aiJobs、aiUsageLedger、promptInvocations）与额度契约类型。
+ * [OUTPUT]: 提供原券计数、Pro 语音日计数、免费单餐微调计数、活跃入谱计数、全局日预算计数及账本预占/结算/释放写入。
  * [POS]: 额度数据访问层，所有函数均支持数据库连接与事务对象，供额度服务、任务提交、Worker 与超时收口共用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { and, count, eq, gte, inArray, lt, or, sql } from 'drizzle-orm'
+import { and, count, eq, gte, inArray, lt, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
-import { aiJobs, aiUsageLedger, promptInvocations, userQuotaAdjustments, users } from '../db/schema.js'
+import { aiJobs, aiUsageLedger, promptInvocations, userVouchers } from '../db/schema.js'
 import type { AiJobType } from '../schemas/jobs.js'
 import type { AiUsageReleaseReason, AiUsageTier } from '../schemas/usage.js'
 
@@ -24,75 +24,9 @@ export type UsageLedgerInsert = {
   targetMealId: string | null
   periodKey: string
   dayKey: string
+  voucherId: string | null
   units: number
   tier: AiUsageTier
-}
-
-export async function readActiveUserCreatedAt(db: UsageDb, userId: string): Promise<Date | null> {
-  const [row] = await db
-    .select({ createdAt: users.createdAt })
-    .from(users)
-    .where(and(eq(users.id, userId), eq(users.status, 'active')))
-  return row?.createdAt ?? null
-}
-
-export type UserQuotaAdjustmentsSummary = {
-  firstMonthBonusRevoked: boolean
-  carriedOverFreeUsed: number
-}
-
-export async function readUserQuotaAdjustments(
-  db: UsageDb,
-  userId: string,
-  periodKey: string,
-): Promise<UserQuotaAdjustmentsSummary> {
-  const rows = await db
-    .select({
-      kind: userQuotaAdjustments.kind,
-      units: userQuotaAdjustments.units,
-    })
-    .from(userQuotaAdjustments)
-    .where(
-      and(
-        eq(userQuotaAdjustments.userId, userId),
-        or(
-          eq(userQuotaAdjustments.kind, 'revoke_first_month_bonus'),
-          and(eq(userQuotaAdjustments.kind, 'carryover_free_usage'), eq(userQuotaAdjustments.periodKey, periodKey)),
-        ),
-      ),
-    )
-
-  let firstMonthBonusRevoked = false
-  let carriedOverFreeUsed = 0
-  for (const row of rows) {
-    if (row.kind === 'revoke_first_month_bonus') firstMonthBonusRevoked = true
-    if (row.kind === 'carryover_free_usage') carriedOverFreeUsed += Number(row.units ?? 0)
-  }
-  return { firstMonthBonusRevoked, carriedOverFreeUsed }
-}
-
-export async function readMonthlyUsageTotals(
-  db: UsageDb,
-  userId: string,
-  periodKey: string,
-): Promise<{ used: number; reserved: number }> {
-  const [row] = await db
-    .select({
-      used: sql<number>`coalesce(sum(case when ${aiUsageLedger.status} = 'settled' then ${aiUsageLedger.units} else 0 end), 0)::int`,
-      reserved: sql<number>`coalesce(sum(case when ${aiUsageLedger.status} = 'reserved' then ${aiUsageLedger.units} else 0 end), 0)::int`,
-    })
-    .from(aiUsageLedger)
-    .where(
-      and(
-        eq(aiUsageLedger.userId, userId),
-        eq(aiUsageLedger.periodKey, periodKey),
-        inArray(aiUsageLedger.status, activeLedgerStatuses),
-      ),
-    )
-  return {
-    used: Number(row?.used ?? 0),
-    reserved: Number(row?.reserved ?? 0),
-  }
 }
 
 export async function countProDailyMealEdits(db: UsageDb, userId: string, dayKey: string): Promise<number> {
@@ -150,23 +84,32 @@ export async function countGlobalDailyAiInvocations(db: UsageDb, dayStart: Date,
 }
 
 export async function insertUsageReservation(db: UsageDb, entry: UsageLedgerInsert): Promise<void> {
-  await db
+  const inserted = await db
     .insert(aiUsageLedger)
     .values({
       ...entry,
       status: 'reserved',
     })
     .onConflictDoNothing({ target: aiUsageLedger.jobId })
+    .returning({ id: aiUsageLedger.jobId })
+  if (inserted.length && entry.voucherId) {
+    await db
+      .update(userVouchers)
+      .set({ reservedUnits: sql`${userVouchers.reservedUnits}+${entry.units}`, updatedAt: sql`now()` })
+      .where(eq(userVouchers.id, entry.voucherId))
+  }
 }
 
 export async function settleUsageLedger(db: UsageDb, jobId: string, now?: Date): Promise<void> {
-  await db
+  const changed = await db
     .update(aiUsageLedger)
     .set({
       status: 'settled',
       settledAt: now ?? sql`now()`,
     })
     .where(and(eq(aiUsageLedger.jobId, jobId), eq(aiUsageLedger.status, 'reserved')))
+    .returning({ voucherId: aiUsageLedger.voucherId, units: aiUsageLedger.units })
+  await finishPacks(db, changed, true, now)
 }
 
 export async function releaseUsageLedger(
@@ -176,7 +119,7 @@ export async function releaseUsageLedger(
   now?: Date,
 ): Promise<void> {
   if (jobIds.length === 0) return
-  await db
+  const changed = await db
     .update(aiUsageLedger)
     .set({
       status: 'released',
@@ -184,4 +127,30 @@ export async function releaseUsageLedger(
       settledAt: now ?? sql`now()`,
     })
     .where(and(inArray(aiUsageLedger.jobId, jobIds), eq(aiUsageLedger.status, 'reserved')))
+    .returning({ voucherId: aiUsageLedger.voucherId, units: aiUsageLedger.units })
+  await finishPacks(db, changed, false, now)
+}
+
+async function finishPacks(
+  db: UsageDb,
+  rows: { voucherId: string | null; units: number }[],
+  settle: boolean,
+  now?: Date,
+) {
+  const totals = new Map<string, number>()
+  for (const { voucherId, units } of rows) if (voucherId) totals.set(voucherId, (totals.get(voucherId) ?? 0) + units)
+  const v = userVouchers
+  for (const [id, units] of totals) {
+    await db
+      .update(v)
+      .set({
+        reservedUnits: sql`${v.reservedUnits}-${units}`,
+        usedUnits: settle ? sql`${v.usedUnits}+${units}` : undefined,
+        status: settle
+          ? sql`case when ${v.usedUnits}+${units}>=${v.totalUnits} and ${v.reservedUnits}=${units} then 'exhausted' else ${v.status} end`
+          : undefined,
+        updatedAt: now ?? sql`now()`,
+      })
+      .where(eq(v.id, id))
+  }
 }

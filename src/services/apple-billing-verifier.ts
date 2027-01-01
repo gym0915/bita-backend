@@ -139,7 +139,7 @@ function parseMockTransaction(jws: string, config: ReturnType<typeof getBillingC
     expiresDate,
     signedDate,
     ...(appAccountToken ? { appAccountToken } : {}),
-    ...(trialFlag === 'trial' ? { offerType: OfferType.INTRODUCTORY_OFFER } : {}),
+    ...(trialFlag === 'trial' ? { offerType: OfferType.INTRODUCTORY_OFFER, offerDiscountType: 'FREE_TRIAL' } : {}),
   }
 }
 
