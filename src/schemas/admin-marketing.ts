@@ -189,6 +189,24 @@ export const adminCampaignVouchersQuerySchema = z.object({
   q: optionalTrimmedQuery,
 })
 
+export const ENTITLEMENT_VOUCHER_SOURCE_KINDS = ['monthly_reset', 'pro_trial', 'pro_subscription_cycle'] as const
+export type EntitlementVoucherSourceKind = (typeof ENTITLEMENT_VOUCHER_SOURCE_KINDS)[number]
+
+export const adminEntitlementVouchersQuerySchema = z.object({
+  sourceKind: z.enum(ENTITLEMENT_VOUCHER_SOURCE_KINDS),
+  periodKey: z.preprocess(
+    (value) => (value === undefined || value === '' ? undefined : value),
+    periodKeySchema.optional(),
+  ),
+  page: positiveIntQuery(1, 1, 10000),
+  pageSize: positiveIntQuery(20, 1, 100),
+  status: z.preprocess(
+    (value) => (value === undefined || value === '' ? undefined : value),
+    z.enum(VOUCHER_EFFECTIVE_STATUSES).optional(),
+  ),
+  q: optionalTrimmedQuery,
+})
+
 // =============================================================================
 // 月度重置规则请求契约
 // =============================================================================
@@ -214,6 +232,7 @@ export type AdminCampaignListQuery = z.infer<typeof adminCampaignListQuerySchema
 export type AdminCreateCampaignInput = z.infer<typeof adminCreateCampaignSchema>
 export type AdminUpdateCampaignInput = z.infer<typeof adminUpdateCampaignSchema>
 export type AdminCampaignVouchersQuery = z.infer<typeof adminCampaignVouchersQuerySchema>
+export type AdminEntitlementVouchersQuery = z.infer<typeof adminEntitlementVouchersQuerySchema>
 export type AdminMonthlyRulesQuery = z.infer<typeof adminMonthlyRulesQuerySchema>
 export type AdminScheduleMonthlyRuleInput = z.infer<typeof adminScheduleMonthlyRuleSchema>
 

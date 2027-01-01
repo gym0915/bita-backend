@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用管理员鉴权中间件、营销管理 Zod 校验契约与营销管理服务。
- * [OUTPUT]: 注册营销活动 CRUD、活动持券使用明细分页与月度重置规则查询/排期/撤销、收件人核对及手动发券共 9 个运营后台接口。
+ * [OUTPUT]: 注册营销活动 CRUD、活动持券明细、权益使用明细分页与月度重置规则查询/排期/撤销、收件人核对及手动发券共 10 个运营后台接口。
  * [POS]: 挂载于 /api/admin/v1 入口，全部接口要求有效管理员会话 Cookie。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,6 +12,7 @@ import {
   adminCampaignListQuerySchema,
   adminCampaignVouchersQuerySchema,
   adminCreateCampaignSchema,
+  adminEntitlementVouchersQuerySchema,
   adminGrantSchema,
   adminMonthlyRulesQuerySchema,
   adminScheduleMonthlyRuleSchema,
@@ -71,6 +72,18 @@ export function createAdminMarketingRoutes(adminAuth: AdminAuthService, marketin
       q: c.req.query('q'),
     })
     return c.json(await marketing.getCampaignVouchers(id, query))
+  })
+
+  routes.get('/marketing/entitlements/vouchers', requireAdminAuth, async (c) => {
+    const query = validate(adminEntitlementVouchersQuerySchema, {
+      sourceKind: c.req.query('sourceKind'),
+      periodKey: c.req.query('periodKey'),
+      page: c.req.query('page'),
+      pageSize: c.req.query('pageSize'),
+      status: c.req.query('status'),
+      q: c.req.query('q'),
+    })
+    return c.json(await marketing.getEntitlementVouchers(query))
   })
 
   routes.get('/marketing/monthly-rules', requireAdminAuth, async (c) => {

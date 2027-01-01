@@ -158,6 +158,27 @@ export interface AdminMarketingRepository {
     now: Date
   }): Promise<{ total: number; items: CampaignVoucherDetailRow[] }>
   listMonthlyRules(): Promise<MonthlyRuleWithOperatorRow[]>
+  listEntitlementVouchers(input: {
+    sourceKind: 'monthly_reset' | 'pro_trial' | 'pro_subscription_cycle'
+    periodKey?: string
+    page: number
+    pageSize: number
+    status?: VoucherEffectiveStatus
+    q?: string
+    now: Date
+  }): Promise<{
+    summary: {
+      grantedUsers: number
+      activatedUsers: number
+      totalGrantedUnits: number
+      totalSettledUnits: number
+      totalReleasedUnits: number
+      exhaustedUsers: number
+      expiredUsers: number
+    }
+    total: number
+    items: CampaignVoucherDetailRow[]
+  }>
   queryMonthlyPeriodStats(periodKey: string): Promise<MonthlyPeriodTierStatsRow[]>
   scheduleMonthlyRule(input: {
     tier: MonthlyRuleTier
@@ -598,6 +619,158 @@ export function createAdminMarketingRepository(db: Database): AdminMarketingRepo
         tier: row.tier as MonthlyRuleTier,
         status: row.status as MonthlyRuleStatus,
       }))
+    },
+
+    async listEntitlementVouchers({ sourceKind, periodKey, page, pageSize, status, q, now }) {
+      const statusExpr = effectiveStatus(now)
+      const statusClause = status ? sql`(${statusExpr}) = ${status}` : sql`TRUE`
+      const periodClause =
+        sourceKind === 'monthly_reset' && periodKey
+          ? sql`user_vouchers.period_key = ${periodKey} AND user_vouchers.tier_scope = 'free'`
+          : sourceKind === 'monthly_reset'
+            ? sql`user_vouchers.tier_scope = 'free'`
+            : sql`TRUE`
+      const targetPeriodClause =
+        sourceKind === 'monthly_reset' && periodKey
+          ? sql`target.period_key = ${periodKey} AND target.tier_scope = 'free'`
+          : sourceKind === 'monthly_reset'
+            ? sql`target.tier_scope = 'free'`
+            : sql`TRUE`
+      const searchPattern = q ? `%${escapeIlikePattern(q)}%` : null
+      const searchClause = searchPattern
+        ? sql`(u.short_id = ${q} OR u.display_name ILIKE ${searchPattern} ESCAPE '\\')`
+        : sql`TRUE`
+      const offset = (page - 1) * pageSize
+
+      const [summaryResult, countResult, itemsResult] = await Promise.all([
+        db.execute<{
+          granted_users: number
+          activated_users: number
+          total_granted_units: number
+          total_settled_units: number
+          total_released_units: number
+          exhausted_users: number
+          expired_users: number
+        }>(sql`
+          WITH ledger_agg AS (
+            SELECT
+              l.voucher_id,
+              COALESCE(SUM(l.units) FILTER (WHERE l.status = 'settled' AND l.units > 0), 0)::int AS settled_units,
+              COALESCE(SUM(l.units) FILTER (WHERE l.status = 'released' AND l.units > 0), 0)::int AS released_units
+            FROM ai_usage_ledger l
+            JOIN user_vouchers target
+              ON target.id = l.voucher_id
+              AND target.source_kind = ${sourceKind}
+              AND ${targetPeriodClause}
+            WHERE l.voucher_id IS NOT NULL
+            GROUP BY l.voucher_id
+          )
+          SELECT
+            COUNT(DISTINCT user_vouchers.user_id)::int AS granted_users,
+            COUNT(DISTINCT CASE WHEN user_vouchers.activated_at IS NOT NULL THEN user_vouchers.user_id END)::int AS activated_users,
+            COALESCE(SUM(user_vouchers.total_units), 0)::int AS total_granted_units,
+            COALESCE(SUM(COALESCE(la.settled_units, 0)), 0)::int AS total_settled_units,
+            COALESCE(SUM(COALESCE(la.released_units, 0)), 0)::int AS total_released_units,
+            COUNT(DISTINCT CASE WHEN (${statusExpr}) = 'exhausted' THEN user_vouchers.user_id END)::int AS exhausted_users,
+            COUNT(DISTINCT CASE WHEN (${statusExpr}) = 'expired' THEN user_vouchers.user_id END)::int AS expired_users
+          FROM user_vouchers
+          INNER JOIN users u ON u.id = user_vouchers.user_id AND u.status = 'active'
+          LEFT JOIN ledger_agg la ON la.voucher_id = user_vouchers.id
+          WHERE user_vouchers.source_kind = ${sourceKind}
+            AND ${periodClause}
+        `),
+        db.execute<{ total: number }>(sql`
+          SELECT COUNT(*)::int AS total
+          FROM user_vouchers
+          INNER JOIN users u ON u.id = user_vouchers.user_id AND u.status = 'active'
+          WHERE user_vouchers.source_kind = ${sourceKind}
+            AND ${periodClause}
+            AND ${statusClause}
+            AND ${searchClause}
+        `),
+        db.execute<{
+          id: string
+          user_id: string
+          user_short_id: string
+          display_name: string
+          effective_status: string
+          total_units: number
+          used_units: number
+          reserved_units: number
+          succeeded_count: number
+          failed_count: number
+          granted_at: Date | string
+          activated_at: Date | string | null
+          expires_at: Date | string | null
+        }>(sql`
+          WITH ledger_agg AS (
+            SELECT
+              l.voucher_id,
+              COUNT(*) FILTER (WHERE l.status = 'settled' AND l.units > 0)::int AS succeeded_count,
+              COUNT(*) FILTER (WHERE l.status = 'released' AND l.units > 0)::int AS failed_count
+            FROM ai_usage_ledger l
+            JOIN user_vouchers target
+              ON target.id = l.voucher_id
+              AND target.source_kind = ${sourceKind}
+              AND ${targetPeriodClause}
+            WHERE l.voucher_id IS NOT NULL
+            GROUP BY l.voucher_id
+          )
+          SELECT
+            user_vouchers.id,
+            user_vouchers.user_id,
+            u.short_id AS user_short_id,
+            u.display_name,
+            (${statusExpr})::text AS effective_status,
+            user_vouchers.total_units,
+            user_vouchers.used_units,
+            user_vouchers.reserved_units,
+            COALESCE(la.succeeded_count, 0)::int AS succeeded_count,
+            COALESCE(la.failed_count, 0)::int AS failed_count,
+            user_vouchers.granted_at,
+            user_vouchers.activated_at,
+            user_vouchers.expires_at
+          FROM user_vouchers
+          INNER JOIN users u ON u.id = user_vouchers.user_id AND u.status = 'active'
+          LEFT JOIN ledger_agg la ON la.voucher_id = user_vouchers.id
+          WHERE user_vouchers.source_kind = ${sourceKind}
+            AND ${periodClause}
+            AND ${statusClause}
+            AND ${searchClause}
+          ORDER BY user_vouchers.granted_at DESC, user_vouchers.id DESC
+          LIMIT ${pageSize}
+          OFFSET ${offset}
+        `),
+      ])
+
+      const s = summaryResult.rows[0]
+      return {
+        summary: {
+          grantedUsers: Number(s?.granted_users ?? 0),
+          activatedUsers: Number(s?.activated_users ?? 0),
+          totalGrantedUnits: Number(s?.total_granted_units ?? 0),
+          totalSettledUnits: Number(s?.total_settled_units ?? 0),
+          totalReleasedUnits: Number(s?.total_released_units ?? 0),
+          exhaustedUsers: Number(s?.exhausted_users ?? 0),
+          expiredUsers: Number(s?.expired_users ?? 0),
+        },
+        total: Number(countResult.rows[0]?.total ?? 0),
+        items: itemsResult.rows.map((row) => ({
+          id: row.id,
+          userId: row.user_id,
+          userShortId: row.user_short_id,
+          displayName: row.display_name,
+          status: row.effective_status as VoucherEffectiveStatus,
+          totalUnits: Number(row.total_units),
+          usedUnits: Number(row.used_units),
+          reservedUnits: Number(row.reserved_units),
+          succeededCount: Number(row.succeeded_count),
+          failedCount: Number(row.failed_count),
+          grantedAt: toDate(row.granted_at),
+          activatedAt: toNullableDate(row.activated_at),
+          expiresAt: toNullableDate(row.expires_at),
+        })),
+      }
     },
 
     async queryMonthlyPeriodStats(periodKey) {

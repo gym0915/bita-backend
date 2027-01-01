@@ -21,6 +21,7 @@ import type {
   AdminCampaignVouchersQuery,
   AdminCampaignVouchersResponseDto,
   AdminCreateCampaignInput,
+  AdminEntitlementVouchersQuery,
   AdminMarketingCampaignDto,
   AdminMonthlyPeriodStatsDto,
   AdminMonthlyRuleDto,
@@ -372,6 +373,57 @@ export function createAdminMarketingService(repository: AdminMarketingRepository
           exhaustedUsers: campaign.exhaustedUsers,
           expiredUsers: campaign.expiredUsers,
           deletedUsersCount: campaign.deletedGrantedUsers,
+        },
+        items: pageData.items.map((item) => ({
+          id: item.id,
+          userId: item.userId,
+          userShortId: item.userShortId,
+          displayName: item.displayName,
+          status: item.status,
+          totalUnits: item.totalUnits,
+          usedUnits: item.usedUnits,
+          reservedUnits: item.reservedUnits,
+          succeededCount: item.succeededCount,
+          failedCount: item.failedCount,
+          grantedAt: item.grantedAt.toISOString(),
+          activatedAt: item.activatedAt?.toISOString() ?? null,
+          expiresAt: item.expiresAt?.toISOString() ?? null,
+        })),
+        pagination: {
+          page: query.page,
+          pageSize: query.pageSize,
+          total: pageData.total,
+        },
+      }
+    },
+
+    async getEntitlementVouchers(query: AdminEntitlementVouchersQuery): Promise<AdminCampaignVouchersResponseDto> {
+      const now = nowFn()
+      const resolvedPeriodKey =
+        query.sourceKind === 'monthly_reset' ? (query.periodKey ?? formatShanghaiPeriodKey(now)) : undefined
+
+      const pageData = await repository.listEntitlementVouchers({
+        sourceKind: query.sourceKind,
+        periodKey: resolvedPeriodKey,
+        page: query.page,
+        pageSize: query.pageSize,
+        status: query.status,
+        q: query.q,
+        now,
+      })
+
+      return {
+        summary: {
+          grantedUsers: pageData.summary.grantedUsers,
+          activatedUsers: pageData.summary.activatedUsers,
+          activationRate: safeRate(pageData.summary.activatedUsers, pageData.summary.grantedUsers),
+          totalGrantedUnits: pageData.summary.totalGrantedUnits,
+          totalSettledUnits: pageData.summary.totalSettledUnits,
+          totalReleasedUnits: pageData.summary.totalReleasedUnits,
+          redemptionRate: safeRate(pageData.summary.totalSettledUnits, pageData.summary.totalGrantedUnits),
+          exhaustedUsers: pageData.summary.exhaustedUsers,
+          expiredUsers: pageData.summary.expiredUsers,
+          deletedUsersCount: 0,
         },
         items: pageData.items.map((item) => ({
           id: item.id,
