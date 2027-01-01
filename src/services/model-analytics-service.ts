@@ -1,9 +1,10 @@
 /**
- * [INPUT]: 使用上海日期工具、模型统计查询和仓储分组计数。
- * [OUTPUT]: 提供调用次数、Token 明细与缓存命中率摘要、全天小时分布和用餐时段分布。
+ * [INPUT]: 使用模型价目表、上海日期工具、模型统计查询和仓储分组计数。
+ * [OUTPUT]: 提供预估费用、缓存节省金额、调用次数、Token 明细与缓存命中率摘要、全天小时分布和用餐时段分布。
  * [POS]: 为运营统计路由计算自然日窗口、补零和排名。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { estimateModelCost } from '../lib/model-pricing.js'
 import { formatShanghaiDateKey, shiftShanghaiDateKey } from '../lib/usage-config.js'
 import type { ModelAnalyticsRepository } from '../repositories/model-analytics-repository.js'
 import { type ModelQuery, type ModelTokenDetails, type ModelType, modelTypes } from '../schemas/model-analytics.js'
@@ -31,6 +32,8 @@ function bucket() {
 function tokenBucket() {
   return {
     ...bucket(),
+    estimatedCostCny: null as number | null,
+    cacheSavedCny: null as number | null,
     inputTokens: 0,
     outputTokens: 0,
     reasoningTokens: 0,
@@ -42,6 +45,8 @@ function tokenBucket() {
 function tokenDetails(data: ReturnType<typeof tokenBucket>): ModelTokenDetails {
   const { inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheMissTokens } = data
   return {
+    estimatedCostCny: data.estimatedCostCny,
+    cacheSavedCny: data.cacheSavedCny,
     inputTokens,
     outputTokens,
     reasoningTokens,
@@ -96,6 +101,13 @@ export function createModelAnalyticsService(query: ModelAnalyticsRepository, now
     }
     const calls = aggregate('calls', bucket)
     const tokens = aggregate('totalTokens', tokenBucket, (target, row) => {
+      const cost = estimateModelCost(row)
+      if (cost) {
+        target.estimatedCostCny = Number(((target.estimatedCostCny ?? 0) + cost.estimatedCostCny).toFixed(6))
+        if (cost.cacheSavedCny !== null) {
+          target.cacheSavedCny = Number(((target.cacheSavedCny ?? 0) + cost.cacheSavedCny).toFixed(6))
+        }
+      }
       target.inputTokens += row.inputTokens
       target.outputTokens += row.outputTokens
       target.reasoningTokens += row.reasoningTokens

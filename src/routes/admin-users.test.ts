@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono、运营后台用户与模型统计路由、用户活跃服务、认证中间件及内存仓储替身。
- * [OUTPUT]: 验证模型统计鉴权、窗口、调用次数、Token 时段分布和缓存命中率。验证 API 鉴权当日去重与跨日重置、活跃写入失败不阻塞登录/刷新/鉴权，以及用户统计聚合与分页列表契约。
+ * [OUTPUT]: 验证模型统计鉴权、窗口、调用次数、Token 时段分布、费用、缓存节省和命中率。验证 API 鉴权当日去重与跨日重置、活跃写入失败不阻塞登录/刷新/鉴权，以及用户统计聚合与分页列表契约。
  * [POS]: 不依赖外部数据库的实时活跃埋点与用户运营看板单元测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -420,6 +420,7 @@ test('模型统计校验管理员和查询，按上海自然日返回完整空�
     assert.equal(data.tokens.summary.totalTokens, 0)
     assert.equal(data.tokens.summary.peakHour, null)
     for (const item of [data.tokens.summary, ...data.tokens.hourly, ...data.tokens.periods]) {
+      assert.deepEqual([item.estimatedCostCny, item.cacheSavedCny], [null, null])
       assert.deepEqual([item.cacheHitTokens, item.cacheMissTokens, item.cacheHitRate], [0, 0, null])
     }
     assert.equal(data.hourly.length, 24)
@@ -436,6 +437,8 @@ test('模型统计按固定时段汇总全天调用，峰值并列取最早小�
   const analytics = createModelAnalyticsService(async () =>
     Array.from({ length: 24 }, (_, hour) => ({
       hour,
+      model: hour === 17 || hour === 6 ? 'deepseek-flash' : 'qwen',
+      isPeak: hour === 17,
       jobType: hour % 2 ? 'meal_edit' : 'recipe_generate',
       status: hour % 2 ? 'failed' : 'succeeded',
       calls: 1,
@@ -459,8 +462,13 @@ test('模型统计按固定时段汇总全天调用，峰值并列取最早小�
     [inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheMissTokens, cacheHitRate],
     [85, 15, 4, 60, 25, 0.7059],
   )
+  assert.equal(data.tokens.summary.estimatedCostCny, 0.000147)
+  assert.equal(data.tokens.summary.cacheSavedCny, 0.000118)
+  assert.equal(data.tokens.hourly[6]?.cacheSavedCny, null)
+  assert.equal(data.tokens.hourly[0]?.estimatedCostCny, null)
   assert.equal(data.tokens.hourly[6]?.cacheHitRate, 0)
   for (const item of [data.tokens.hourly[17], data.tokens.periods[4]]) {
+    assert.deepEqual([item.estimatedCostCny, item.cacheSavedCny], [0.000122, 0.000118])
     assert.deepEqual([item.inputTokens, item.outputTokens, item.reasoningTokens], [80, 10, 4])
     assert.deepEqual([item.cacheHitTokens, item.cacheMissTokens, item.cacheHitRate], [60, 20, 0.75])
   }

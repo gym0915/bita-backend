@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Zod 和任务类型定义。
- * [OUTPUT]: 提供模型统计类型顺序、查询校验与 Token 明细契约。
+ * [OUTPUT]: 提供模型统计类型顺序、查询校验与 Token 明细和人民币金额契约。
  * [POS]: 运营统计路由、服务和仓储共享的统计契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -29,6 +29,8 @@ export const modelQuery = z.object({
 export type ModelQuery = z.infer<typeof modelQuery>
 
 export type ModelTokenDetails = {
+  estimatedCostCny: number | null
+  cacheSavedCny: number | null
   inputTokens: number
   outputTokens: number
   reasoningTokens: number
