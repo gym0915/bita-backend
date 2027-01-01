@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用结构化日志、食谱进度契约、模型路由和生成器错误类型。
- * [OUTPUT]: 提供跨模型协议共享的流式请求会话、双超时控制、SSE 读取、JSON 提取、错误分类、缓存用量解析和用量日志。
- * [POS]: DeepSeek Responses 与 Qwen Chat Completions 适配层的公共底层模块。
+ * [OUTPUT]: 提供DeepSeek 的流式请求会话、双超时控制、SSE 读取、JSON 提取、错误分类、缓存用量解析和用量日志。
+ * [POS]: DeepSeek Responses 客户端的流式请求与用量统计模块。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { workerLogger } from '../lib/logger.js'
@@ -320,7 +320,6 @@ export function createStreamingInvocationSession({
     invocation,
     controller,
     resetIdle,
-    metrics,
     failure,
     invalidOutput,
     notifyStart,

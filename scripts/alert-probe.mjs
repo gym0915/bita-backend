@@ -339,7 +339,7 @@ async function sendWebhook(webhookUrl, envName, notification, nowIso) {
 }
 
 /**
- * 模型余额查询适配器注册表（后续接入 Qwen 等供应商时只需追加同名适配器）。
+ * 模型余额查询适配器注册表（接入新供应商时只需追加同名适配器）。
  */
 async function fetchDeepSeekBalance({ baseUrl, apiKey }) {
   const endpoint = `${baseUrl.replace(/\/$/, '')}/user/balance`

@@ -437,7 +437,7 @@ test('模型统计按固定时段汇总全天调用，峰值并列取最早小�
   const analytics = createModelAnalyticsService(async () =>
     Array.from({ length: 24 }, (_, hour) => ({
       hour,
-      model: hour === 17 || hour === 6 ? 'deepseek-flash' : 'qwen',
+      model: hour === 17 || hour === 6 ? 'deepseek-flash' : 'unpriced-model',
       isPeak: hour === 17,
       jobType: hour % 2 ? 'meal_edit' : 'recipe_generate',
       status: hour % 2 ? 'failed' : 'succeeded',

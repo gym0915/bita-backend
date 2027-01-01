@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 dotenv 加载本地环境变量，使用 Zod 校验进程配置，使用 node:fs 读取私钥，使用 node:crypto 校验曲线。
- * [OUTPUT]: 提供订阅、额度、Apple 认证与撤销、开发认证、运营后台会话、HTTP 限流与反代开关、任务分桶与超时阈值、账号注销轮询间隔、多供应商（DeepSeek/Qwen）Worker 模型、推送、私有媒体及公共资产对象存储配置。
+ * [OUTPUT]: 提供订阅、额度、Apple 认证与撤销、开发认证、运营后台会话、HTTP 限流与反代开关、任务分桶与超时阈值、账号注销轮询间隔、DeepSeek Worker 模型、推送、私有媒体及公共资产对象存储配置。
  * [POS]: API 启动门禁校验认证与生产禁 mock、Apple 撤销私钥、任务限额、超时扫盘和存储配置。Worker 加载摆盘图片长边上限、模型路由、推送、存储和账号注销轮询配置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -537,14 +537,11 @@ export const AI_MODEL_DEFAULTS = {
   deepseekBaseUrl: 'https://api.deepseek.com',
   deepseekModel: 'deepseek-flash',
   deepseekMaxOutputTokens: 32_768,
-  qwenBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-  qwenModel: 'qwen3.7-plus',
-  qwenMaxOutputTokens: 131_072,
   maxOutputTokensLimit: 131_072,
   triageMaxOutputTokens: 8_192,
 } as const
 
-const aiProviderSchema = z.enum(['deepseek', 'qwen']).default(AI_MODEL_DEFAULTS.provider)
+const aiProviderSchema = z.enum(['deepseek']).default(AI_MODEL_DEFAULTS.provider)
 const reasoningEffortSchema = z.enum(['none', 'low', 'high', 'max'])
 const maxOutputTokensSchema = integer(1024, AI_MODEL_DEFAULTS.maxOutputTokensLimit)
 const temperatureSchema = envNumber(z.number().min(0).max(2))
@@ -560,13 +557,6 @@ const deepseekProviderConfig = z.object({
   DEEPSEEK_BASE_URL: modelBaseUrlSchema.default(AI_MODEL_DEFAULTS.deepseekBaseUrl),
   DEEPSEEK_MODEL: z.string().trim().min(1).default(AI_MODEL_DEFAULTS.deepseekModel),
   DEEPSEEK_TRIAGE_MODEL: z.string().trim().min(1).optional(),
-})
-
-const qwenProviderConfig = z.object({
-  QWEN_API_KEY: z.string().trim().min(1),
-  QWEN_BASE_URL: modelBaseUrlSchema.default(AI_MODEL_DEFAULTS.qwenBaseUrl),
-  QWEN_MODEL: z.string().trim().min(1).default(AI_MODEL_DEFAULTS.qwenModel),
-  QWEN_TRIAGE_MODEL: z.string().trim().min(1).optional(),
 })
 
 const commonLlmConfig = z
@@ -623,56 +613,27 @@ export function getWorkerConfig(settings = env(), { enableMealJobs = false } = {
 
   const { AI_PROVIDER: provider } = parseWorkerEnv(providerSelectionConfig, settings)
   const llm = parseWorkerEnv(commonLlmConfig, settings)
-  const providerSettings =
-    provider === 'qwen'
-      ? (() => {
-          const qwenSettings =
-            settings.QWEN_API_KEY === undefined && settings.DASHSCOPE_API_KEY !== undefined
-              ? { ...settings, QWEN_API_KEY: settings.DASHSCOPE_API_KEY }
-              : settings
-          const qwen = parseWorkerEnv(qwenProviderConfig, qwenSettings)
-          return {
-            provider: 'qwen' as const,
-            baseUrl: qwen.QWEN_BASE_URL,
-            apiKey: qwen.QWEN_API_KEY,
-            model: qwen.QWEN_MODEL,
-            triageModel: llm.AI_TRIAGE_MODEL ?? qwen.QWEN_TRIAGE_MODEL ?? qwen.QWEN_MODEL,
-            defaultMaxOutputTokens: AI_MODEL_DEFAULTS.qwenMaxOutputTokens,
-          }
-        })()
-      : (() => {
-          const deepseek = parseWorkerEnv(deepseekProviderConfig, settings)
-          return {
-            provider: 'deepseek' as const,
-            baseUrl: deepseek.DEEPSEEK_BASE_URL,
-            apiKey: deepseek.DEEPSEEK_API_KEY,
-            model: deepseek.DEEPSEEK_MODEL,
-            triageModel: llm.AI_TRIAGE_MODEL ?? deepseek.DEEPSEEK_TRIAGE_MODEL ?? deepseek.DEEPSEEK_MODEL,
-            defaultMaxOutputTokens: AI_MODEL_DEFAULTS.deepseekMaxOutputTokens,
-          }
-        })()
+  const deepseek = parseWorkerEnv(deepseekProviderConfig, settings)
 
   return {
     ...common,
     mode,
-    ...(enableMealJobs
-      ? { storage: getStorageConfig(settings), mealRoutes: getMealModelOverrides(settings, provider) }
-      : {}),
+    ...(enableMealJobs ? { storage: getStorageConfig(settings), mealRoutes: getMealModelOverrides(settings) } : {}),
     route: {
-      provider: providerSettings.provider,
-      baseUrl: providerSettings.baseUrl,
-      apiKey: providerSettings.apiKey,
-      model: providerSettings.model,
+      provider,
+      baseUrl: deepseek.DEEPSEEK_BASE_URL,
+      apiKey: deepseek.DEEPSEEK_API_KEY,
+      model: deepseek.DEEPSEEK_MODEL,
       reasoningEffort: llm.AI_REASONING_EFFORT ?? llm.DEEPSEEK_REASONING_EFFORT ?? 'low',
       temperature: llm.AI_TEMPERATURE ?? llm.DEEPSEEK_TEMPERATURE ?? 0.2,
       topP: llm.AI_TOP_P ?? llm.DEEPSEEK_TOP_P ?? 1,
       maxOutputTokens:
-        llm.AI_MAX_OUTPUT_TOKENS ?? llm.DEEPSEEK_MAX_OUTPUT_TOKENS ?? providerSettings.defaultMaxOutputTokens,
+        llm.AI_MAX_OUTPUT_TOKENS ?? llm.DEEPSEEK_MAX_OUTPUT_TOKENS ?? AI_MODEL_DEFAULTS.deepseekMaxOutputTokens,
     },
     idleTimeoutMs: llm.AI_STREAM_IDLE_TIMEOUT_MS,
     totalTimeoutMs: llm.AI_TOTAL_TIMEOUT_MS,
     triage: {
-      model: providerSettings.triageModel,
+      model: llm.AI_TRIAGE_MODEL ?? deepseek.DEEPSEEK_TRIAGE_MODEL ?? deepseek.DEEPSEEK_MODEL,
       reasoningEffort: llm.AI_TRIAGE_REASONING_EFFORT ?? llm.DEEPSEEK_TRIAGE_REASONING_EFFORT ?? 'none',
       maxOutputTokens:
         llm.AI_TRIAGE_MAX_OUTPUT_TOKENS ??
@@ -686,25 +647,21 @@ export function getWorkerConfig(settings = env(), { enableMealJobs = false } = {
 const mealModelSettings = z.object({
   AI_MEAL_IMAGE_MODEL: z.string().trim().min(1).optional(),
   DEEPSEEK_MEAL_IMAGE_MODEL: z.string().trim().min(1).optional(),
-  QWEN_MEAL_IMAGE_MODEL: z.string().trim().min(1).optional(),
   AI_MEAL_IMAGE_REASONING_EFFORT: reasoningEffortSchema.optional(),
   DEEPSEEK_MEAL_IMAGE_REASONING_EFFORT: reasoningEffortSchema.optional(),
   AI_MEAL_IMAGE_MAX_OUTPUT_TOKENS: maxOutputTokensSchema.optional(),
   AI_PLATING_MODEL: z.string().trim().min(1).optional(),
   DEEPSEEK_PLATING_MODEL: z.string().trim().min(1).optional(),
-  QWEN_PLATING_MODEL: z.string().trim().min(1).optional(),
   AI_PLATING_REASONING_EFFORT: reasoningEffortSchema.optional(),
   DEEPSEEK_PLATING_REASONING_EFFORT: reasoningEffortSchema.optional(),
   AI_PLATING_MAX_OUTPUT_TOKENS: maxOutputTokensSchema.optional(),
   AI_RECIPE_NUTRITION_MODEL: z.string().trim().min(1).optional(),
   DEEPSEEK_RECIPE_NUTRITION_MODEL: z.string().trim().min(1).optional(),
-  QWEN_RECIPE_NUTRITION_MODEL: z.string().trim().min(1).optional(),
   AI_RECIPE_NUTRITION_REASONING_EFFORT: reasoningEffortSchema.optional(),
   DEEPSEEK_RECIPE_NUTRITION_REASONING_EFFORT: reasoningEffortSchema.optional(),
   AI_RECIPE_NUTRITION_MAX_OUTPUT_TOKENS: maxOutputTokensSchema.optional(),
   AI_MEAL_EDIT_MODEL: z.string().trim().min(1).optional(),
   DEEPSEEK_MEAL_EDIT_MODEL: z.string().trim().min(1).optional(),
-  QWEN_MEAL_EDIT_MODEL: z.string().trim().min(1).optional(),
   AI_MEAL_EDIT_REASONING_EFFORT: reasoningEffortSchema.optional(),
   DEEPSEEK_MEAL_EDIT_REASONING_EFFORT: reasoningEffortSchema.optional(),
   AI_MEAL_EDIT_MAX_OUTPUT_TOKENS: maxOutputTokensSchema.optional(),
@@ -726,30 +683,26 @@ function buildMealOverride({
   }
 }
 
-function getMealModelOverrides(settings: ReturnType<typeof env>, provider: 'deepseek' | 'qwen') {
+function getMealModelOverrides(settings: ReturnType<typeof env>) {
   const data = parseWorkerEnv(mealModelSettings, settings)
   return {
     meal_image_analysis: buildMealOverride({
-      model:
-        data.AI_MEAL_IMAGE_MODEL ?? (provider === 'qwen' ? data.QWEN_MEAL_IMAGE_MODEL : data.DEEPSEEK_MEAL_IMAGE_MODEL),
+      model: data.AI_MEAL_IMAGE_MODEL ?? data.DEEPSEEK_MEAL_IMAGE_MODEL,
       reasoningEffort: data.AI_MEAL_IMAGE_REASONING_EFFORT ?? data.DEEPSEEK_MEAL_IMAGE_REASONING_EFFORT,
       maxOutputTokens: data.AI_MEAL_IMAGE_MAX_OUTPUT_TOKENS,
     }),
     plating_recognition: buildMealOverride({
-      model: data.AI_PLATING_MODEL ?? (provider === 'qwen' ? data.QWEN_PLATING_MODEL : data.DEEPSEEK_PLATING_MODEL),
+      model: data.AI_PLATING_MODEL ?? data.DEEPSEEK_PLATING_MODEL,
       reasoningEffort: data.AI_PLATING_REASONING_EFFORT ?? data.DEEPSEEK_PLATING_REASONING_EFFORT,
       maxOutputTokens: data.AI_PLATING_MAX_OUTPUT_TOKENS,
     }),
     recipe_nutrition: buildMealOverride({
-      model:
-        data.AI_RECIPE_NUTRITION_MODEL ??
-        (provider === 'qwen' ? data.QWEN_RECIPE_NUTRITION_MODEL : data.DEEPSEEK_RECIPE_NUTRITION_MODEL),
+      model: data.AI_RECIPE_NUTRITION_MODEL ?? data.DEEPSEEK_RECIPE_NUTRITION_MODEL,
       reasoningEffort: data.AI_RECIPE_NUTRITION_REASONING_EFFORT ?? data.DEEPSEEK_RECIPE_NUTRITION_REASONING_EFFORT,
       maxOutputTokens: data.AI_RECIPE_NUTRITION_MAX_OUTPUT_TOKENS,
     }),
     meal_edit: buildMealOverride({
-      model:
-        data.AI_MEAL_EDIT_MODEL ?? (provider === 'qwen' ? data.QWEN_MEAL_EDIT_MODEL : data.DEEPSEEK_MEAL_EDIT_MODEL),
+      model: data.AI_MEAL_EDIT_MODEL ?? data.DEEPSEEK_MEAL_EDIT_MODEL,
       reasoningEffort: data.AI_MEAL_EDIT_REASONING_EFFORT ?? data.DEEPSEEK_MEAL_EDIT_REASONING_EFFORT,
       maxOutputTokens: data.AI_MEAL_EDIT_MAX_OUTPUT_TOKENS,
     }),

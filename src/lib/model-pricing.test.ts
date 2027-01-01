@@ -28,5 +28,5 @@ test('历史输入按未命中计费，未定价模型不计费', () => {
     estimatedCostCny: 0.0038,
     cacheSavedCny: null,
   })
-  assert.equal(estimateModelCost({ ...usage, model: 'qwen' }), null)
+  assert.equal(estimateModelCost({ ...usage, model: 'unpriced-model' }), null)
 })

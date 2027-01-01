@@ -292,7 +292,7 @@ test('模型调用按上海零点左闭右开，跨日合并小时并筛选状�
       jobType: i === 2 ? 'meal_edit' : 'recipe_generate',
       attemptNumber: i + 1,
       provider: 'mock',
-      model: i === 2 ? 'qwen' : 'deepseek-flash',
+      model: i === 2 ? 'unpriced-model' : 'deepseek-flash',
       promptVersion: 'test',
       latencyMs: 1,
       inputTokens: 30,
