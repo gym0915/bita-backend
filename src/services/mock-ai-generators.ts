@@ -111,6 +111,8 @@ export function createMockAiGenerator({
       inputTokens: null,
       outputTokens: null,
       reasoningTokens: null,
+      cacheHitTokens: null,
+      cacheMissTokens: null,
       totalTokens: null,
       latencyMs: Math.round(performance.now() - start),
     })

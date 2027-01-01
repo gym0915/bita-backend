@@ -24,6 +24,8 @@ test('固定食谱 v1 模板通过校验，计时和锚点均引用步骤原文'
     inputTokens: null,
     outputTokens: null,
     reasoningTokens: null,
+    cacheHitTokens: null,
+    cacheMissTokens: null,
     totalTokens: null,
     latencyMs: invocation.latencyMs,
   })

@@ -10,6 +10,7 @@ import {
   httpErrorCode,
   type ResponsesInput,
   type ResponsesTextFormat,
+  readCacheUsage,
   readErrorSnippet,
   readEventStream,
   tokenCount,
@@ -24,6 +25,8 @@ type DeepSeekUsage = {
   prompt_cache_miss_tokens?: unknown
   prompt_tokens?: unknown
   input_tokens?: unknown
+  completion_tokens?: unknown
+  completion_tokens_details?: { reasoning_tokens?: unknown }
   output_tokens?: unknown
   output_tokens_details?: { reasoning_tokens?: unknown }
   total_tokens?: unknown
@@ -39,15 +42,19 @@ type DeepSeekEvent = {
 function readUsage(invocation: RecipeInvocationMetrics, usage?: DeepSeekUsage) {
   if (!usage) return
   invocation.inputTokens = tokenCount(usage.input_tokens) ?? tokenCount(usage.prompt_tokens) ?? invocation.inputTokens
-  invocation.outputTokens = tokenCount(usage.output_tokens) ?? invocation.outputTokens
-  invocation.reasoningTokens = tokenCount(usage.output_tokens_details?.reasoning_tokens) ?? invocation.reasoningTokens
+  invocation.outputTokens =
+    tokenCount(usage.output_tokens) ?? tokenCount(usage.completion_tokens) ?? invocation.outputTokens
+  invocation.reasoningTokens =
+    tokenCount(usage.output_tokens_details?.reasoning_tokens) ??
+    tokenCount(usage.completion_tokens_details?.reasoning_tokens) ??
+    invocation.reasoningTokens
+  readCacheUsage(invocation, usage, usage.input_tokens_details?.cached_tokens)
   invocation.totalTokens = tokenCount(usage.total_tokens) ?? invocation.totalTokens
 }
 
 export async function invokeDeepSeekResponses(options: AiModelInvokeOptions) {
   const { route, instructions, input, textFormat = { type: 'json_object' }, fetchImpl = fetch } = options
   const session = createStreamingInvocationSession(options)
-  let usage: DeepSeekUsage | undefined
   let status = 'request_failed'
 
   try {
@@ -110,20 +117,17 @@ export async function invokeDeepSeekResponses(options: AiModelInvokeOptions) {
           }
           break
         case 'response.completed':
-          usage = event.response?.usage
           status = event.type
-          readUsage(session.invocation, usage)
+          readUsage(session.invocation, event.response?.usage)
           completed = true
           break
         case 'response.incomplete':
-          usage = event.response?.usage
           status = event.type
-          readUsage(session.invocation, usage)
+          readUsage(session.invocation, event.response?.usage)
           throw session.invalidOutput('RESPONSE_INCOMPLETE')
         case 'response.failed':
-          usage = event.response?.usage
           status = event.type
-          readUsage(session.invocation, usage)
+          readUsage(session.invocation, event.response?.usage)
           throw session.failure('AI_UPSTREAM_ERROR')
       }
     })
@@ -133,11 +137,6 @@ export async function invokeDeepSeekResponses(options: AiModelInvokeOptions) {
   } catch (error) {
     throw session.toGenerationError(error)
   } finally {
-    const hit = tokenCount(usage?.input_tokens_details?.cached_tokens) ?? tokenCount(usage?.prompt_cache_hit_tokens)
-    const inputCount = session.invocation.inputTokens
-    const miss =
-      tokenCount(usage?.prompt_cache_miss_tokens) ??
-      (inputCount !== null && hit !== null && inputCount >= hit ? inputCount - hit : null)
-    session.finalize({ status, cacheHitTokens: hit, cacheMissTokens: miss })
+    session.finalize(status)
   }
 }

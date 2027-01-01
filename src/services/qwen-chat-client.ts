@@ -10,6 +10,7 @@ import {
   httpErrorCode,
   type ResponsesInput,
   type ResponsesTextFormat,
+  readCacheUsage,
   readErrorSnippet,
   readEventStream,
   tokenCount,
@@ -17,6 +18,8 @@ import {
 import type { RecipeInvocationMetrics } from './recipe-generator.js'
 
 type ChatCompletionUsage = {
+  prompt_cache_hit_tokens?: unknown
+  prompt_cache_miss_tokens?: unknown
   prompt_tokens?: unknown
   completion_tokens?: unknown
   total_tokens?: unknown
@@ -83,13 +86,14 @@ function readUsage(invocation: RecipeInvocationMetrics, usage?: ChatCompletionUs
   invocation.outputTokens = tokenCount(usage.completion_tokens) ?? invocation.outputTokens
   invocation.reasoningTokens =
     tokenCount(usage.completion_tokens_details?.reasoning_tokens) ?? invocation.reasoningTokens
+  readCacheUsage(invocation, usage, usage.prompt_tokens_details?.cached_tokens)
   invocation.totalTokens = tokenCount(usage.total_tokens) ?? invocation.totalTokens
 }
 
 export async function invokeQwenChatCompletions(options: AiModelInvokeOptions) {
   const { route, instructions, input, textFormat = { type: 'json_object' }, fetchImpl = fetch } = options
   const session = createStreamingInvocationSession(options)
-  let usage: ChatCompletionUsage | undefined
+  const usage: ChatCompletionUsage = {}
   let status = 'request_failed'
 
   try {
@@ -154,7 +158,7 @@ export async function invokeQwenChatCompletions(options: AiModelInvokeOptions) {
         throw session.failure('AI_UPSTREAM_ERROR')
       }
       if (chunk.usage) {
-        usage = chunk.usage
+        Object.assign(usage, chunk.usage)
         readUsage(session.invocation, usage)
       }
       const choice = chunk.choices?.[0]
@@ -187,9 +191,6 @@ export async function invokeQwenChatCompletions(options: AiModelInvokeOptions) {
   } catch (error) {
     throw session.toGenerationError(error)
   } finally {
-    const hit = tokenCount(usage?.prompt_tokens_details?.cached_tokens)
-    const inputCount = session.invocation.inputTokens
-    const miss = inputCount !== null && hit !== null && inputCount >= hit ? inputCount - hit : null
-    session.finalize({ status, cacheHitTokens: hit, cacheMissTokens: miss })
+    session.finalize(status)
   }
 }

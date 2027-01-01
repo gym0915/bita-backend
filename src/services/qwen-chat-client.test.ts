@@ -153,6 +153,8 @@ test('Qwen 文本流式请求按 OpenAI Chat Completions 发送参数，拼接 U
     inputTokens: 1500,
     outputTokens: 320,
     reasoningTokens: 180,
+    cacheHitTokens: 1200,
+    cacheMissTokens: 300,
     totalTokens: 1820,
     latencyMs: result.invocation.latencyMs,
   })
@@ -259,7 +261,14 @@ test('Qwen 错误分类识别百炼欠费、鉴权失败、限流与截断并保
     sseChunk({
       id: 'chatcmpl-cut',
       choices: [],
-      usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 50,
+        total_tokens: 150,
+        prompt_cache_hit_tokens: 40,
+        prompt_cache_miss_tokens: 57,
+        prompt_tokens_details: { cached_tokens: 20 },
+      },
     }) +
     'data: [DONE]\n\n'
 
@@ -277,6 +286,8 @@ test('Qwen 错误分类识别百炼欠费、鉴权失败、限流与截断并保
       assert.ok(error instanceof RecipeGenerationError)
       assert.equal(error.code, 'AI_OUTPUT_INVALID')
       assert.equal(error.validation?.validationRule, 'RESPONSE_INCOMPLETE')
+      assert.equal(error.invocation.cacheHitTokens, 40)
+      assert.equal(error.invocation.cacheMissTokens, 57)
       assert.equal(error.invocation.inputTokens, 100)
       assert.equal(error.invocation.outputTokens, 50)
       assert.equal(error.invocation.totalTokens, 150)
