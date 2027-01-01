@@ -1,25 +1,24 @@
 /**
  * [INPUT]: 使用 Drizzle ORM、营销活动与额度包相关表及 voucher-repository 的 effectiveStatus 派生口径。
- * [OUTPUT]: 提供注册期合规活动查询、身份指纹原子限领、活动券幂等写入及账号注销匿名归档累加。
+ * [OUTPUT]: 提供活动筛选与预算核算、身份指纹原子限领、活动券幂等写入及账号注销匿名归档累加。
  * [POS]: 营销域注册发券与注销归档的数据访问层，所有写操作均在调用方事务内执行。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { and, asc, eq, gte, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
-import { aiUsageLedger, campaignIdentityClaims, marketingCampaigns, userVouchers } from '../db/schema.js'
+import { aiUsageLedger, campaignIdentityClaims, marketingCampaigns, users, userVouchers } from '../db/schema.js'
 import { effectiveStatus } from './voucher-repository.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
 export type MarketingDb = Pick<Database, 'select' | 'insert' | 'update'>
 
-export type EligibleRegistrationCampaign = Pick<
-  typeof marketingCampaigns.$inferSelect,
-  'id' | 'activationMode' | 'rewardType' | 'rewardPayload' | 'rewardValidityDays' | 'antiAbuseScope'
->
-
 export type CampaignVoucherInsert = {
   userId: string
   campaignId: string
+  grantSeq: number
+  grantEventKey: string
+  grantedBy?: string
+  grantReason?: string
   status: 'active' | 'pending_activation'
   rewardType: string
   totalUnits: number
@@ -36,28 +35,48 @@ export type CampaignVoucherInsert = {
 export async function findEligibleRegistrationCampaigns(
   tx: MarketingDb,
   now: Date,
-): Promise<EligibleRegistrationCampaign[]> {
+  event = 'user_registered',
+  campaignId?: string,
+) {
   return tx
-    .select({
-      id: marketingCampaigns.id,
-      activationMode: marketingCampaigns.activationMode,
-      rewardType: marketingCampaigns.rewardType,
-      rewardPayload: marketingCampaigns.rewardPayload,
-      rewardValidityDays: marketingCampaigns.rewardValidityDays,
-      antiAbuseScope: marketingCampaigns.antiAbuseScope,
-    })
+    .select()
     .from(marketingCampaigns)
     .where(
       and(
         eq(marketingCampaigns.status, 'published'),
-        eq(marketingCampaigns.audienceType, 'new_user'),
-        eq(marketingCampaigns.triggerEvent, 'user_registered'),
+        eq(marketingCampaigns.triggerEvent, event),
+        campaignId ? eq(marketingCampaigns.id, campaignId) : undefined,
         eq(marketingCampaigns.rewardType, 'ai_quota_pack'),
         or(isNull(marketingCampaigns.campaignStartsAt), lte(marketingCampaigns.campaignStartsAt, now)),
-        or(isNull(marketingCampaigns.campaignEndsAt), gte(marketingCampaigns.campaignEndsAt, now)),
+        or(isNull(marketingCampaigns.campaignEndsAt), gt(marketingCampaigns.campaignEndsAt, now)),
       ),
     )
-    .orderBy(asc(marketingCampaigns.createdAt), asc(marketingCampaigns.id))
+    .orderBy(asc(marketingCampaigns.id))
+    .for('update')
+}
+
+export async function grantState(tx: MarketingDb, campaignId: string, userId: string, eventKey: string) {
+  const [state] = await tx
+    .select({
+      recipients: sql<number>`count(distinct ${userVouchers.userId})::int`,
+      units: sql<number>`coalesce(sum(${userVouchers.totalUnits}),0)::int`,
+      count: sql<number>`count(*) filter(where ${userVouchers.userId}=${userId})::int`,
+      existing: sql<
+        string | null
+      >`max(${userVouchers.id}::text) filter(where ${userVouchers.userId}=${userId} and ${userVouchers.grantEventKey}=${eventKey})`,
+    })
+    .from(userVouchers)
+    .where(eq(userVouchers.campaignId, campaignId))
+  if (!state) throw new Error('无法核对发券预算')
+  return state
+}
+
+export async function readShortId(tx: MarketingDb, userId: string) {
+  const [account] = await tx
+    .select({ shortId: users.shortId })
+    .from(users)
+    .where(and(eq(users.id, userId), eq(users.status, 'active')))
+  return account?.shortId
 }
 
 export async function claimCampaignIdentity(
@@ -78,7 +97,10 @@ export async function claimCampaignIdentity(
   return rows.length > 0
 }
 
-export async function insertCampaignVoucher(tx: MarketingDb, input: CampaignVoucherInsert): Promise<boolean> {
+export async function insertCampaignVoucher(
+  tx: MarketingDb,
+  input: CampaignVoucherInsert,
+): Promise<string | undefined> {
   const rows = await tx
     .insert(userVouchers)
     .values({
@@ -88,7 +110,10 @@ export async function insertCampaignVoucher(tx: MarketingDb, input: CampaignVouc
       monthlyRuleId: null,
       tierScope: null,
       periodKey: null,
-      grantSeq: 1,
+      grantSeq: input.grantSeq,
+      grantEventKey: input.grantEventKey,
+      grantedBy: input.grantedBy,
+      grantReason: input.grantReason,
       status: input.status,
       rewardType: input.rewardType,
       totalUnits: input.totalUnits,
@@ -103,7 +128,7 @@ export async function insertCampaignVoucher(tx: MarketingDb, input: CampaignVouc
     })
     .onConflictDoNothing()
     .returning({ id: userVouchers.id })
-  return rows.length > 0
+  return rows[0]?.id
 }
 
 // =============================================================================
@@ -111,6 +136,12 @@ export async function insertCampaignVoucher(tx: MarketingDb, input: CampaignVouc
 // =============================================================================
 
 export async function archiveDeletedUserCampaignVouchers(tx: MarketingDb, userId: string, now: Date): Promise<number> {
+  const [owner] = await tx.select({ shortId: users.shortId }).from(users).where(eq(users.id, userId))
+  if (owner)
+    await tx
+      .update(marketingCampaigns)
+      .set({ targetShortIds: sql`array_remove(${marketingCampaigns.targetShortIds},${owner.shortId})` })
+      .where(sql`${owner.shortId} = ANY(${marketingCampaigns.targetShortIds})`)
   const statusExpr = effectiveStatus(now)
   const voucherRows = await tx
     .select({
@@ -182,6 +213,8 @@ export function createMarketingRepository() {
   return {
     findEligibleRegistrationCampaigns,
     claimCampaignIdentity,
+    grantState,
+    readShortId,
     insertCampaignVoucher,
     archiveDeletedUserCampaignVouchers,
   }

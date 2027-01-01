@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用管理员鉴权中间件、营销管理 Zod 校验契约与营销管理服务。
- * [OUTPUT]: 注册营销活动 CRUD、活动持券使用明细分页与月度重置规则查询/排期/撤销共 7 个运营后台接口。
+ * [OUTPUT]: 注册营销活动 CRUD、活动持券使用明细分页与月度重置规则查询/排期/撤销、收件人核对及手动发券共 9 个运营后台接口。
  * [POS]: 挂载于 /api/admin/v1 入口，全部接口要求有效管理员会话 Cookie。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,6 +12,7 @@ import {
   adminCampaignListQuerySchema,
   adminCampaignVouchersQuerySchema,
   adminCreateCampaignSchema,
+  adminGrantSchema,
   adminMonthlyRulesQuerySchema,
   adminScheduleMonthlyRuleSchema,
   adminUpdateCampaignSchema,
@@ -43,6 +44,15 @@ export function createAdminMarketingRoutes(adminAuth: AdminAuthService, marketin
     const body: unknown = await c.req.json().catch(() => undefined)
     const input = validate(adminCreateCampaignSchema, body)
     return c.json(await marketing.createCampaign(c.var.admin.id, input), 201)
+  })
+
+  routes.get('/marketing/recipient/:shortId', requireAdminAuth, async (c) => {
+    return c.json(await marketing.grantRecipient(validate(adminGrantSchema.shape.shortId, c.req.param('shortId'))))
+  })
+  routes.post('/marketing/campaigns/:id/grants', requireAdminAuth, async (c) => {
+    const id = validate(campaignIdParamSchema, c.req.param('id'))
+    const input = validate(adminGrantSchema, await c.req.json().catch(() => undefined))
+    return c.json(await marketing.grantCampaign(c.var.admin.id, id, input))
   })
 
   routes.patch('/marketing/campaigns/:id', requireAdminAuth, async (c) => {

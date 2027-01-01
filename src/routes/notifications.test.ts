@@ -184,9 +184,9 @@ test('全生命周期通知流转：SUBSCRIBED(试用) -> DID_RENEW(转正) -> G
   let entitlements = await getEntitlements(db, userId)
   assert.equal(entitlements.tier, 'pro')
   assert.equal(entitlements.isTrial, true)
-  assert.equal(entitlements.limits.monthlyAiQuota, 300)
+  assert.equal(entitlements.limits.monthlyAiQuota, 70)
 
-  // 2. DID_RENEW（试用转正式付费，is_trial 置 false，沿用当月额度）
+  // 2. DID_RENEW（试用转正式付费，is_trial 置 false，开始付费周期）
   const t2 = t1 + 10_000
   const paidExpiresAt = nowMs + oneYearMs
   const renewTxId = `tx-renew-${randomUUID()}`

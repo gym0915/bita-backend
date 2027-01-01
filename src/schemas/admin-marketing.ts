@@ -18,6 +18,10 @@ export type CampaignAudienceType = (typeof CAMPAIGN_AUDIENCE_TYPES)[number]
 
 export const CAMPAIGN_TRIGGER_EVENTS = [
   'user_registered',
+  'user_login',
+  'trial_started',
+  'first_paid',
+  'paid_renewal',
   'first_meal_logged',
   'first_recipe_created',
   'manual_claim',
@@ -50,7 +54,7 @@ export const CAMPAIGN_CODE_REGEX = /^[a-z0-9][a-z0-9_-]{1,63}$/
 export const PERIOD_KEY_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/
 
 export const campaignIdParamSchema = z.uuid()
-export const monthlyRuleTierParamSchema = z.enum(MONTHLY_RULE_TIERS)
+export const monthlyRuleTierParamSchema = z.literal('free')
 export const periodKeySchema = z.string().regex(PERIOD_KEY_REGEX)
 
 const campaignCodeSchema = z.string().regex(CAMPAIGN_CODE_REGEX)
@@ -85,8 +89,51 @@ export const adminCampaignListQuerySchema = z.object({
   q: optionalTrimmedQuery,
 })
 
+export const adminGrantSchema = z.strictObject({
+  shortId: z.string().regex(/^[1-9]\d{7}$/),
+  requestId: z.uuid(),
+  reason: z.string().trim().min(1).max(200),
+})
+const campaignOptions = z.object({
+  targetTiers: z
+    .array(z.enum(['free', 'trial', 'pro']))
+    .min(1)
+    .max(3),
+  proPlans: z.array(z.enum(['monthly', 'yearly'])).max(2),
+  targetShortIds: z.array(z.string().regex(/^[1-9]\d{7}$/)).max(1000),
+  maxRecipients: z.number().int().positive().max(100000000),
+  maxUnits: z.number().int().positive().max(2000000000),
+})
+export function validCampaignOptions(data: {
+  targetTiers: string[]
+  proPlans: string[]
+  targetShortIds: string[]
+  maxUnits: number
+  rewardPayload: { units: number }
+  audienceType: string
+  triggerEvent: string
+}) {
+  return (
+    (data.audienceType !== 'new_user' || data.triggerEvent === 'user_registered') &&
+    data.audienceType !== 'returning' &&
+    ['user_registered', 'user_login', 'first_paid', 'trial_started', 'paid_renewal', 'admin_grant'].includes(
+      data.triggerEvent,
+    ) &&
+    data.rewardPayload.units <= data.maxUnits &&
+    (data.proPlans.length === 0 || data.targetTiers.includes('pro')) &&
+    (data.audienceType === 'specific_users' ? data.targetShortIds.length > 0 : data.targetShortIds.length === 0) &&
+    (data.triggerEvent !== 'user_registered' || data.targetTiers.includes('free')) &&
+    (data.triggerEvent !== 'trial_started' || data.targetTiers.includes('trial')) &&
+    (!['first_paid', 'paid_renewal'].includes(data.triggerEvent) || data.targetTiers.includes('pro'))
+  )
+}
 export const adminCreateCampaignSchema = z
   .strictObject({
+    targetTiers: campaignOptions.shape.targetTiers.default(['free']),
+    proPlans: campaignOptions.shape.proPlans.default([]),
+    targetShortIds: campaignOptions.shape.targetShortIds.default([]),
+    maxRecipients: campaignOptions.shape.maxRecipients.default(1000),
+    maxUnits: campaignOptions.shape.maxUnits.default(100000),
     name: campaignNameSchema,
     code: z.preprocess(
       (value) => (value === undefined || value === null || value === '' ? undefined : value),
@@ -94,7 +141,7 @@ export const adminCreateCampaignSchema = z
     ),
     description: campaignDescriptionSchema.optional().default(null),
     status: z.enum(['draft', 'published']).optional().default('draft'),
-    audienceType: z.enum(CAMPAIGN_AUDIENCE_TYPES).optional().default('new_user'),
+    audienceType: z.enum(CAMPAIGN_AUDIENCE_TYPES).optional().default('all'),
     triggerEvent: z.enum(CAMPAIGN_TRIGGER_EVENTS).optional().default('user_registered'),
     activationMode: z.enum(CAMPAIGN_ACTIVATION_MODES).optional().default('auto_on_grant'),
     campaignStartsAt: nullableDateTime.optional().default(null),
@@ -102,18 +149,20 @@ export const adminCreateCampaignSchema = z
     rewardType: z.enum(CAMPAIGN_REWARD_TYPES).optional().default('ai_quota_pack'),
     rewardPayload: rewardPayloadSchema,
     rewardValidityDays: rewardValidityDaysSchema.optional().default(null),
-    perUserLimit: z.literal(1).optional().default(1),
+    perUserLimit: z.number().int().min(1).max(10000).optional().default(1),
     antiAbuseScope: z.enum(CAMPAIGN_ANTI_ABUSE_SCOPES).optional().default('identity_fingerprint'),
   })
+  .refine(validCampaignOptions, { message: '请核对活动身份、名单、套餐和预算' })
   .refine(
     (data) =>
       data.campaignStartsAt === null ||
       data.campaignEndsAt === null ||
-      data.campaignEndsAt.getTime() >= data.campaignStartsAt.getTime(),
+      data.campaignEndsAt.getTime() > data.campaignStartsAt.getTime(),
     { message: '活动结束时间不能早于开始时间' },
   )
 
 export const adminUpdateCampaignSchema = z.strictObject({
+  ...campaignOptions.partial().shape,
   name: campaignNameSchema.optional(),
   code: campaignCodeSchema.optional(),
   description: campaignDescriptionSchema.optional(),
@@ -126,7 +175,7 @@ export const adminUpdateCampaignSchema = z.strictObject({
   rewardType: z.enum(CAMPAIGN_REWARD_TYPES).optional(),
   rewardPayload: rewardPayloadSchema.optional(),
   rewardValidityDays: rewardValidityDaysSchema.optional(),
-  perUserLimit: z.literal(1).optional(),
+  perUserLimit: z.number().int().min(1).max(10000).optional(),
   antiAbuseScope: z.enum(CAMPAIGN_ANTI_ABUSE_SCOPES).optional(),
 })
 
@@ -174,6 +223,14 @@ export type AdminMarketingCampaignDto = {
   name: string
   description: string | null
   status: CampaignStatus
+  targetTiers: string[]
+  proPlans: string[]
+  targetShortIds: string[]
+  maxRecipients: number
+  maxUnits: number
+  grantedRecipients: number
+  grantedUnits: number
+  remainingUnits: number
   audienceType: CampaignAudienceType
   triggerEvent: CampaignTriggerEvent
   activationMode: CampaignActivationMode
@@ -263,11 +320,6 @@ export type AdminMonthlyRulesResponseDto = {
   statsPeriodKey: string
   tiers: {
     free: {
-      currentRule: AdminMonthlyRuleDto | null
-      scheduledRule: AdminMonthlyRuleDto | null
-      periodStats: AdminMonthlyPeriodStatsDto
-    }
-    pro: {
       currentRule: AdminMonthlyRuleDto | null
       scheduledRule: AdminMonthlyRuleDto | null
       periodStats: AdminMonthlyPeriodStatsDto

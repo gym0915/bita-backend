@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 bita_test 数据库、Hono 应用、认证/注销/营销仓储与服务及注销清理 Worker。
- * [OUTPUT]: 覆盖 Story 11.4 第 4.4 节注册发券（G01-G03、闭区间时间窗与永久券）及账号注销结转与匿名归档（R06）集成测试。
+ * [OUTPUT]: 覆盖 Story 11.4 第 4.4 节注册发券（G01-G03、左闭右开区间时间窗与永久券）及账号注销结转与匿名归档（R06）集成测试。
  * [POS]: 营销活动新客注册发券、跨注销防重、事务回滚与注销结转隔离的核心集成测试套件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -106,7 +106,11 @@ async function seedCampaign(
       rewardType: overrides.rewardType ?? 'ai_quota_pack',
       rewardPayload: overrides.rewardPayload ?? { units: 15 },
       rewardValidityDays: overrides.rewardValidityDays === undefined ? 30 : overrides.rewardValidityDays,
-      perUserLimit: 1,
+      perUserLimit: overrides.perUserLimit ?? 1,
+      maxRecipients: overrides.maxRecipients,
+      maxUnits: overrides.maxUnits,
+      targetTiers: overrides.targetTiers,
+      targetShortIds: overrides.targetShortIds,
       antiAbuseScope: overrides.antiAbuseScope ?? 'identity_fingerprint',
       publishedAt:
         overrides.status === 'draft' ? null : (overrides.publishedAt ?? new Date('2026-12-01T00:00:00.000Z')),
@@ -233,7 +237,7 @@ test('G01: Apple 首次建号与开发建号（含 CLI 路径）触发匹配活�
   await seedCampaign({ name: '草稿活动', status: 'draft' })
   await seedCampaign({ name: '已暂停活动', status: 'paused' })
   await seedCampaign({ name: '已结束活动', status: 'ended' })
-  await seedCampaign({ name: '全量客群活动', audienceType: 'all' })
+  await seedCampaign({ name: '指定名单外账号', audienceType: 'specific_users', targetShortIds: ['10000000'] })
   await seedCampaign({ name: '回流客群活动', audienceType: 'returning' })
   await seedCampaign({ name: '首餐触发活动', triggerEvent: 'first_meal_logged' })
   await seedCampaign({ name: '手动领取活动', triggerEvent: 'manual_claim' })
@@ -698,10 +702,10 @@ test('G03: 写指纹后令写券失败整事务回滚无孤立指纹，重试后
 })
 
 // =============================================================================
-// M03（注册闭区间与有效期精度）：开始前 1ms / 开始 / 结束 / 结束后 1ms、空边界与永久券
+// M03（注册左闭右开区间与有效期精度）：开始前 1ms / 开始 / 结束 / 结束后 1ms、空边界与永久券
 // =============================================================================
 
-test('4.4 闭区间时间窗与有效期精度：起止临界 1ms、空开始/空结束、永久券与平/闰年 30 天', async () => {
+test('4.4 左闭右开区间时间窗与有效期精度：起止临界 1ms、空开始/空结束、永久券与平/闰年 30 天', async () => {
   const startsAt = new Date('2027-01-10T00:00:00.000Z')
   const endsAt = new Date('2027-01-20T00:00:00.000Z')
   const windowedCamp = await seedCampaign({
@@ -727,10 +731,10 @@ test('4.4 闭区间时间窗与有效期精度：起止临界 1ms、空开始/�
     return db.select().from(userVouchers).where(eq(userVouchers.userId, created.userId))
   }
 
-  // 闭区间：开始前 1ms(0) / 开始(1) / 结束(1) / 结束后 1ms(0)
+  // 左闭右开区间：开始前 1ms(0) / 开始(1) / 结束(0) / 结束后 1ms(0)
   assert.equal((await registerAt(new Date(startsAt.getTime() - 1))).length, 0)
   assert.equal((await registerAt(startsAt)).length, 1)
-  assert.equal((await registerAt(endsAt)).length, 1)
+  assert.equal((await registerAt(endsAt)).length, 0)
   assert.equal((await registerAt(new Date(endsAt.getTime() + 1))).length, 0)
 
   await db.update(marketingCampaigns).set({ status: 'ended' }).where(eq(marketingCampaigns.id, windowedCamp.id))
@@ -899,4 +903,31 @@ test('R06: 免费月包结转 0/6/25 边界及新客消费 15 次活动券 + 2 �
   assert.equal(snapNextMonth.baseLimit, 20)
   assert.equal(snapNextMonth.used, 0)
   assert.equal(snapNextMonth.remaining, 20)
+})
+
+test('登录活动按身份发券、并发预算和领取上限', async () => {
+  const campaign = await seedCampaign({
+    name: '登录礼',
+    audienceType: 'all',
+    triggerEvent: 'user_login',
+    antiAbuseScope: 'user',
+    maxUnits: 35,
+    maxRecipients: 1,
+    perUserLimit: 3,
+  })
+  const accounts = await db
+    .insert(users)
+    .values([{ displayName: 'A' }, { displayName: 'B' }])
+    .returning()
+  for (const user of accounts) trackUser(user.id)
+  const grant = (userId: string, eventKey: string) =>
+    db.transaction((tx) =>
+      marketingService.onEventInTx(tx, { event: 'user_login', eventKey, userId, campaignId: campaign.id }),
+    )
+  const results = await Promise.all(accounts.map((user) => grant(user.id, 'login1')))
+  assert.equal(results.filter((row) => row.grantedCount === 1).length, 1)
+  const winner = accounts[results.findIndex((row) => row.grantedCount === 1)]
+  assert.equal((await grant(winner.id, 'login1')).grantedCount, 0)
+  assert.equal((await grant(winner.id, 'login2')).grantedCount, 1)
+  assert.equal((await grant(winner.id, 'login3')).grantedCount, 0)
 })

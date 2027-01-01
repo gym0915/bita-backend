@@ -31,7 +31,7 @@ export function getUsageConfig(settings = env()) {
 // Asia/Shanghai 自然月与自然日时间窗口（无夏令时，固定 UTC+8）
 // =============================================================================
 
-const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
+export const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
 
 export function formatShanghaiPeriodKey(date: Date): string {

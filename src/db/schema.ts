@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Drizzle PostgreSQL 类型、注销状态及共享摆盘、食记、营养和任务契约。
- * [OUTPUT]: 定义订阅、通知、营销活动、身份限领、月度规则、额度包与用量账本、运营后台管理员与会话、素盘与器物、用户每日活跃、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
+ * [OUTPUT]: 定义产品权益版本、订阅周期用量快照、订阅、通知、营销活动、身份限领、月度规则、额度包与用量账本、运营后台管理员与会话、素盘与器物、用户每日活跃、Apple 与开发身份、账号状态、注销任务、任务与整理进度、食谱、食记（含洞洞墙位置角度）、营养快照、媒体、调用和同步幂等表。
  * [POS]: 迁移和仓储共用。分诊父子任务以候选唯一索引防重。手动编辑按账号与请求编号防重。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -976,6 +976,11 @@ export const marketingCampaigns = pgTable(
     name: text('name').notNull(),
     description: text('description'),
     status: text('status').notNull().default('draft'),
+    targetTiers: text('target_tiers').array().notNull().default(sql`ARRAY['free']::text[]`),
+    proPlans: text('pro_plans').array().notNull().default(sql`ARRAY[]::text[]`),
+    targetShortIds: text('target_short_ids').array().notNull().default(sql`ARRAY[]::text[]`),
+    maxRecipients: integer('max_recipients').notNull().default(1000),
+    maxUnits: integer('max_units').notNull().default(100000),
     audienceType: text('audience_type').notNull().default('new_user'),
     triggerEvent: text('trigger_event').notNull().default('user_registered'),
     activationMode: text('activation_mode').notNull().default('auto_on_grant'),
@@ -1009,7 +1014,7 @@ export const marketingCampaigns = pgTable(
     ),
     check(
       'marketing_campaigns_event_check',
-      sql`${t.triggerEvent} in ('user_registered','first_meal_logged','first_recipe_created','manual_claim','admin_grant')`,
+      sql`${t.triggerEvent} in ('user_registered','user_login','trial_started','first_paid','paid_renewal','first_meal_logged','first_recipe_created','manual_claim','admin_grant')`,
     ),
     check(
       'marketing_campaigns_activation_check',
@@ -1017,7 +1022,7 @@ export const marketingCampaigns = pgTable(
     ),
     check('marketing_campaigns_reward_check', sql`${t.rewardType} in ('ai_quota_pack','plate_unlock','pro_trial')`),
     check('marketing_campaigns_days_check', sql`${t.rewardValidityDays} between 1 and 3650`),
-    check('marketing_campaigns_limit_check', sql`${t.perUserLimit}=1`),
+    check('marketing_campaigns_limit_check', sql`${t.perUserLimit}>=1 AND ${t.maxRecipients}>0 AND ${t.maxUnits}>0`),
     check('marketing_campaigns_scope_check', sql`${t.antiAbuseScope} in ('identity_fingerprint','user')`),
     check('marketing_campaigns_window_check', sql`${t.campaignEndsAt}>=${t.campaignStartsAt}`),
     check('marketing_campaigns_deleted_granted_users_check', sql`${t.deletedGrantedUsers}>=0`),
@@ -1067,6 +1072,10 @@ export const userVouchers = pgTable(
     monthlyRuleId: uuid('monthly_rule_id').references(() => monthlyQuotaRules.id, { onDelete: 'set null' }),
     tierScope: text('tier_scope'),
     periodKey: text('period_key'),
+    grantEventKey: text('grant_event_key'),
+    grantedBy: uuid('granted_by').references(() => adminUsers.id, { onDelete: 'set null' }),
+    grantReason: text('grant_reason'),
+    subscriptionCycleKey: text('subscription_cycle_key'),
     grantSeq: integer('grant_seq').notNull().default(1),
     status: text('status').notNull(),
     rewardType: text('reward_type').notNull().default('ai_quota_pack'),
@@ -1081,8 +1090,12 @@ export const userVouchers = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    check('user_vouchers_source_check', sql`${t.sourceKind} in ('campaign','monthly_reset')`),
+    check(
+      'user_vouchers_source_check',
+      sql`${t.sourceKind} in ('campaign','monthly_reset','trial','pro_subscription_cycle')`,
+    ),
     check('user_vouchers_tier_check', sql`${t.tierScope} in ('free','pro')`),
+    uniqueIndex('user_vouchers_campaign_event_idx').on(t.campaignId, t.userId, t.grantEventKey),
     check('user_vouchers_seq_check', sql`${t.grantSeq}>=1`),
     check(
       'user_vouchers_status_check',
@@ -1094,7 +1107,7 @@ export const userVouchers = pgTable(
     ),
     check(
       'user_vouchers_origin_check',
-      sql`(${t.sourceKind}='campaign' and ${t.campaignId} is not null and ${t.periodKey} is null and ${t.tierScope} is null) or (${t.sourceKind}='monthly_reset' and ${t.campaignId} is null and ${t.periodKey} is not null and ${t.tierScope} is not null)`,
+      sql`(${t.sourceKind}='campaign' and ${t.campaignId} is not null and ${t.periodKey} is null and ${t.tierScope} is null) or (${t.sourceKind}='monthly_reset' and ${t.campaignId} is null and ${t.periodKey} is not null and ${t.tierScope} is not null) or (${t.sourceKind} in ('trial','pro_subscription_cycle') and ${t.tierScope}='pro' and ${t.periodKey} is null and ${t.campaignId} is null and ${t.expiresAt} is not null)`,
     ),
     check('user_vouchers_period_check', sql`${t.periodKey} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
     uniqueIndex('user_vouchers_campaign_idx')
@@ -1103,6 +1116,11 @@ export const userVouchers = pgTable(
     uniqueIndex('user_vouchers_month_idx')
       .on(t.userId, t.periodKey, t.tierScope)
       .where(sql`${t.sourceKind}='monthly_reset'`),
+    uniqueIndex('user_vouchers_cycle_idx').on(t.userId, t.subscriptionCycleKey),
+    check(
+      'user_vouchers_cycle_check',
+      sql`(${t.sourceKind} in ('trial','pro_subscription_cycle')) = (${t.subscriptionCycleKey} is not null)`,
+    ),
     index('user_vouchers_available_idx').on(t.userId, t.status, t.expiresAt),
     index('user_vouchers_grants_idx').on(t.campaignId, t.status, t.grantedAt.desc()),
   ],
@@ -1118,4 +1136,51 @@ export const campaignIdentityClaims = pgTable(
     claimedAt: timestamp('claimed_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.campaignId, t.identityHash] })],
+)
+
+export const subscriptionCycleUsage = pgTable(
+  'subscription_cycle_usage',
+  {
+    cycleHash: text('cycle_hash').primaryKey(),
+    version: text('version').notNull().default('v1'),
+    totalUnits: integer('total_units').notNull(),
+    usedUnits: integer('used_units').notNull(),
+    reservedUnits: integer('reserved_units').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('cycle_expiry_idx').on(t.expiresAt),
+    check(
+      'cycle_usage_bounds',
+      sql`${t.usedUnits} >= 0 and ${t.reservedUnits} >= 0 and ${t.usedUnits} + ${t.reservedUnits} <= ${t.totalUnits}`,
+    ),
+  ],
+)
+
+export const entitlementVersions = pgTable(
+  'entitlement_versions',
+  {
+    environment: text('environment').notNull(),
+    productId: text('product_id').notNull(),
+    version: text('version').notNull(),
+    from: timestamp('effective_from', { withTimezone: true }).notNull(),
+    until: timestamp('effective_until', { withTimezone: true }),
+    terms: jsonb('terms')
+      .$type<{
+        trialQuota: number
+        paidQuota: number
+        maxJobs: number
+        maxSelection: number
+        maxBurst: number
+        dailyEdits: number
+        nutritionStatsScope: 'full_history'
+        plateSkins: 'all'
+        cycle: 'monthly' | 'yearly'
+      }>()
+      .notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.environment, t.productId, t.version] }),
+    check('entitlement_version_period', sql`${t.until} is null or ${t.until}>${t.from}`),
+  ],
 )

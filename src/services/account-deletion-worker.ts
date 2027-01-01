@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 使用 Drizzle 数据库连接、全量业务表、额度包与注销任务表、营销归档服务、可选对象存储删除接口及 workerLogger。
  * [OUTPUT]: 提供 runAccountDeletionBatch、退避计算与可停止的周期调度器。
- * [POS]: Worker 账号注销异步清理核心。单事务匿名归档活动券计数并显式物理清理额度包、账本与其余业务表（保留零 PII 限领指纹），分批物理删图并收敛账号至 deleted。
+ * [POS]: 清理到期订阅用量。Worker 账号注销异步清理核心。单事务匿名归档活动券计数并显式物理清理额度包、账本与其余业务表（保留零 PII 限领指纹），分批物理删图并收敛账号至 deleted。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, asc, count, eq, isNull, sql } from 'drizzle-orm'
@@ -21,6 +21,7 @@ import {
   recipes,
   refreshSessions,
   sessionTakeovers,
+  subscriptionCycleUsage,
   subscriptions,
   syncMutations,
   userDevices,
@@ -321,6 +322,7 @@ export async function runAccountDeletionBatch(
   const clock = () => options.now ?? new Date()
   if (signal?.aborted) return 0
 
+  await db.delete(subscriptionCycleUsage).where(sql`${subscriptionCycleUsage.expiresAt} <= ${clock()}`)
   const jobs = await claimPendingJobs(db, limit, clock())
   for (const job of jobs) {
     if (signal?.aborted) break

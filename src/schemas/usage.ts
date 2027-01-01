@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Zod 校验器。
- * [OUTPUT]: 定义 AI 额度账本状态、权益档位、释放原因与 GET /api/v1/usage 额度与活动券摘要契约。
+ * [OUTPUT]: 定义 AI 额度账本状态、权益档位、释放原因与 GET /api/v1/usage 基础余额、赠券余额和试用档位契约。
  * [POS]: 供额度仓储、额度服务、usage 路由和集成测试共用的强类型契约。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,6 +21,10 @@ export type UserQuotaAdjustmentKind = (typeof USER_QUOTA_ADJUSTMENT_KINDS)[numbe
 export const usageResponseSchema = z.object({
   tier: z.enum(AI_USAGE_TIERS),
   isTrial: z.boolean(),
+  quotaTier: z.enum(['free', 'trial', 'pro']),
+  baseRemaining: z.number().int().nonnegative(),
+  bonusRemaining: z.number().int().nonnegative(),
+  gracePeriodExpiresAt: z.iso.datetime({ offset: true }).nullable(),
   freeAiEnabled: z.boolean(),
   periodKey: z.string().regex(/^\d{4}-\d{2}$/),
   used: z.number().int().nonnegative(),

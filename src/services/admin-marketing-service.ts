@@ -1,9 +1,10 @@
 /**
  * [INPUT]: 依赖营销管理仓储、上海自然月计算工具、营销校验契约与业务错误契约。
- * [OUTPUT]: 提供营销活动状态机与字段锁定校验、自动编码、活动统计与明细汇总、月度规则动态展示态推导及下月排期编排服务。
+ * [OUTPUT]: 提供手动发放、身份与预算校验、营销活动状态机与字段锁定校验、自动编码、活动统计与明细汇总、月度规则动态展示态推导及下月排期编排服务。
  * [POS]: 运营后台营销管理核心业务服务层，严格执行下月生效、0-1 比例安全防除零与终态只读保护。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+
 import { randomBytes } from 'node:crypto'
 import { AppError } from '../lib/errors.js'
 import { formatShanghaiPeriodKey, getShanghaiWindow } from '../lib/usage-config.js'
@@ -31,6 +32,7 @@ import type {
   MonthlyRuleDisplayStatus,
   MonthlyRuleTier,
 } from '../schemas/admin-marketing.js'
+import { validCampaignOptions } from '../schemas/admin-marketing.js'
 
 const MAX_AUTO_CODE_ATTEMPTS = 3
 const SYSTEM_INIT_OPERATOR_NAME = '系统初始化'
@@ -90,6 +92,14 @@ function toCampaignDto(row: CampaignWithStatsRow): AdminMarketingCampaignDto {
     name: row.name,
     description: row.description,
     status: row.status,
+    targetTiers: row.targetTiers,
+    proPlans: row.proPlans,
+    targetShortIds: row.targetShortIds,
+    maxRecipients: row.maxRecipients,
+    maxUnits: row.maxUnits,
+    grantedRecipients: row.grantedUsers,
+    grantedUnits: row.totalGrantedUnits,
+    remainingUnits: Math.max(0, row.maxUnits - row.totalGrantedUnits),
     audienceType: row.audienceType,
     triggerEvent: row.triggerEvent,
     activationMode: row.activationMode,
@@ -185,6 +195,18 @@ export function createAdminMarketingService(repository: AdminMarketingRepository
       }
     },
 
+    async grantRecipient(shortId: string) {
+      return { recipient: await repository.grantRecipient(shortId, nowFn()) }
+    },
+    async grantCampaign(
+      adminId: string,
+      campaignId: string,
+      input: { shortId: string; requestId: string; reason: string },
+    ) {
+      const voucherId = await repository.grantCampaign({ ...input, adminId, campaignId, now: nowFn() })
+      if (!voucherId) throw new AppError('CAMPAIGN_STATE_CONFLICT', '账号不符合活动条件、活动不可用或已达限额')
+      return { voucherId }
+    },
     async createCampaign(
       adminId: string,
       input: AdminCreateCampaignInput,
@@ -202,6 +224,11 @@ export function createAdminMarketingService(repository: AdminMarketingRepository
             name: input.name,
             description: input.description,
             status: input.status,
+            targetTiers: input.targetTiers,
+            proPlans: input.proPlans,
+            targetShortIds: input.targetShortIds,
+            maxRecipients: input.maxRecipients,
+            maxUnits: input.maxUnits,
             audienceType: input.audienceType,
             triggerEvent: input.triggerEvent,
             activationMode: input.activationMode,
@@ -255,9 +282,11 @@ export function createAdminMarketingService(repository: AdminMarketingRepository
         assertLockedFieldsUnchanged(existing, input)
       }
 
+      if (!validCampaignOptions({ ...existing, ...input }))
+        throw new AppError('VALIDATION_ERROR', '请核对活动身份、名单、套餐和预算')
       const nextStartsAt = input.campaignStartsAt !== undefined ? input.campaignStartsAt : existing.campaignStartsAt
       const nextEndsAt = input.campaignEndsAt !== undefined ? input.campaignEndsAt : existing.campaignEndsAt
-      if (nextStartsAt !== null && nextEndsAt !== null && nextEndsAt.getTime() < nextStartsAt.getTime()) {
+      if (nextStartsAt !== null && nextEndsAt !== null && nextEndsAt.getTime() <= nextStartsAt.getTime()) {
         throw new AppError('VALIDATION_ERROR', '活动结束时间不能早于开始时间')
       }
 
@@ -267,6 +296,11 @@ export function createAdminMarketingService(repository: AdminMarketingRepository
         updatedAt: now,
       }
 
+      if (
+        currentStatus !== 'draft' &&
+        (input.targetTiers || input.proPlans || input.targetShortIds || input.maxRecipients || input.maxUnits)
+      )
+        throw new AppError('CAMPAIGN_STATE_CONFLICT', '仅草稿可修改投放范围和上限')
       if (input.name !== undefined) patch.name = input.name
       if (input.description !== undefined) patch.description = input.description
       if (input.campaignEndsAt !== undefined) patch.campaignEndsAt = input.campaignEndsAt
@@ -275,6 +309,11 @@ export function createAdminMarketingService(repository: AdminMarketingRepository
       if (input.status !== undefined) patch.status = input.status
 
       if (currentStatus === 'draft') {
+        if (input.targetTiers !== undefined) patch.targetTiers = input.targetTiers
+        if (input.proPlans !== undefined) patch.proPlans = input.proPlans
+        if (input.targetShortIds !== undefined) patch.targetShortIds = input.targetShortIds
+        if (input.maxRecipients !== undefined) patch.maxRecipients = input.maxRecipients
+        if (input.maxUnits !== undefined) patch.maxUnits = input.maxUnits
         if (input.code !== undefined) patch.code = input.code
         if (input.audienceType !== undefined) patch.audienceType = input.audienceType
         if (input.triggerEvent !== undefined) patch.triggerEvent = input.triggerEvent
@@ -369,10 +408,9 @@ export function createAdminMarketingService(repository: AdminMarketingRepository
       ])
 
       const activeFree = resolveEffectiveMonthlyRule(rules, 'free', currentPeriodKey)
-      const activePro = resolveEffectiveMonthlyRule(rules, 'pro', currentPeriodKey)
       const activeRuleIdByTier: Record<MonthlyRuleTier, string | null> = {
         free: activeFree?.id ?? null,
-        pro: activePro?.id ?? null,
+        pro: null,
       }
 
       const history = rules.map((rule) =>
@@ -411,11 +449,6 @@ export function createAdminMarketingService(repository: AdminMarketingRepository
             currentRule: activeFree ? (dtoById.get(activeFree.id) ?? null) : null,
             scheduledRule: findScheduled('free'),
             periodStats: statsByTier.get('free') ?? emptyStats(),
-          },
-          pro: {
-            currentRule: activePro ? (dtoById.get(activePro.id) ?? null) : null,
-            scheduledRule: findScheduled('pro'),
-            periodStats: statsByTier.get('pro') ?? emptyStats(),
           },
         },
         history,

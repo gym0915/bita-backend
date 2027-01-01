@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用 Hono 应用、bita_test 数据库、Drizzle 迁移、管理员认证与运营后台营销管理路由/服务/仓储。
- * [OUTPUT]: 在真实 PostgreSQL 上验证营销管理 7 个接口及 M01-M05、R01-R03、S01-S02 全部自动化用例。
+ * [OUTPUT]: 在真实 PostgreSQL 上验证营销管理 接口及 M01-M05、R01-R03、S01-S02 全部自动化用例。
  * [POS]: Story 11.4 运营后台营销活动券与月度重置规则的集成与单元测试套件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -507,7 +507,7 @@ test('M02 集成: 发布、暂停、恢复、修改 30 天为 7 天与结束状�
 // =============================================================================
 // M03 单侧时间边界
 // =============================================================================
-test('M03 注册发券查询按闭区间处理单侧时间限制', async (t) => {
+test('M03 注册发券查询按左闭右开区间处理单侧时间限制', async (t) => {
   const now = new Date('2027-01-01T00:00:00Z')
   const rows = await db
     .insert(marketingCampaigns)
@@ -530,7 +530,7 @@ test('M03 注册发券查询按闭区间处理单侧时间限制', async (t) => 
     )
     assert.equal(
       matches.some((row) => row.id === rows[1].id),
-      offset <= 0,
+      offset < 0,
     )
   }
 })
@@ -539,7 +539,7 @@ test('M03 注册发券查询按闭区间处理单侧时间限制', async (t) => 
 // M04：7 个营销管理接口鉴权隔离（匿名、过期会话、C 端令牌与合法管理员）
 // =============================================================================
 
-test('M04 集成: 未登录、过期会话与普通 C 端令牌访问全部 7 个接口均返回 401，合法管理员可访问', async (t) => {
+test('M04 集成: 未登录、过期会话与普通 C 端令牌访问全部 接口均返回 401，合法管理员可访问', async (t) => {
   const userIds: string[] = []
   const adminIds: string[] = []
   const identityHashes: string[] = []
@@ -780,7 +780,7 @@ test('R01 单测+集成: 种子 20/300 与历史/未来/覆盖/撤销版本混�
 // R02：顺序覆盖/撤销/重排、Pro 独立与禁止非下月排期
 // =============================================================================
 
-test('R02 集成: 免费依次排 25/26/27 撤销后再排 28、Pro 排 320，拒绝本月与下下月排期', async (t) => {
+test('R02 集成: 免费依次排 25/26/27 撤销后再排 28、拒绝 Pro 排 320，拒绝本月与下下月排期', async (t) => {
   const adminIds: string[] = []
   t.after(() => cleanupTestData({ adminIds }))
 
@@ -813,11 +813,11 @@ test('R02 集成: 免费依次排 25/26/27 撤销后再排 28、Pro 排 320，�
   })
   assert.equal(delRes.status, 200)
 
-  // 再排 28，同时 Pro 排 320
+  // 再排 28，同时拒绝 Pro 排 320
   currentNow = new Date('2027-01-15T10:05:00+08:00')
   assert.equal((await putSchedule('free', { monthlyUnits: 28, note: '最终28' })).status, 200)
   currentNow = new Date('2027-01-15T10:06:00+08:00')
-  assert.equal((await putSchedule('pro', { monthlyUnits: 320, note: 'Pro320' })).status, 200)
+  assert.equal((await putSchedule('pro', { monthlyUnits: 320, note: 'Pro320' })).status, 400)
 
   // 尝试指定本月或下下月生效 -> 400
   assert.equal((await putSchedule('free', { monthlyUnits: 99, effectivePeriodKey: '2027-01' })).status, 400)
@@ -832,10 +832,9 @@ test('R02 集成: 免费依次排 25/26/27 撤销后再排 28、Pro 排 320，�
   assert.equal(data.tiers.free.currentRule?.monthlyUnits, 20)
   assert.equal(data.tiers.free.currentRule?.operatorName, '系统初始化')
   assert.equal(data.tiers.free.scheduledRule?.monthlyUnits, 28)
-  assert.equal(data.tiers.pro.currentRule?.monthlyUnits, 300)
-  assert.equal(data.tiers.pro.currentRule?.operatorName, '系统初始化')
-  assert.equal(data.tiers.pro.scheduledRule?.monthlyUnits, 320)
 
+  assert.equal('pro' in data.tiers, false)
+  assert.ok(data.history.every((row) => row.tier === 'free'))
   const freeChanges = data.history
     .filter((item) => item.tier === 'free' && item.createdBy === adminId)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
@@ -1282,12 +1281,7 @@ test('S01 & S02 集成: 活动实时汇总与注销匿名归档、短 ID/昵称/
     totalUsedUnits: 1,
     redemptionRate: 0.05,
   })
-  assert.deepEqual(janStats.tiers.pro.periodStats, {
-    activatedUsers: 1,
-    totalGrantedUnits: 300,
-    totalUsedUnits: 3,
-    redemptionRate: 0.01,
-  })
+  assert.equal('pro' in janStats.tiers, false)
 
   // 空月份零分母安全返回 0
   const emptyStatsRes = await app.request('/api/admin/v1/marketing/monthly-rules?periodKey=2096-06', {
@@ -1301,10 +1295,24 @@ test('S01 & S02 集成: 活动实时汇总与注销匿名归档、短 ID/昵称/
     totalUsedUnits: 0,
     redemptionRate: 0,
   })
-  assert.deepEqual(emptyStats.tiers.pro.periodStats, {
-    activatedUsers: 0,
-    totalGrantedUnits: 0,
-    totalUsedUnits: 0,
-    redemptionRate: 0,
-  })
+  assert.equal('pro' in emptyStats.tiers, false)
+})
+
+test('活动身份与预算校验，免费配置拒绝 Pro 排期', async () => {
+  const { adminCreateCampaignSchema, monthlyRuleTierParamSchema } = await import('../schemas/admin-marketing.js')
+  const base = {
+    name: '年度会员礼',
+    rewardPayload: { units: 15 },
+    triggerEvent: 'paid_renewal',
+    audienceType: 'all',
+    targetTiers: ['pro'],
+    proPlans: ['yearly'],
+    maxRecipients: 2,
+    maxUnits: 30,
+  }
+  assert.equal(adminCreateCampaignSchema.safeParse(base).success, true)
+  for (const patch of [{ targetTiers: [] }, { targetTiers: ['free'] }, { maxUnits: 14 }, { maxRecipients: 0 }]) {
+    assert.equal(adminCreateCampaignSchema.safeParse({ ...base, ...patch }).success, false)
+  }
+  assert.equal(monthlyRuleTierParamSchema.safeParse('pro').success, false)
 })

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用独立 PostgreSQL 测试库、账号锁、固定时钟和真实额度服务。
- * [OUTPUT]: 验证月包并发物化、切档、跨月选券和终态幂等。
+ * [OUTPUT]: 验证基础包并发物化、试用回落、续费、跨月选券和终态幂等。
  * [POS]: 额度包和账本的事务集成测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -232,15 +232,18 @@ test('R06 R07 免费结转封顶，试用升降级、到期与退款保留两档
       status: 'active',
     })
     .returning()
-  assert.equal((await getUsageSnapshot(db, id, january)).remaining, 300)
+  assert.equal((await getUsageSnapshot(db, id, january)).remaining, 70)
   await reserve(id, january)
-  assert.equal((await getUsageSnapshot(db, id, new Date(+end - 1))).remaining, 299)
+  assert.equal((await getUsageSnapshot(db, id, new Date(+end - 1))).remaining, 69)
   assert.equal((await getUsageSnapshot(db, id, end)).remaining, 17)
   await db.update(subscriptions).set({ revokedAt: january }).where(eq(subscriptions.id, sub.id))
   assert.equal((await getUsageSnapshot(db, id, january)).remaining, 17)
-  await db.update(subscriptions).set({ revokedAt: null, isTrial: false }).where(eq(subscriptions.id, sub.id))
-  assert.equal((await getUsageSnapshot(db, id, january)).remaining, 299)
-  assert.equal((await db.select().from(v).where(eq(v.userId, id))).length, 2)
+  await db
+    .update(subscriptions)
+    .set({ revokedAt: null, isTrial: false, latestTransactionId: randomUUID() })
+    .where(eq(subscriptions.id, sub.id))
+  assert.equal((await getUsageSnapshot(db, id, january)).remaining, 300)
+  assert.equal((await db.select().from(v).where(eq(v.userId, id))).length, 3)
 })
 test('R08 F05 零额度规则到月生效，仅剩一次活动券时并发只允许一笔', async () => {
   const id = await account()
@@ -275,7 +278,7 @@ test('F03 F06 分诊确认逐道选券，重复失败并发退回原券', async 
     expiresAt: new Date(+now + 86400000),
     status: 'active',
   })
-  const gift = await grant(userId, new Date(+now - 1000), new Date(getShanghaiWindow(now).resetsAt))
+  const gift = await grant(userId, new Date(+now - 1000), new Date(+now + 3600000))
   const candidates = ['甲', '乙', '丙'].map((title) => ({
     candidateId: title,
     title,
@@ -390,4 +393,69 @@ test('M02 S01 活动暂停、修改、恢复与结束仅影响后续发放，原
   assert.equal(summary.items[0].succeededCount, 1)
   await assert.rejects(admin.updateCampaign(campaign.id, { status: 'published' }), { code: 'CAMPAIGN_STATE_CONFLICT' })
   await assert.rejects(db.delete(marketingCampaigns).where(eq(marketingCampaigns.id, campaign.id)))
+})
+
+test('24a 25a 试用包用尽保留活动券，未转付费时 20 加 8 等于 28', async () => {
+  const userId = await account()
+  const gift = await grant(userId, december, new Date('2027-02-14T00:00Z'), 15)
+  await db.update(v).set({ usedUnits: 7 }).where(eq(v.id, gift))
+  const end = new Date(+january + 7 * 86400000)
+  await db.insert(subscriptions).values({
+    userId,
+    provider: 'apple',
+    productId: 'com.guqinghua.bita.pro.yearly',
+    environment: getBillingConfig().APPLE_BILLING_ENVIRONMENT,
+    originalTransactionId: randomUUID(),
+    latestTransactionId: randomUUID(),
+    lastSignedDate: january,
+    expiresAt: end,
+    status: 'active',
+    isTrial: true,
+  })
+  const first = await getUsageSnapshot(db, userId, january)
+  assert.equal(first.remaining, 78)
+  assert.equal(first.resetsAt, end.toISOString())
+  const job = await reserve(userId, january)
+  assert.equal((await pack(job.voucherId)).sourceKind, 'trial')
+  await db.transaction((tx) => settleJobUsage(tx, job.jobId))
+  assert.ok(job.voucherId)
+  await db.update(v).set({ usedUnits: 70 }).where(eq(v.id, job.voucherId))
+  assert.equal((await getUsageSnapshot(db, userId, january)).remaining, 8)
+  for (let i = 0; i < 2; i++) {
+    const after = await getUsageSnapshot(db, userId, end)
+    assert.deepEqual([after.quotaTier, after.baseRemaining, after.bonusRemaining, after.remaining], ['free', 20, 8, 28])
+  }
+})
+
+test('11 12 月卡跨月不重置，续费生效时只发一个周期包', async () => {
+  const userId = await account()
+  const start = new Date('2027-01-15T06:20:00Z')
+  const end = new Date('2027-02-15T06:20:00Z')
+  const next = new Date('2027-03-15T06:20:00Z')
+  await db.insert(subscriptions).values({
+    userId,
+    provider: 'apple',
+    productId: 'com.guqinghua.bita.pro.monthly',
+    environment: getBillingConfig().APPLE_BILLING_ENVIRONMENT,
+    originalTransactionId: randomUUID(),
+    latestTransactionId: randomUUID(),
+    lastSignedDate: start,
+    expiresAt: end,
+    status: 'active',
+  })
+  assert.equal((await getUsageSnapshot(db, userId, start)).baseRemaining, 300)
+  await db.update(v).set({ usedUnits: 300 }).where(eq(v.userId, userId))
+  for (const now of [new Date('2027-01-31T16:00:00Z'), new Date(+end - 1)]) {
+    const usage = await getUsageSnapshot(db, userId, now)
+    assert.equal(usage.remaining, 0)
+    assert.equal(usage.resetsAt, end.toISOString())
+    await assert.rejects(reserve(userId, now), { code: 'QUOTA_EXCEEDED' })
+  }
+  await db
+    .update(subscriptions)
+    .set({ latestTransactionId: randomUUID(), expiresAt: next })
+    .where(eq(subscriptions.userId, userId))
+  const reads = await Promise.all([getUsageSnapshot(db, userId, end), getUsageSnapshot(db, userId, end)])
+  for (const usage of reads) assert.equal(usage.remaining, 300)
+  assert.equal((await db.select().from(v).where(eq(v.userId, userId))).length, 2)
 })

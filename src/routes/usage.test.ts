@@ -364,13 +364,16 @@ test('GET /api/v1/usage 区分新号首月月包、次月基础额度、关闭�
   const trialBody = usageResponseSchema.parse(await (await getUsage(oldFree)).json())
   assert.equal(trialBody.tier, 'pro')
   assert.equal(trialBody.isTrial, true)
-  assert.equal(trialBody.baseLimit, 300)
+  assert.equal(trialBody.baseLimit, 70)
   assert.equal(trialBody.bonusLimit, 0)
-  assert.equal(trialBody.limit, 300)
+  assert.equal(trialBody.limit, 70)
   assert.equal(trialBody.maxActiveRecipeJobs, 5)
   assert.equal(trialBody.mealEditDailyLimit, 30)
 
-  await db.update(subscriptions).set({ isTrial: false }).where(eq(subscriptions.id, sub.id))
+  await db
+    .update(subscriptions)
+    .set({ isTrial: false, latestTransactionId: randomUUID(), productId: 'com.guqinghua.bita.pro.monthly' })
+    .where(eq(subscriptions.id, sub.id))
   const paidBody = usageResponseSchema.parse(await (await getUsage(oldFree)).json())
   assert.equal(paidBody.tier, 'pro')
   assert.equal(paidBody.isTrial, false)
@@ -629,10 +632,10 @@ test('免费单餐首次微调 0 单位、失败释放不占名额、二次扣 1
 })
 
 // =============================================================================
-// 集成测试：Pro 试用与正式共用月包 + Pro 语音日软上限
+// 集成测试：试用包与付费包隔离 + Pro 语音日软上限
 // =============================================================================
 
-test('Pro 转正后保留试用期预占，Pro 语音修改不扣月池且独立校验自然日软上限', async () => {
+test('Pro 转正后独立于试用期预占，Pro 语音修改不扣月池且独立校验自然日软上限', async () => {
   const user = await createAccount()
   const sub = await grantProSubscription(user, { isTrial: true })
 
@@ -647,9 +650,12 @@ test('Pro 转正后保留试用期预占，Pro 语音修改不扣月池且独立
     }
 
     const trial = usageResponseSchema.parse(await (await getUsage(user)).json())
-    assert.equal(trial.limit, 300)
+    assert.equal(trial.limit, 70)
     assert.equal(trial.reserved, 2)
-    await db.update(subscriptions).set({ isTrial: false }).where(eq(subscriptions.id, sub.id))
+    await db
+      .update(subscriptions)
+      .set({ isTrial: false, latestTransactionId: randomUUID(), productId: 'test.two-edits.monthly' })
+      .where(eq(subscriptions.id, sub.id))
     const unlocked = await postJson(user, '/api/v1/jobs/recipe-generate', {
       sourceText: '转正后第 3 道',
       clientRequestId: randomUUID(),
@@ -683,7 +689,7 @@ test('Pro 转正后保留试用期预占，Pro 语音修改不扣月池且独立
       tier: 'free',
     })
 
-    // Pro 语音修改不消耗月池（reserved 仍为 3），允许 2 次后第 3 次返回 429 PRO_MEAL_EDIT_DAILY_LIMIT
+    // Pro 语音修改不消耗月池（reserved 仍为 1），允许 2 次后第 3 次返回 429 PRO_MEAL_EDIT_DAILY_LIMIT
     for (const [mId, sId] of [
       [meal1, snap1],
       [meal2, snap2],
@@ -698,7 +704,7 @@ test('Pro 转正后保留试用期预占，Pro 语音修改不扣月池且独立
     }
 
     const usageBeforeLimit = usageResponseSchema.parse(await (await getUsage(user)).json())
-    assert.equal(usageBeforeLimit.reserved, 3)
+    assert.equal(usageBeforeLimit.reserved, 1)
     assert.equal(usageBeforeLimit.mealEditDailyUsed, 2)
     assert.equal(usageBeforeLimit.mealEditDailyLimit, 2)
 

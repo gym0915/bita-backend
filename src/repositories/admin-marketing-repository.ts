@@ -1,12 +1,12 @@
 /**
  * [INPUT]: 使用 Drizzle 连接、营销活动/月度规则/用户额度包/账本与管理员表，复用 voucher-repository.ts 的 effectiveStatus 派生口径。
- * [OUTPUT]: 提供营销活动读写、活动实时汇总与持券分页查询、月度重置规则咨询锁排期/撤销及按月按档统计查询仓储。
+ * [OUTPUT]: 提供发券对象核对、手动发放、营销活动读写、活动实时汇总与持券分页查询、月度重置规则咨询锁排期/撤销及按月按档统计查询仓储。
  * [POS]: 运营后台营销管理服务的 PostgreSQL 数据访问层，先按 voucher_id 预聚合账本再关联，杜绝联表翻倍。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { and, desc, eq, sql } from 'drizzle-orm'
 import type { createDatabase } from '../db/client.js'
-import { adminUsers, marketingCampaigns, monthlyQuotaRules } from '../db/schema.js'
+import { adminUsers, marketingCampaigns, monthlyQuotaRules, users, userVouchers } from '../db/schema.js'
 import type {
   CampaignActivationMode,
   CampaignAntiAbuseScope,
@@ -18,6 +18,8 @@ import type {
   MonthlyRuleTier,
   VoucherEffectiveStatus,
 } from '../schemas/admin-marketing.js'
+import { getSubscriptionPolicy } from '../services/entitlement-service.js'
+import { marketingService } from '../services/marketing-service.js'
 import { effectiveStatus } from './voucher-repository.js'
 
 type Database = ReturnType<typeof createDatabase>['db']
@@ -31,6 +33,11 @@ export type UpdateMarketingCampaignPatch = Partial<
     | 'name'
     | 'description'
     | 'status'
+    | 'targetTiers'
+    | 'proPlans'
+    | 'targetShortIds'
+    | 'maxRecipients'
+    | 'maxUnits'
     | 'audienceType'
     | 'triggerEvent'
     | 'activationMode'
@@ -52,6 +59,11 @@ export type CampaignWithStatsRow = {
   name: string
   description: string | null
   status: CampaignStatus
+  targetTiers: string[]
+  proPlans: string[]
+  targetShortIds: string[]
+  maxRecipients: number
+  maxUnits: number
   audienceType: CampaignAudienceType
   triggerEvent: CampaignTriggerEvent
   activationMode: CampaignActivationMode
@@ -119,6 +131,15 @@ export class CampaignCodeConflictError extends Error {
 }
 
 export interface AdminMarketingRepository {
+  grantRecipient(shortId: string, now: Date): Promise<{ displayName: string; tier: string } | null>
+  grantCampaign(input: {
+    shortId: string
+    campaignId: string
+    requestId: string
+    adminId: string
+    reason: string
+    now: Date
+  }): Promise<string | undefined>
   listCampaigns(input: { status?: CampaignStatus; q: string; now: Date }): Promise<CampaignWithStatsRow[]>
   findCampaignById(id: string): Promise<MarketingCampaignRecord | undefined>
   findCampaignWithStatsById(id: string, now: Date): Promise<CampaignWithStatsRow | undefined>
@@ -184,6 +205,11 @@ type RawCampaignWithStatsRow = {
   name: string
   description: string | null
   status: string
+  target_tiers: string[]
+  pro_plans: string[]
+  target_short_ids: string[]
+  max_recipients: number
+  max_units: number
   audience_type: string
   trigger_event: string
   activation_mode: string
@@ -223,6 +249,11 @@ function mapCampaignWithStatsRow(row: RawCampaignWithStatsRow): CampaignWithStat
     name: row.name,
     description: row.description,
     status: row.status as CampaignStatus,
+    targetTiers: row.target_tiers,
+    proPlans: row.pro_plans,
+    targetShortIds: row.target_short_ids,
+    maxRecipients: row.max_recipients,
+    maxUnits: row.max_units,
     audienceType: row.audience_type as CampaignAudienceType,
     triggerEvent: row.trigger_event as CampaignTriggerEvent,
     activationMode: row.activation_mode as CampaignActivationMode,
@@ -289,6 +320,11 @@ export function createAdminMarketingRepository(db: Database): AdminMarketingRepo
         c.name,
         c.description,
         c.status,
+        c.target_tiers,
+        c.pro_plans,
+        c.target_short_ids,
+        c.max_recipients,
+        c.max_units,
         c.audience_type,
         c.trigger_event,
         c.activation_mode,
@@ -369,6 +405,53 @@ export function createAdminMarketingRepository(db: Database): AdminMarketingRepo
       return rows[0]
     },
 
+    async grantRecipient(shortId, now) {
+      const [user] = await db
+        .select({ id: users.id, displayName: users.displayName })
+        .from(users)
+        .where(and(eq(users.shortId, shortId), eq(users.status, 'active')))
+      if (!user) return null
+      const policy = await getSubscriptionPolicy(db, user.id, now)
+      return {
+        displayName: user.displayName,
+        tier: policy.isTrial
+          ? '试用'
+          : policy.tier === 'free'
+            ? '免费'
+            : policy.productId?.endsWith('.yearly')
+              ? 'Pro 年卡'
+              : 'Pro 月卡',
+      }
+    },
+    async grantCampaign(input) {
+      return db.transaction(async (tx) => {
+        const [user] = await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.shortId, input.shortId), eq(users.status, 'active')))
+          .for('update')
+        if (!user) return undefined
+        const [previous] = await tx
+          .select({ id: userVouchers.id })
+          .from(userVouchers)
+          .where(
+            and(
+              eq(userVouchers.userId, user.id),
+              eq(userVouchers.campaignId, input.campaignId),
+              eq(userVouchers.grantEventKey, input.requestId),
+              eq(userVouchers.grantedBy, input.adminId),
+            ),
+          )
+        if (previous) return previous.id
+        const result = await marketingService.onEventInTx(tx, {
+          ...input,
+          userId: user.id,
+          event: 'admin_grant',
+          eventKey: input.requestId,
+        })
+        return result.voucherId
+      })
+    },
     async createCampaign(values) {
       try {
         const [created] = await db.insert(marketingCampaigns).values(values).returning()
@@ -507,6 +590,7 @@ export function createAdminMarketingRepository(db: Database): AdminMarketingRepo
         })
         .from(monthlyQuotaRules)
         .leftJoin(adminUsers, eq(monthlyQuotaRules.createdBy, adminUsers.id))
+        .where(eq(monthlyQuotaRules.tier, 'free'))
         .orderBy(desc(monthlyQuotaRules.createdAt), desc(monthlyQuotaRules.id))
 
       return rows.map((row) => ({
@@ -541,7 +625,7 @@ export function createAdminMarketingRepository(db: Database): AdminMarketingRepo
         LEFT JOIN ledger_agg la ON la.voucher_id = user_vouchers.id
         WHERE user_vouchers.source_kind = 'monthly_reset'
           AND user_vouchers.period_key = ${periodKey}
-          AND user_vouchers.tier_scope IN ('free', 'pro')
+          AND user_vouchers.tier_scope='free'
         GROUP BY user_vouchers.tier_scope
       `)
 

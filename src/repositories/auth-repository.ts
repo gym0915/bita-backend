@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 使用 Drizzle 连接、账号/会话/接管凭证/反滥用表及营销注册发券服务。
+ * [INPUT]: 使用 Drizzle 连接、账号/会话/接管凭证/反滥用表及营销注册与登录发券服务。
  * [OUTPUT]: 按 Apple 与开发主体原子建号并触发新客发券与注销重登结转，查询身份和会话，按统一锁序执行会话变更与设备停用。
  * [POS]: 认证业务访问 PostgreSQL 的入口，Web/iOS Apple 注册与 CLI 建号共用建号发券事务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -95,6 +95,7 @@ async function lockSessionState(tx: Transaction, userId: string) {
     async createSession(values: Omit<typeof refreshSessions.$inferInsert, 'userId'>) {
       await incrementSessionVersion(tx, userId)
       await tx.insert(refreshSessions).values({ ...values, userId })
+      if (values.id) await marketingService.onEventInTx(tx, { userId, event: 'user_login', eventKey: values.id })
     },
     async replaceTakeover(values: Omit<typeof sessionTakeovers.$inferInsert, 'userId'>, now: Date) {
       await tx

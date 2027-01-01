@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖订阅配置、额度配置与时间窗口、权益服务、额度包与账本仓储与统一业务错误契约。
+ * [INPUT]: 依赖订阅周期、额度配置与时间窗口、权益服务、额度包与账本仓储与统一业务错误契约。
  * [OUTPUT]: 提供 GET /api/v1/usage 额度快照、差异化入谱并发判定、任务预占前置校验与账本预占/结算/释放能力。
  * [POS]: 全系统唯一的 AI 额度与入谱并发策略真源，供 usage 路由、任务提交、分诊确认、Worker 与超时收口复用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -19,10 +19,10 @@ import {
   settleUsageLedger,
   type UsageDb,
 } from '../repositories/usage-repository.js'
-import { createMonthlyPack, readPacks } from '../repositories/voucher-repository.js'
+import { createBasePack, readPacks } from '../repositories/voucher-repository.js'
 import type { AiJobType } from '../schemas/jobs.js'
 import type { AiUsageReleaseReason, AiUsageTier, UsageSnapshot } from '../schemas/usage.js'
-import { getSubscriptionPolicy } from './entitlement-service.js'
+import { getSubscriptionPolicy, subscriptionPack } from './entitlement-service.js'
 
 type SubscriptionPolicy = Awaited<ReturnType<typeof getSubscriptionPolicy>>
 type Database = ReturnType<typeof createDatabase>['db']
@@ -50,24 +50,30 @@ async function quota(db: UsageDb, userId: string, entitlements: SubscriptionPoli
   const { tier } = entitlements
   const { periodKey, resetsAt } = getShanghaiWindow(now)
   const disabled = tier === 'free' && !entitlements.freeAiEnabled
-  const load = () => readPacks(db, userId, tier, periodKey, now)
+  const cycle = subscriptionPack(entitlements, now)
+  const load = () => readPacks(db, userId, periodKey, now, cycle)
   let rows = disabled ? [] : await load()
-  if (!disabled && !rows.some(({ pack }) => pack.sourceKind === 'monthly_reset')) {
+  if (!disabled && !rows.some(({ pack }) => pack.sourceKind !== 'campaign')) {
     if (!materialize) return null
-    await createMonthlyPack(db, userId, tier, periodKey, resetsAt, now)
+    await createBasePack(db, userId, cycle, periodKey, resetsAt, now)
     rows = await load()
   }
-  let baseLimit = 0,
+  let baseRemaining = 0,
+    bonusRemaining = 0,
+    baseLimit = 0,
     bonusLimit = 0,
     used = 0,
     reserved = 0
   let voucherId: string | null = null
   const vouchers: UsageSnapshot['vouchers'] = []
   for (const { pack, campaignName } of rows) {
-    const { totalUnits, usedUnits, reservedUnits, id, expiresAt } = pack
+    const { totalUnits, usedUnits, reservedUnits, id } = pack
+    const expiresAt = pack.subscriptionCycleKey && cycle ? cycle.expiresAt : pack.expiresAt
     const remainingUnits = totalUnits - usedUnits - reservedUnits
     if (pack.status === 'active' && pack.activatedAt && (!expiresAt || expiresAt > now) && remainingUnits > 0) {
       voucherId ??= id
+      if (pack.sourceKind === 'campaign') bonusRemaining += remainingUnits
+      else baseRemaining += remainingUnits
       if (campaignName)
         vouchers.push({
           id,
@@ -78,7 +84,7 @@ async function quota(db: UsageDb, userId: string, entitlements: SubscriptionPoli
           expiresAt: expiresAt?.toISOString() ?? null,
         })
     }
-    if (pack.sourceKind === 'monthly_reset') baseLimit = totalUnits
+    if (pack.sourceKind !== 'campaign') baseLimit = totalUnits
     else bonusLimit += totalUnits
     used += usedUnits
     reserved += reservedUnits
@@ -90,7 +96,10 @@ async function quota(db: UsageDb, userId: string, entitlements: SubscriptionPoli
     limit,
     used,
     reserved,
-    remaining: Math.max(0, limit - used - reserved),
+    remaining: baseRemaining + bonusRemaining,
+    baseRemaining,
+    bonusRemaining,
+    resetsAt: cycle?.expiresAt.toISOString() ?? resetsAt,
     vouchers,
     voucherId,
   }
@@ -106,7 +115,7 @@ export async function getUsageSnapshot(db: Database, userId: string, now = new D
     async (tx) => {
       await lockUserForSync(tx, userId)
       const result = await readUsage(tx, userId, now, true)
-      if (!result) throw new Error('月度额度包创建失败')
+      if (!result) throw new Error('基础额度包创建失败')
       return result
     },
     { isolationLevel: 'read committed' },
@@ -124,6 +133,10 @@ async function readUsage(db: UsageDb, userId: string, now: Date, materialize: bo
   return {
     vouchers,
     tier: entitlements.tier,
+    quotaTier: entitlements.isTrial ? 'trial' : entitlements.tier,
+    baseRemaining: result.baseRemaining,
+    bonusRemaining: result.bonusRemaining,
+    gracePeriodExpiresAt: entitlements.gracePeriodExpiresAt,
     isTrial: entitlements.isTrial,
     freeAiEnabled: entitlements.freeAiEnabled,
     periodKey: window.periodKey,
@@ -133,7 +146,7 @@ async function readUsage(db: UsageDb, userId: string, now: Date, materialize: bo
     limit,
     baseLimit,
     bonusLimit,
-    resetsAt: window.resetsAt,
+    resetsAt: result.resetsAt,
     activeRecipeJobs,
     maxActiveRecipeJobs: entitlements.limits.maxActiveRecipeJobs,
     mealEditDailyUsed: entitlements.tier === 'pro' ? mealEditDailyUsed : 0,
@@ -287,7 +300,7 @@ export async function prepareUsageReservation(
 
   // 分诊任务本身记 0 单位，但预检至少够 1 次入谱生成额度以快速失败
   const result = await quota(tx, userId, entitlements, now, true)
-  if (!result) throw new Error('月度额度包创建失败')
+  if (!result) throw new Error('基础额度包创建失败')
   const { used, reserved, limit, voucherId } = result
   if (!voucherId)
     throwQuotaExceeded({
@@ -296,7 +309,7 @@ export async function prepareUsageReservation(
       used,
       reserved,
       limit,
-      resetsAt: window.resetsAt,
+      resetsAt: result.resetsAt,
     })
   return jobType === 'recipe_triage' ? { ...baseReservation, units: 0 } : { ...baseReservation, units: 1, voucherId }
 }
