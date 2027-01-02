@@ -532,8 +532,8 @@ test('实际队列消费写入 v2，追问只推进同步，重复重置只发�
   assert.deepEqual(calls[0].text, { format: { type: 'json_object' } })
   assert.deepEqual(calls[0].reasoning, { effort: 'none' })
   assert.equal(calls[0].temperature, 0.2)
-  assert.ok(String(calls[0].instructions).includes(JSON.stringify(message)))
-  assert.ok(String(calls[1].instructions).includes(JSON.stringify(followUp)))
+  assert.ok(String(calls[0].input).includes(JSON.stringify(message)))
+  assert.ok(String(calls[1].input).includes(JSON.stringify(followUp)))
   assert.deepEqual(
     (await getInvocations(first.job.id)).map((row) => [
       row.jobType,
