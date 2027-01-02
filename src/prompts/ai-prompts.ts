@@ -8,12 +8,11 @@ import { readFile } from 'node:fs/promises'
 import type { MealInitialInput } from '../schemas/meal.js'
 import type { MealEditFollowUpContext, MealNutritionSnapshot, MealNutritionTotals } from '../schemas/meal-nutrition.js'
 
-export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v2.0.0'
+export const MEAL_IMAGE_PROMPT_VERSION = 'food-image-nutrition-prompt-v2.0.1'
 export const PLATING_PROMPT_VERSION = 'object-recognition-and-plating-prompt-v1.2.1'
-export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v2.0.0'
+export const RECIPE_NUTRITION_PROMPT_VERSION = 'recipe-data-nutrition-prompt-v2.0.1'
 
-export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v2.1.0'
-const mealEditPlaceholders = ['{{snapshot}}', '{{message}}', '{{follow_up}}'] as const
+export const MEAL_EDIT_PROMPT_VERSION = 'food-edit-prompt-v2.2.0'
 
 export async function loadAiPrompts(directory = new URL('../../prompts/', import.meta.url)) {
   async function load(version: string, ...placeholders: string[]) {
@@ -27,8 +26,8 @@ export async function loadAiPrompts(directory = new URL('../../prompts/', import
   const [mealImage, plating, recipeNutrition, mealEdit] = await Promise.all([
     load(MEAL_IMAGE_PROMPT_VERSION),
     load(PLATING_PROMPT_VERSION),
-    load(RECIPE_NUTRITION_PROMPT_VERSION, '{{meal_snapshot}}'),
-    load(MEAL_EDIT_PROMPT_VERSION, ...mealEditPlaceholders),
+    load(RECIPE_NUTRITION_PROMPT_VERSION),
+    load(MEAL_EDIT_PROMPT_VERSION),
   ])
   return { mealImage, plating, recipeNutrition, mealEdit }
 }
@@ -56,6 +55,10 @@ export function toRecipeNutritionPromptSnapshot(mealSnapshot: MealInitialInput) 
     })),
     steps: [...food.steps].sort((a, b) => a.sortOrder - b.sortOrder).map(({ phase, details }) => ({ phase, details })),
   }
+}
+
+export function renderRecipeNutritionInput(mealSnapshot: MealInitialInput) {
+  return `输入食谱：${JSON.stringify(toRecipeNutritionPromptSnapshot(mealSnapshot))}`
 }
 
 export function renderRecipeNutritionPrompt(template: string, mealSnapshot: MealInitialInput) {
@@ -179,21 +182,29 @@ export function buildMealEditPromptContext(snapshot: MealNutritionSnapshot): {
   return { promptSnapshot: { name: snapshot.name, foods }, refMap }
 }
 
-export function renderMealEditPrompt(
-  template: string,
-  input: ({ snapshot: MealNutritionSnapshot } | { promptSnapshot: MealEditPromptSnapshot }) & {
-    message: string
-    followUp?: MealEditFollowUpContext | null
-  },
-) {
+export type MealEditPromptInput = ({ snapshot: MealNutritionSnapshot } | { promptSnapshot: MealEditPromptSnapshot }) & {
+  message: string
+  followUp?: MealEditFollowUpContext | null
+}
+
+function mealEditPromptValues(input: MealEditPromptInput) {
   const promptSnapshot =
     'promptSnapshot' in input ? input.promptSnapshot : buildMealEditPromptContext(input.snapshot).promptSnapshot
-  const values = {
+  return {
     '{{snapshot}}': JSON.stringify(promptSnapshot),
     '{{message}}': JSON.stringify(input.message),
     '{{follow_up}}': JSON.stringify(
       input.followUp ? { previousMessage: input.followUp.previousMessage, question: input.followUp.question } : null,
     ),
   }
+}
+
+export function renderMealEditInput(input: MealEditPromptInput) {
+  const values = mealEditPromptValues(input)
+  return `当前食记：${values['{{snapshot}}']}\nfollow_up：${values['{{follow_up}}']}\n用户原话：${values['{{message}}']}`
+}
+
+export function renderMealEditPrompt(template: string, input: MealEditPromptInput) {
+  const values = mealEditPromptValues(input)
   return template.replace(/{{snapshot}}|{{message}}|{{follow_up}}/g, (key) => values[key as keyof typeof values])
 }

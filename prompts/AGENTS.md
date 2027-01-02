@@ -8,10 +8,13 @@ recipe-structuring-prompt-v1.2.0.md: 保留食谱整理历史版本。
 recipe-triage-prompt-v1.0.0.md: 历史版本。
 recipe-triage-prompt-v1.1.0.md: 逐道判断整理复杂度。 食谱入谱一阶段分诊、拆菜与去噪提示词真源。Worker 读取原文标题之前的指令。
 
+food-image-nutrition-prompt-v2.0.1.md: 在 v2.0.0 基础上区分包装商品品名与店铺/品牌名，要求视觉形态与印刷文字交叉验证。
 food-image-nutrition-prompt-v2.0.0.md: 输出整份估值和食材每 100g 宏量，保留包装标签。
+recipe-data-nutrition-prompt-v2.0.1.md: 移除输入占位符实现静态指令与动态输入分离，按食材短序号输出保留净重和每 100g 宏量。
 recipe-data-nutrition-prompt-v2.0.0.md: 按食材短序号输出保留净重和每 100g 宏量。
 food-edit-prompt-v2.0.0.md: 按短编号输出编辑意图，新增项提供每 100g 宏量。
 food-edit-prompt-v2.0.1.md: 在 v2.0.0 基础上约束杯型/规格/份数变化必须使用 scale_food 同步缩放克重。
+food-edit-prompt-v2.2.0.md: 纠错更换品类强制 delete_item + add_food 并联动 meal_name，移除输入占位符实现静态指令与动态输入分离。
 food-edit-prompt-v2.1.0.md: 结构化重构食记修改提示词，补齐歧义追问示例与规格缩放强约束。
 food-image-nutrition-prompt-v1.3.4.md: 识图使用紧凑字典和三组示范，跳过时输出画面摘要和原因。
 food-image-nutrition-prompt-v1.3.3.md: 历史版本。 移除食物大类字段，保留食物 emoji 与 18 项食材分类字典。
