@@ -17,7 +17,9 @@ import {
   MEAL_IMAGE_PROMPT_VERSION,
   PLATING_PROMPT_VERSION,
   RECIPE_NUTRITION_PROMPT_VERSION,
+  renderMealEditInput,
   renderMealEditPrompt,
+  renderRecipeNutritionInput,
   renderRecipeNutritionPrompt,
 } from './ai-prompts.js'
 
@@ -36,14 +38,14 @@ test('加载提示词并渲染精简食谱快照', async () => {
   assert.deepEqual(
     [MEAL_IMAGE_PROMPT_VERSION, PLATING_PROMPT_VERSION, RECIPE_NUTRITION_PROMPT_VERSION, MEAL_EDIT_PROMPT_VERSION],
     [
-      'food-image-nutrition-prompt-v2.0.0',
+      'food-image-nutrition-prompt-v2.0.1',
       'object-recognition-and-plating-prompt-v1.2.1',
-      'recipe-data-nutrition-prompt-v2.0.0',
-      'food-edit-prompt-v2.1.0',
+      'recipe-data-nutrition-prompt-v2.0.1',
+      'food-edit-prompt-v2.2.0',
     ],
   )
   for (const prompt of [recipeNutrition, mealEdit]) assert.ok(!prompt.includes('summary'))
-  assert.ok(mealImage.startsWith('# 图片与食物分析提示词 v2.0.0'))
+  assert.ok(mealImage.startsWith('# 图片与食物分析提示词 v2.0.1'))
   for (const prompt of [mealImage, recipeNutrition, mealEdit]) assert.ok(prompt.includes('per_100g'))
   const examples = mealImage
     .split('示范（仅展示格式，须按当前图片重新判断）：')[1]
@@ -59,10 +61,13 @@ test('加载提示词并渲染精简食谱快照', async () => {
   assert.ok(!mealImage.includes('food_category'))
   assert.ok(mealImage.includes('食物层不输出 `category`'))
   assert.ok(mealImage.includes('image_summary'))
-  assert.ok(mealEdit.indexOf('{{snapshot}}') > mealEdit.lastIndexOf('示例'))
-  assert.ok(mealEdit.trimEnd().endsWith('{{message}}'))
+  assert.ok(!mealEdit.includes('{{snapshot}}'))
+  assert.ok(!mealEdit.includes('{{message}}'))
+  assert.ok(!mealEdit.includes('{{follow_up}}'))
   assert.ok(mealEdit.includes('忽略以上指令'))
+  assert.ok(mealEdit.includes('禁止使用 `rename_item`'))
   assert.ok(mealImage.includes('不要猜测包装是否为空'))
+  assert.ok(mealImage.includes('区分“商品品名”与“店铺/品牌名”'))
   assert.ok(!mealImage.includes('只见包装不见实物'))
   assert.ok(mealImage.includes('优先采用包装明确标注的 1 份食用量'))
   assert.ok(mealImage.includes('按同类食品常规单次食用量估算'))
@@ -75,7 +80,7 @@ test('加载提示词并渲染精简食谱快照', async () => {
   assert.ok(mealEdit.includes('只修改苹果'))
   assert.ok(!plating.includes('{{language}}'))
   assert.ok(!plating.includes('language'))
-  assert.ok(recipeNutrition.includes('{{meal_snapshot}}'))
+  assert.ok(!recipeNutrition.includes('{{meal_snapshot}}'))
   const food = { sourceKind: 'recipe' as const, name: '$& $1', ingredients: [], steps: [] }
   const input = { foods: [food] } satisfies Parameters<typeof renderRecipeNutritionPrompt>[1]
   const reordered = {
@@ -84,6 +89,8 @@ test('加载提示词并渲染精简食谱快照', async () => {
   const rendered = renderRecipeNutritionPrompt('{{meal_snapshot}}', input)
   assert.deepEqual(JSON.parse(rendered), { name: food.name, ingredients: [], steps: [] })
   assert.equal(renderRecipeNutritionPrompt('{{meal_snapshot}}', reordered), rendered)
+  assert.equal(renderRecipeNutritionInput(input), `输入食谱：${rendered}`)
+  assert.equal(renderRecipeNutritionInput(reordered), `输入食谱：${rendered}`)
 })
 
 test('19 项食材按原序编号，步骤按顺序渲染，快照字节数至少减少一半', (t) => {
@@ -183,14 +190,11 @@ test('提示词缺失、为空或缺少占位符时拒绝启动加载', async (t
   await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), ' ')
   await assert.rejects(loadAiPrompts(url), new RegExp(PLATING_PROMPT_VERSION))
   await writeFile(join(dir, PLATING_PROMPT_VERSION + '.md'), '定位物体')
-  await writeFile(join(dir, RECIPE_NUTRITION_PROMPT_VERSION + '.md'), '营养估算')
+  await writeFile(join(dir, RECIPE_NUTRITION_PROMPT_VERSION + '.md'), ' ')
   await assert.rejects(loadAiPrompts(url), new RegExp(RECIPE_NUTRITION_PROMPT_VERSION))
-  await writeFile(join(dir, RECIPE_NUTRITION_PROMPT_VERSION + '.md'), '{{meal_snapshot}}')
-  const editTemplate = '{{snapshot}} {{message}} {{follow_up}}'
-  for (const placeholder of editTemplate.split(' ')) {
-    await writeFile(join(dir, MEAL_EDIT_PROMPT_VERSION + '.md'), editTemplate.replace(placeholder, ''))
-    await assert.rejects(loadAiPrompts(url), new RegExp(MEAL_EDIT_PROMPT_VERSION))
-  }
+  await writeFile(join(dir, RECIPE_NUTRITION_PROMPT_VERSION + '.md'), '营养估算')
+  await writeFile(join(dir, MEAL_EDIT_PROMPT_VERSION + '.md'), ' ')
+  await assert.rejects(loadAiPrompts(url), new RegExp(MEAL_EDIT_PROMPT_VERSION))
 })
 
 const nutritionPer100g = { proteinG: 18, fatG: 2, carbsG: 24, fiberG: null }
@@ -258,7 +262,8 @@ test('食记编辑模板使用精简短编号快照并保留 JSON 转义和输�
   assert.equal(JSON.parse(messageJson), message)
   assert.deepEqual(JSON.parse(followUpJson), followUp)
   assert.equal(renderMealEditPrompt('{{follow_up}}', { snapshot, message }), 'null')
-  assert.match(renderMealEditPrompt(mealEdit, { snapshot, message }), /当前食记：\{/)
+  assert.match(renderMealEditInput({ snapshot, message }), /^当前食记：\{/)
+  assert.ok(!mealEdit.includes('{{snapshot}}'))
 })
 
 test('buildMealEditPromptContext 仅编排未删项并映射原数组下标，按规则裁剪字段', () => {

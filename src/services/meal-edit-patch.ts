@@ -295,7 +295,20 @@ export function applyMealEditPatch(rawOutput: unknown, baseSnapshot: MealNutriti
     const next = mealNutritionSnapshotSchema.parse(baseSnapshot)
     const touched = new Set<string>()
     for (const op of ops) execute(baseSnapshot, next, refMap, op, touched)
-    if (meal_name) next.name = meal_name
+    if (meal_name) {
+      next.name = meal_name
+    } else {
+      const baseActive = baseSnapshot.foods.filter((item) => !item.isDeleted)
+      const nextActive = next.foods.filter((item) => !item.isDeleted)
+      if (
+        baseActive.length === 1 &&
+        nextActive.length === 1 &&
+        baseSnapshot.name === baseActive[0].name &&
+        nextActive[0].name !== baseSnapshot.name
+      ) {
+        next.name = nextActive[0].name
+      }
+    }
     const snapshot = mealNutritionSnapshotSchema.parse(next)
     const changes = changesFor(baseSnapshot, snapshot, touched)
     const response = mealEditResponsePayloadSchema.parse({ changes, unresolved })

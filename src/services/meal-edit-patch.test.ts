@@ -119,6 +119,34 @@ test('最后一项未吃时保留食材和基底，整菜退出合计', () => {
   assert.deepEqual(food?.ingredients[1], { ...base.foods[1].ingredients[1], eaten: false })
   assert.deepEqual(food?.residualNutrition, base.foods[1].residualNutrition)
 })
+
+test('单食物食记替换或改名时，模型未传 meal_name 也自动联动更新餐名', () => {
+  const base = fixture()
+  base.name = '辣白菜'
+  const replaced = apply(
+    base,
+    { op: 'delete_item', ...ref },
+    {
+      op: 'add_food',
+      food: {
+        name: '牛奶',
+        emoji: '🥛',
+        quantity_text: '1杯',
+        estimated_eaten_grams: 250,
+        per_100g: { protein_g: 3.2, fat_g: 3.6, carbs_g: 4.8, fiber_g: 0 },
+      },
+    },
+  )
+  assert.equal(replaced.snapshot?.name, '牛奶')
+
+  const renamed = apply(base, { op: 'rename_item', ...ref, name: '韩式泡菜' })
+  assert.equal(renamed.snapshot?.name, '韩式泡菜')
+
+  const customTitle = fixture()
+  customTitle.name = '工作日午餐'
+  const keepTitle = apply(customTitle, { op: 'rename_item', ...ref, name: '韩式泡菜' })
+  assert.equal(keepTitle.snapshot?.name, '工作日午餐')
+})
 test('仅改食材克重时按基准重算，显式营养刷新基准', () => {
   const base = fixture()
   const first = apply(base, { op: 'update_item', ...childRef, estimated_eaten_grams: 30 }).snapshot

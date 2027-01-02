@@ -17,8 +17,8 @@ import {
   MEAL_IMAGE_PROMPT_VERSION,
   PLATING_PROMPT_VERSION,
   RECIPE_NUTRITION_PROMPT_VERSION,
-  renderMealEditPrompt,
-  renderRecipeNutritionPrompt,
+  renderMealEditInput,
+  renderRecipeNutritionInput,
 } from '../prompts/ai-prompts.js'
 import type { createWorkerJobRepository } from '../repositories/worker-job-repository.js'
 import {
@@ -150,18 +150,17 @@ function buildRequest(
   if (job.jobType === 'meal_edit') {
     return {
       promptVersion: MEAL_EDIT_PROMPT_VERSION,
-      instructions: renderMealEditPrompt(
-        prompts.mealEdit,
+      instructions: prompts.mealEdit,
+      input: renderMealEditInput(
         promptSnapshot ? { ...job.payload, promptSnapshot } : { ...job.payload, snapshot: job.snapshot },
       ),
-      input: '请按要求返回 JSON。',
     }
   }
   if (job.jobType === 'recipe_nutrition') {
     return {
       promptVersion: RECIPE_NUTRITION_PROMPT_VERSION,
-      instructions: renderRecipeNutritionPrompt(prompts.recipeNutrition, job.payload.mealSnapshot),
-      input: '请分析食记快照并返回 JSON。',
+      instructions: prompts.recipeNutrition,
+      input: renderRecipeNutritionInput(job.payload.mealSnapshot),
     }
   }
   if (job.jobType === 'plating_recognition') {
